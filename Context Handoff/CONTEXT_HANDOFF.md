@@ -68,7 +68,7 @@ Claude's verification of Qwen's findings:
   - `llm_wrapper.chat()` returns a canned "I couldn't generate a full answer" string on empty
     output, hiding failures from callers.
 
-## 0.3 Proposed design: Ollama local-only backend (awaiting Trent's OK; no code yet)
+## 0.3 Design: Ollama local-only backend (approved 2026-12-26; Commit 1 of 3 landed)
 
 1. **Config** (`config.py`): `LOCAL_ONLY=true` (default), `LLM_PROVIDER=ollama|openai`
    (default `ollama`), `OLLAMA_BASE_URL=http://127.0.0.1:11434` (must be loopback when
@@ -101,9 +101,57 @@ Claude's verification of Qwen's findings:
    defaults + logging; (c) `/models` + frontend selector. Per-user opt-in toggles and per-message
    `provider`/`model` columns follow with the DB-migration work.
 
-Decisions needed from Trent: native `/api/chat` vs `/v1` compat; keep Render as an opt-in hosted
-mode (`LOCAL_ONLY=false`, OpenAI) or retire it; image generation disabled in local mode (vs a
-future local Stable Diffusion backend); thinking off by default for chat latency.
+**Decisions (Trent, 2026-12-26):** native `/api/chat`; Render stays as opt-in hosted mode
+(`LOCAL_ONLY=false`, `LLM_PROVIDER=openai`) with `LOCAL_ONLY=true` + Ollama as the strict default;
+image generation disabled in local-only mode (400); thinking off by default (per-message toggle
+later). Workflow for all 3 commits: Qwen (`--role coder|tester`) drafts, Claude reviews/tightens/
+applies, pytest, then Qwen `--role reviewer` + the `reviewer` subagent check the final diff.
+
+### Commit 1 status: config + backends + errors + tests
+
+- `gpt_project/core/config.py`: `load_dotenv(override=False)` moved here (shell env wins; skipped
+  when `CORTEX_SKIP_DOTENV=1`, which `tests/conftest.py` sets). `LLMSettings` +
+  `resolve_llm_settings(env)` (pure): `LOCAL_ONLY` (default true), `LLM_PROVIDER` (default
+  ollama), `LLM_MODEL`, `OLLAMA_BASE_URL` (loopback-only in local mode; no credentials/path/
+  query), `OLLAMA_NUM_CTX` (32768), `OLLAMA_TIMEOUT` (180). `LOCAL_ONLY=true`+`openai` and Ollama
+  cloud models are startup errors. `DEFAULT_MODEL` now `qwen4:35b-a3b` by default.
+  **Web search is forced off in local-only mode** (`resolve_web_search_settings`): provider
+  disabled, Brave/Tavily keys ignored, `ALWAYS_WEB_SEARCH` false. Hosted mode unchanged.
+- `gpt_project/core/llm_wrapper.py`: `LLMError` hierarchy (status code + fixed user message;
+  upstream text only in `.detail`), `OllamaBackend` (native `/api/chat`, `/api/show` cloud guard
+  before any prompt, NDJSON streaming with cut-off / empty detection, vision via `images`,
+  `generate_image` → 400, context-full warning with counts only), `OpenAIBackend` (lazy import,
+  old retry behaviour, errors mapped), `LLMWrapper` facade with the same public methods. One
+  backend, no fallback.
+- **Pre-existing leak fixed** (found by the reviewer subagent): `chat_service.py` fetched news
+  (Google News RSS with the full question), market data (Yahoo/Stooq) and weather/geocoding
+  (open-meteo with the location) via its own `requests.get`, bypassing the search tool, even with
+  search disabled. Now `ChatService(local_only=...)` (default from config) blocks `_http_get`
+  (raises `ExternalFetchBlocked`; every caller already falls back to local data) and discards any
+  search tool in local-only mode. `tests/test_local_only_network.py` asserts zero outbound calls
+  for news/market/weather/sports questions through `ask` and `ask_stream`.
+- Still outbound in local-only mode, **no user text**: `gpt_project/jobs/updater.py` fetches the
+  configured stock symbols and RSS feed URLs when `LIVE_UPDATE_ENABLED=true`. Decision for Trent:
+  keep, or disable by default in local-only mode.
+- `render.yaml` sets `LOCAL_ONLY=false`, `LLM_PROVIDER=openai`; `DEPLOYMENT.md` documents the
+  new variables.
+- Tests: `tests/test_llm_backend.py` (Qwen drafted ~100 tests; Claude fixed 3 wrong ones,
+  replaced 3 that didn't prove the show-guard, added ~70 more) + `tests/test_local_only_network.py`.
+  Suite: **286 passed** (also in reverse file order).
+  Mutation checks: no-op'ing `_ensure_model` fails 9 guard tests; re-enabling search under
+  local-only fails the privacy test.
+- Live check against real Ollama: `chat` 0.5s, streaming OK, vision answered "red" for a red
+  PNG, `generate_image` 400, cloud model refused, missing model → `ollama pull` hint. App imports
+  and builds the Ollama backend with **no `OPENAI_API_KEY`**.
+- Qwen timings this commit: coder + tester drafts in parallel, ~122s each (86–90 tok/s,
+  ~10k output tokens each); reviewer passes ~26s.
+
+**Do not deploy Commit 1 alone.** Until Commit 2: `api.py`/`cli.py` still catch OpenAI exception
+types (Ollama errors surface as a generic 503), `SUPPORTED_MODELS` and the frontend still list GPT
+models (the UI's model choice would be sent to Ollama and fail), and an empty hosted completion
+now raises `LLMEmptyResponse` instead of returning a canned "couldn't generate" string.
+**Behaviour change to know:** because `.env` is now loaded by `config.py`, values exported in
+your shell override `.env` (e.g. a stale exported `OPENAI_API_KEY` beats the `.env` one).
 
 ## 0.1 Verified checkout state (2026-12-26, macOS)
 
@@ -152,13 +200,20 @@ future local Stable Diffusion backend); thinking off by default for chat latency
 1. Pin dependencies: `requirements.txt` is all `>=` ranges. Generate a lock
    (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
    resolve the same versions.
-2. Implement the Ollama local-only backend per section 0.3 once Trent approves the design and
-   answers its open decisions. Also turn off `ALWAYS_WEB_SEARCH` by default (privacy).
+2. Ollama backend Commit 2: `api.py`/`cli.py` catch `LLMError` (use `status_code`/
+   `user_message`), drop the `openai` imports there, logging of query/message text → lengths/IDs
+   (`chat_service.py` logs `question[:100]` in several places). Streaming: a mid-stream
+   `LLMError` (e.g. "cut off") must become an SSE error event after partial tokens. Then Commit 3: `/models` from Ollama `/api/tags` +
+   frontend selector. (Web search off in local-only already landed in Commit 1.)
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
 4. Re-run and document the four project-memory validator scenarios (section 7 item 3).
 5. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
+
+- **2026-12-26 (d)**: Ollama backend **Commit 1** (config + backends + errors + tests): local-only
+  default, no OpenAI key needed, web search forced off in local-only, Render pinned to hosted
+  mode, chat_service outbound fetches blocked in local-only. Suite 286 passed. See section 0.3 "Commit 1 status".
 
 - **2026-12-26 (c)**: Added `scripts/local_team.py` + `tests/test_local_team.py` (suite now
   92 passed). Smoke-tested reviewer role on `llm_wrapper.py` (41s, 74 tok/s); verified its

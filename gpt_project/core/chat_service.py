@@ -11,6 +11,7 @@ from io import StringIO
 
 logger = logging.getLogger("cortex.chat")
 
+from . import config as _config
 from .config import ALWAYS_WEB_SEARCH, MIN_SCORE, TOP_K
 from .live_data_store import LiveDataStore
 from .llm_wrapper import LLMWrapper
@@ -303,21 +304,37 @@ _AUTHORITY_DOMAINS: dict[str, set[str]] = {
 }
 
 
+class ExternalFetchBlocked(RuntimeError):
+    """Raised instead of making an outbound HTTP request in local-only mode."""
+
+
 class ChatService:
     def __init__(
         self,
         llm: LLMWrapper,
         chunks: list[tuple[str, str]],
         web_search_tool: WebSearchTool | None = None,
+        local_only: bool | None = None,
     ):
         self.llm = llm
         self.chunks = chunks
         self.history: list[dict] = []
+        # Local-only (default): no outbound requests of any kind from this service. News, market
+        # and weather lookups would send the user's question or location off the machine.
+        self.local_only = _config.LLM_SETTINGS.local_only if local_only is None else local_only
+        if self.local_only:
+            if web_search_tool is not None:
+                logger.info("web_search_tool_discarded local_only=true")
+            web_search_tool = None
         self.web_search_tool = web_search_tool or DisabledWebSearchTool()
         self.live_store = LiveDataStore()
         self.last_web_search_meta: dict = {}
 
     def _http_get(self, url: str, params: dict | None = None, timeout: int = 8, attempts: int = 3):
+        if self.local_only:
+            # Every caller catches exceptions and falls back to local data / no live context.
+            logger.info("external_fetch_blocked local_only=true")
+            raise ExternalFetchBlocked("Outbound requests are disabled in local-only mode.")
         last_exc = None
         for attempt in range(max(attempts, 1)):
             try:

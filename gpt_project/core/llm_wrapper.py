@@ -1,96 +1,410 @@
+"""LLM backends behind one facade.
+
+Local-first: the default backend is Ollama on this machine (see root CLAUDE.md, "Privacy rule").
+Exactly ONE backend is chosen at startup from config.LLM_SETTINGS. There is never a fallback from
+one backend to another: if the local model fails, callers get an LLMError with a clear message.
+
+Never log or embed prompt / message text in errors.
+"""
+from __future__ import annotations
+
+import json
 import os
-from typing import Generator
+import re
 import time
+from typing import Generator, Protocol
 
-from dotenv import load_dotenv
-from openai import APIConnectionError, APITimeoutError, OpenAI, RateLimitError
+import logging
+
+import httpx
+
+from . import config
+from .config import LLMConfigError, LLMSettings, is_cloud_model_name
+
+logger = logging.getLogger(__name__)
+
+_IMAGE_ANALYSIS_PROMPT = (
+    "Analyze this image. Describe key visual details, visible text, and useful context for follow-up chat."
+)
+_NO_IMAGE_ANALYSIS = "Image uploaded. No detailed analysis was produced."
 
 
-load_dotenv(override=True)
+# ---------------------------------------------------------------------------------------------
+# Errors: each carries an HTTP status and a user-safe message (no prompt text).
+# ---------------------------------------------------------------------------------------------
+class LLMError(Exception):
+    status_code = 503
+    default_message = "The language model failed. Please try again."
+
+    def __init__(self, user_message: str | None = None, *, detail: str = "") -> None:
+        self.user_message = user_message or self.default_message
+        # Upstream error text (truncated). It may echo request content, so it is never part of
+        # str(exc) / user_message; it is for local debugging only and must not be logged.
+        self.detail = detail[:200]
+        super().__init__(self.user_message)
 
 
-class LLMWrapper:
-    def __init__(self, model: str):
-        api_key = (os.getenv("OPENAI_API_KEY") or "").strip().strip('"').strip("'")
-        if not api_key:
-            raise ValueError("OPENAI_API_KEY is not set. Add it to your .env file.")
-        self.client = OpenAI(api_key=api_key, timeout=45.0, max_retries=2)
-        self.model = model
+class LLMUnavailable(LLMError):
+    status_code = 503
+    default_message = "The local model isn't running. Start Ollama and try again."
+
+
+class LLMTimeout(LLMError):
+    status_code = 504
+    default_message = "The model took too long to respond. Please try again."
+
+
+class LLMModelMissing(LLMError):
+    status_code = 503
+
+    def __init__(self, model: str) -> None:
+        super().__init__(f"Model '{model}' is not installed. Run: ollama pull {model}")
+
+
+class LLMUnsupported(LLMError):
+    status_code = 400
+    default_message = "This feature is not available in local-only mode."
+
+
+class LLMAuthError(LLMError):
+    status_code = 401
+    default_message = "Invalid API key for the hosted model provider."
+
+
+class LLMRateLimited(LLMError):
+    status_code = 429
+    default_message = "Hosted model quota or rate limit reached."
+
+
+class LLMBadRequest(LLMError):
+    status_code = 400
+    default_message = "The model rejected the request."
+
+
+class LLMEmptyResponse(LLMError):
+    status_code = 502
+    default_message = "The model returned an empty response. Please try again."
+
+
+class LLMRemoteModelRefused(LLMError):
+    status_code = 400
+
+    def __init__(self, model: str) -> None:
+        super().__init__(
+            f"Model '{model}' runs on a remote host, which is not allowed: prompts must stay on this machine."
+        )
+
+
+class Backend(Protocol):
+    def chat(self, messages: list[dict], temperature: float = ..., max_tokens: int = ..., model: str | None = ...) -> str: ...
+    def chat_stream(self, messages: list[dict], temperature: float, max_tokens: int, model: str) -> Generator[str, None, None]: ...
+    def analyze_image(self, image_data_url: str, instruction: str | None, model: str) -> str: ...
+    def generate_image(self, prompt: str, size: str, quality: str) -> str: ...
+
+
+# ---------------------------------------------------------------------------------------------
+# Ollama (local, default)
+# ---------------------------------------------------------------------------------------------
+_DATA_URL_RE = re.compile(r"^data:image/[A-Za-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$")
+
+
+class OllamaBackend:
+    """Native Ollama /api/chat over httpx. No retries: a local server that is down stays down."""
+
+    def __init__(self, settings: LLMSettings, transport: httpx.BaseTransport | None = None) -> None:
+        self._settings = settings
+        # trust_env=False: ignore HTTP(S)_PROXY so traffic can't be routed off-box.
+        # follow_redirects=False: a redirect can't take a prompt somewhere else.
+        self._client = httpx.Client(
+            base_url=settings.ollama_base_url,
+            timeout=httpx.Timeout(settings.ollama_timeout, connect=5.0),
+            trust_env=False,
+            follow_redirects=False,
+            transport=transport,
+        )
+        self._verified_models: set[str] = set()
+
+    # -- helpers -------------------------------------------------------------------------------
+    def _post(self, path: str, payload: dict) -> httpx.Response:
+        try:
+            return self._client.post(path, json=payload)
+        except httpx.TimeoutException as exc:
+            raise LLMTimeout() from exc
+        except httpx.HTTPError as exc:  # ConnectError, ReadError, RemoteProtocolError, ...
+            raise LLMUnavailable() from exc
+
+    @staticmethod
+    def _json_object(resp: httpx.Response) -> dict:
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise LLMError("The local model returned an unreadable response.") from exc
+        if not isinstance(data, dict):
+            raise LLMError("The local model returned an unexpected response.")
+        return data
+
+    @staticmethod
+    def _raise_for_status(resp: httpx.Response, model: str) -> None:
+        if resp.status_code == 200:
+            return
+        if resp.status_code == 404:
+            raise LLMModelMissing(model)
+        detail = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict):
+                detail = str(body.get("error") or "")[:200]
+        except ValueError:
+            pass
+        raise LLMError(f"The local model returned an error (HTTP {resp.status_code}).", detail=detail)
+
+    def _warn_if_context_full(self, data: dict) -> None:
+        # Ollama silently truncates prompts longer than num_ctx (dropping the start, which can
+        # include the system prompt). Log counts only, never content.
+        prompt_tokens = data.get("prompt_eval_count")
+        num_ctx = self._settings.ollama_num_ctx
+        if isinstance(prompt_tokens, int) and prompt_tokens >= num_ctx * 0.95:
+            logger.warning("ollama_context_nearly_full prompt_tokens=%d num_ctx=%d", prompt_tokens, num_ctx)
+
+    @staticmethod
+    def _check_body(data: dict, model: str) -> None:
+        if data.get("remote_host") or data.get("remote_model"):
+            raise LLMRemoteModelRefused(model)
+        if data.get("error"):
+            raise LLMError("The local model returned an error.", detail=str(data["error"]))
+
+    def _ensure_model(self, model: str) -> None:
+        """Refuse cloud models before any prompt is sent. /api/show sends only the model name."""
+        if is_cloud_model_name(model):
+            raise LLMRemoteModelRefused(model)
+        if model in self._verified_models:
+            return
+        resp = self._post("/api/show", {"model": model})
+        self._raise_for_status(resp, model)
+        info = self._json_object(resp)
+        if info.get("remote_host") or info.get("remote_model"):
+            raise LLMRemoteModelRefused(model)
+        self._verified_models.add(model)
+
+    def _payload(self, messages: list[dict], temperature: float, max_tokens: int, model: str, stream: bool) -> dict:
+        return {
+            "model": model,
+            "messages": messages,
+            "stream": stream,
+            "think": False,
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                "num_ctx": self._settings.ollama_num_ctx,
+            },
+        }
+
+    def _complete(self, messages: list[dict], temperature: float, max_tokens: int, model: str) -> str:
+        self._ensure_model(model)
+        resp = self._post("/api/chat", self._payload(messages, temperature, max_tokens, model, stream=False))
+        self._raise_for_status(resp, model)
+        data = self._json_object(resp)
+        self._check_body(data, model)
+        self._warn_if_context_full(data)
+        message = data.get("message")
+        if not isinstance(message, dict):
+            return ""
+        return (message.get("content") or "").strip()
+
+    # -- public API ----------------------------------------------------------------------------
+    def chat(self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None) -> str:
+        model = model or self._settings.model
+        content = self._complete(messages, temperature, max_tokens, model)
+        if not content:
+            raise LLMEmptyResponse()
+        return content
+
+    def chat_stream(
+        self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None
+    ) -> Generator[str, None, None]:
+        model = model or self._settings.model
+        self._ensure_model(model)
+        payload = self._payload(messages, temperature, max_tokens, model, stream=True)
+        produced = False
+        try:
+            with self._client.stream("POST", "/api/chat", json=payload) as resp:
+                if resp.status_code != 200:
+                    resp.read()
+                    self._raise_for_status(resp, model)
+                for line in resp.iter_lines():
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError as exc:
+                        raise LLMError("The local model sent an unreadable stream.") from exc
+                    if not isinstance(obj, dict):
+                        continue
+                    self._check_body(obj, model)
+                    message = obj.get("message")
+                    content = message.get("content") if isinstance(message, dict) else None
+                    if content:
+                        produced = True
+                        yield content
+                    if obj.get("done"):
+                        self._warn_if_context_full(obj)
+                        if not produced:
+                            raise LLMEmptyResponse()
+                        return
+                # The stream closed without a final done:true object.
+                raise LLMError("The local model's response was cut off. Please try again.")
+        except httpx.TimeoutException as exc:
+            raise LLMTimeout() from exc
+        except httpx.HTTPError as exc:
+            raise LLMUnavailable() from exc
+
+    def analyze_image(self, image_data_url: str, instruction: str | None = None, model: str | None = None) -> str:
+        model = model or self._settings.model
+        match = _DATA_URL_RE.match(image_data_url or "")
+        if not match:
+            # Never fetch remote image URLs: only inline base64 data URLs are accepted.
+            raise LLMBadRequest("Only inline image data (data:image/...;base64,...) can be analyzed.")
+        b64 = re.sub(r"\s+", "", match.group(1))
+        messages = [{"role": "user", "content": instruction or _IMAGE_ANALYSIS_PROMPT, "images": [b64]}]
+        return self._complete(messages, 0.2, 600, model) or _NO_IMAGE_ANALYSIS
+
+    def generate_image(self, prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
+        raise LLMUnsupported("Image generation is not available in local-only mode.")
+
+
+# ---------------------------------------------------------------------------------------------
+# OpenAI (hosted, opt-in only: LOCAL_ONLY=false and LLM_PROVIDER=openai)
+# ---------------------------------------------------------------------------------------------
+class OpenAIBackend:
+    def __init__(self, settings: LLMSettings, api_key: str | None = None) -> None:
+        if settings.local_only:
+            raise LLMConfigError("The OpenAI backend cannot be used when LOCAL_ONLY=true.")
+        key = (api_key or os.getenv("OPENAI_API_KEY") or "").strip().strip('"').strip("'")
+        if not key:
+            raise LLMConfigError("OPENAI_API_KEY is not set, but LLM_PROVIDER=openai.")
+        import openai  # lazy: local-only mode never needs the SDK
+
+        self._openai = openai
+        self._settings = settings
+        self._client = openai.OpenAI(api_key=key, timeout=45.0, max_retries=2)
+
+    def _map(self, exc: Exception) -> LLMError:
+        o = self._openai
+        # APITimeoutError subclasses APIConnectionError, so it must be checked first.
+        if isinstance(exc, o.APITimeoutError):
+            return LLMTimeout("The hosted model took too long to respond.")
+        if isinstance(exc, o.APIConnectionError):
+            return LLMUnavailable("Could not reach the hosted model provider.")
+        if isinstance(exc, o.AuthenticationError):
+            return LLMAuthError()
+        if isinstance(exc, o.RateLimitError):
+            return LLMRateLimited()
+        if isinstance(exc, o.BadRequestError):
+            return LLMBadRequest("The hosted model rejected the request.", detail=str(getattr(exc, "message", "")))
+        return LLMError()
 
     def chat(self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None) -> str:
-        last_error = None
-        active_model = model or self.model
+        model = model or self._settings.model
+        o = self._openai
         for attempt in range(3):
             try:
-                response = self.client.chat.completions.create(
-                    model=active_model,
-                    messages=messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
+                response = self._client.chat.completions.create(
+                    model=model, messages=messages, temperature=temperature, max_tokens=max_tokens
                 )
-                content = (response.choices[0].message.content or "").strip()
-                if content:
-                    return content
-                return "I couldn't generate a full answer. Please try again."
-            except (APITimeoutError, APIConnectionError, RateLimitError) as exc:
-                last_error = exc
+            except (o.APITimeoutError, o.APIConnectionError, o.RateLimitError) as exc:
                 if attempt < 2:
                     time.sleep(1.2 * (attempt + 1))
                     continue
-                raise
+                raise self._map(exc) from exc
+            except o.OpenAIError as exc:
+                raise self._map(exc) from exc
+            content = (response.choices[0].message.content or "").strip()
+            if not content:
+                raise LLMEmptyResponse()
+            return content
+        raise LLMError()  # unreachable
 
-        if last_error:
-            raise last_error
-        return "I couldn't generate a response."
+    def chat_stream(
+        self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None
+    ) -> Generator[str, None, None]:
+        model = model or self._settings.model
+        try:
+            stream = self._client.chat.completions.create(
+                model=model, messages=messages, temperature=temperature, max_tokens=max_tokens, stream=True
+            )
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    yield chunk.choices[0].delta.content
+        except self._openai.OpenAIError as exc:
+            raise self._map(exc) from exc
 
-    def chat_stream(self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None) -> Generator[str, None, None]:
-        """Yield content tokens from the OpenAI streaming API."""
-        active_model = model or self.model
-        stream = self.client.chat.completions.create(
-            model=active_model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=True,
-        )
-        for chunk in stream:
-            if chunk.choices and chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
+    def analyze_image(self, image_data_url: str, instruction: str | None = None, model: str | None = None) -> str:
+        model = model or self._settings.model
+        try:
+            response = self._client.chat.completions.create(
+                model=model,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": instruction or _IMAGE_ANALYSIS_PROMPT},
+                            {"type": "image_url", "image_url": {"url": image_data_url}},
+                        ],
+                    }
+                ],
+                temperature=0.2,
+                max_tokens=600,
+            )
+        except self._openai.OpenAIError as exc:
+            raise self._map(exc) from exc
+        return (response.choices[0].message.content or "").strip() or _NO_IMAGE_ANALYSIS
 
-    def generate_image(
-        self,
-        prompt: str,
-        size: str = "1024x1024",
-        quality: str = "medium",
-    ) -> str:
-        response = self.client.images.generate(
-            model="gpt-image-1",
-            prompt=prompt,
-            size=size,
-            quality=quality,
-        )
+    def generate_image(self, prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
+        try:
+            response = self._client.images.generate(model="gpt-image-1", prompt=prompt, size=size, quality=quality)
+        except self._openai.OpenAIError as exc:
+            raise self._map(exc) from exc
         b64 = response.data[0].b64_json
         if not b64:
-            raise ValueError("Image generation returned no image data.")
+            raise LLMEmptyResponse("Image generation returned no image data.")
         return f"data:image/png;base64,{b64}"
 
+
+# ---------------------------------------------------------------------------------------------
+# Facade (public API used by api.py, cli.py, chat_service.py)
+# ---------------------------------------------------------------------------------------------
+class LLMWrapper:
+    """Delegates to exactly one backend chosen from settings. No fallback, ever."""
+
+    def __init__(
+        self,
+        model: str | None = None,
+        *,
+        settings: LLMSettings | None = None,
+        backend: Backend | None = None,
+    ) -> None:
+        self.settings = settings or config.LLM_SETTINGS
+        self.provider = self.settings.provider
+        self.model = model or self.settings.model
+        if backend is not None:
+            self._backend = backend
+        elif self.provider == "ollama":
+            self._backend = OllamaBackend(self.settings)
+        elif self.provider == "openai":
+            self._backend = OpenAIBackend(self.settings)  # refuses when local_only
+        else:
+            raise LLMConfigError(f"Unknown LLM provider {self.provider!r}.")
+
+    def chat(self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None) -> str:
+        return self._backend.chat(messages, temperature, max_tokens, model or self.model)
+
+    def chat_stream(
+        self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None
+    ) -> Generator[str, None, None]:
+        yield from self._backend.chat_stream(messages, temperature, max_tokens, model or self.model)
+
     def analyze_image(self, image_data_url: str, instruction: str | None = None) -> str:
-        prompt = instruction or (
-            "Analyze this image. Describe key visual details, visible text, and useful context for follow-up chat."
-        )
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": image_data_url}},
-                    ],
-                }
-            ],
-            temperature=0.2,
-            max_tokens=600,
-        )
-        content = (response.choices[0].message.content or "").strip()
-        return content or "Image uploaded. No detailed analysis was produced."
+        return self._backend.analyze_image(image_data_url, instruction, self.model)
+
+    def generate_image(self, prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
+        return self._backend.generate_image(prompt, size, quality)

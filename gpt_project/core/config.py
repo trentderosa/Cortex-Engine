@@ -1,21 +1,177 @@
-from pathlib import Path
+from __future__ import annotations
+
+import ipaddress
+import math
 import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+from urllib.parse import urlparse
+
+from dotenv import load_dotenv
+
+# Shell environment wins over .env (override=False). Tests set CORTEX_SKIP_DOTENV=1 so a developer's
+# .env can never refill variables the test suite deliberately unset (real keys, the real database).
+if os.getenv("CORTEX_SKIP_DOTENV", "").strip() != "1":
+    load_dotenv(override=False)
 
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 KNOWLEDGE_DIR = BASE_DIR / "app.py" / "knowledge"
 WEB_DIR = BASE_DIR / "gpt_project" / "web"
 
-DEFAULT_MODEL = "gpt-4o-mini"
 TOP_K = 4
 CHUNK_SIZE = 700
 MIN_SCORE = 1.5
 
-WEB_SEARCH_PROVIDER = os.getenv("WEB_SEARCH_PROVIDER", "multi").strip().lower()
-WEB_SEARCH_PROVIDER_PRIORITY = os.getenv("WEB_SEARCH_PROVIDER_PRIORITY", "brave,tavily,ddg,wikipedia").strip()
-BRAVE_SEARCH_API_KEY = (os.getenv("BRAVE_SEARCH_API_KEY") or "").strip()
-TAVILY_API_KEY = (os.getenv("TAVILY_API_KEY") or "").strip()
 
-# When True, the server forces web search on all non-exempt queries regardless of
-# the client's use_web_search flag.  Set ALWAYS_WEB_SEARCH=false to disable.
-ALWAYS_WEB_SEARCH: bool = os.getenv("ALWAYS_WEB_SEARCH", "true").strip().lower() not in ("0", "false", "no", "off")
+
+# ---------------------------------------------------------------------------------------------
+# LLM provider settings (local-first). See root CLAUDE.md "Privacy rule".
+# ---------------------------------------------------------------------------------------------
+OLLAMA_DEFAULT_MODEL = "qwen4:35b-a3b"
+OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
+_TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"0", "false", "no", "off"}
+
+
+class LLMConfigError(ValueError):
+    """Invalid or unsafe LLM configuration. Raised at startup: never a silent switch."""
+
+
+@dataclass(frozen=True)
+class LLMSettings:
+    local_only: bool
+    provider: str
+    model: str
+    ollama_base_url: str
+    ollama_num_ctx: int
+    ollama_timeout: float
+
+
+def is_cloud_model_name(model: str) -> bool:
+    """Ollama cloud models (e.g. `gpt-oss:120b-cloud`, `gemma4:cloud`) run on ollama.com."""
+    name = (model or "").strip().lower()
+    tag = name.rsplit(":", 1)[1] if ":" in name else ""
+    return tag == "cloud" or tag.endswith("-cloud") or name.endswith("-cloud")
+
+
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _parse_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
+    raw = env.get(key)
+    if raw is None or raw.strip() == "":
+        return default
+    value = raw.strip().lower()
+    if value in _TRUTHY:
+        return True
+    if value in _FALSY:
+        return False
+    raise LLMConfigError(f"{key} must be true or false, got {raw!r}.")
+
+
+def _parse_positive(env: Mapping[str, str], key: str, default, cast):
+    raw = env.get(key)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = cast(raw.strip())
+    except ValueError as exc:
+        raise LLMConfigError(f"{key} must be a positive number, got {raw!r}.") from exc
+    if value <= 0 or not math.isfinite(value):
+        raise LLMConfigError(f"{key} must be a positive number, got {raw!r}.")
+    return value
+
+
+def resolve_llm_settings(env: Mapping[str, str]) -> LLMSettings:
+    """Build LLM settings from an environment mapping. Pure: no network, no os.environ."""
+    local_only = _parse_bool(env, "LOCAL_ONLY", True)
+
+    provider = (env.get("LLM_PROVIDER") or "ollama").strip().lower()
+    if provider not in {"ollama", "openai"}:
+        raise LLMConfigError(f"LLM_PROVIDER must be 'ollama' or 'openai', got {provider!r}.")
+    if local_only and provider == "openai":
+        raise LLMConfigError(
+            "LOCAL_ONLY=true cannot be combined with LLM_PROVIDER=openai. "
+            "Set LOCAL_ONLY=false to opt in to the hosted OpenAI provider."
+        )
+
+    base_url = (env.get("OLLAMA_BASE_URL") or "http://127.0.0.1:11434").strip().rstrip("/")
+    try:
+        parsed = urlparse(base_url)
+        parsed.port  # noqa: B018  (raises ValueError on a malformed port)
+    except ValueError as exc:
+        raise LLMConfigError(f"OLLAMA_BASE_URL is not a valid URL: {base_url!r}.") from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise LLMConfigError(f"OLLAMA_BASE_URL must be an http(s) URL, got {base_url!r}.")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        raise LLMConfigError(
+            "OLLAMA_BASE_URL must be scheme://host:port only (no credentials, path, query or fragment)."
+        )
+    if local_only and not _is_loopback_host(parsed.hostname):
+        raise LLMConfigError(
+            f"OLLAMA_BASE_URL must point at this machine (localhost/127.0.0.1/::1) when LOCAL_ONLY=true, "
+            f"got {base_url!r}."
+        )
+
+    default_model = OLLAMA_DEFAULT_MODEL if provider == "ollama" else OPENAI_DEFAULT_MODEL
+    model = (env.get("LLM_MODEL") or "").strip() or default_model
+    if provider == "ollama" and is_cloud_model_name(model):
+        raise LLMConfigError(
+            f"LLM_MODEL={model!r} is an Ollama cloud model, which sends prompts off this machine."
+        )
+
+    return LLMSettings(
+        local_only=local_only,
+        provider=provider,
+        model=model,
+        ollama_base_url=base_url,
+        ollama_num_ctx=_parse_positive(env, "OLLAMA_NUM_CTX", 32768, int),
+        ollama_timeout=_parse_positive(env, "OLLAMA_TIMEOUT", 180.0, float),
+    )
+
+
+LLM_SETTINGS = resolve_llm_settings(os.environ)
+DEFAULT_MODEL = LLM_SETTINGS.model
+
+
+# ---------------------------------------------------------------------------------------------
+# Web search. In local-only mode it is OFF and no search keys are used, whatever the
+# environment or .env says: a search query is user text leaving the machine. Hosted mode
+# (LOCAL_ONLY=false) keeps the previous behaviour.
+# ---------------------------------------------------------------------------------------------
+def resolve_web_search_settings(env: Mapping[str, str], local_only: bool) -> dict:
+    if local_only:
+        return {
+            "provider": "disabled",
+            "priority": "",
+            "brave_api_key": "",
+            "tavily_api_key": "",
+            "always": False,
+        }
+    return {
+        "provider": (env.get("WEB_SEARCH_PROVIDER") or "multi").strip().lower(),
+        "priority": (env.get("WEB_SEARCH_PROVIDER_PRIORITY") or "brave,tavily,ddg,wikipedia").strip(),
+        "brave_api_key": (env.get("BRAVE_SEARCH_API_KEY") or "").strip(),
+        "tavily_api_key": (env.get("TAVILY_API_KEY") or "").strip(),
+        # When True, the server forces web search on all non-exempt queries regardless of the
+        # client's use_web_search flag. Set ALWAYS_WEB_SEARCH=false to disable.
+        "always": (env.get("ALWAYS_WEB_SEARCH") or "true").strip().lower() not in ("0", "false", "no", "off"),
+    }
+
+
+_WEB = resolve_web_search_settings(os.environ, LLM_SETTINGS.local_only)
+WEB_SEARCH_PROVIDER: str = _WEB["provider"]
+WEB_SEARCH_PROVIDER_PRIORITY: str = _WEB["priority"]
+BRAVE_SEARCH_API_KEY: str = _WEB["brave_api_key"]
+TAVILY_API_KEY: str = _WEB["tavily_api_key"]
+ALWAYS_WEB_SEARCH: bool = _WEB["always"]

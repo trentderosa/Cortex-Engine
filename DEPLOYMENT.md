@@ -13,7 +13,13 @@ Keep the app online 24/7 and keep live data (news/stocks) updated even when your
   - optional model path: `powershell -ExecutionPolicy Bypass -File .\scripts\smoke_test.ps1 -IncludeChat`
 
 ## Environment variables
-- `OPENAI_API_KEY`: required.
+- `LOCAL_ONLY`: `true` (default) keeps all prompts, documents and memory on this machine: the LLM is local Ollama and web search is forced off. Set `false` only for hosted mode.
+- `LLM_PROVIDER`: `ollama` (default) or `openai`. `openai` requires `LOCAL_ONLY=false`; the combination `LOCAL_ONLY=true` + `openai` is a startup error.
+- `LLM_MODEL`: optional model override (default `qwen4:35b-a3b` for Ollama, `gpt-4o-mini` for OpenAI). Ollama cloud models (`*:cloud`, `*-cloud`) are refused.
+- `OLLAMA_BASE_URL`: default `http://127.0.0.1:11434`; must be a loopback address when `LOCAL_ONLY=true`.
+- `OLLAMA_NUM_CTX` (default `32768`), `OLLAMA_TIMEOUT` (seconds, default `180`).
+- `OPENAI_API_KEY`: required only in hosted mode (`LOCAL_ONLY=false`, `LLM_PROVIDER=openai`).
+- **Render (hosted mode):** `render.yaml` sets `LOCAL_ONLY=false` and `LLM_PROVIDER=openai`. If the Render service is not synced from the Blueprint, set both in the dashboard, or the service starts in local mode and every chat fails (Render cannot reach a local Ollama).
 - `HOST`: API bind host (`0.0.0.0` in cloud).
 - `PORT`: API port.
 - `UVICORN_RELOAD`: `false` for production.
