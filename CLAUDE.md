@@ -48,9 +48,32 @@ turns on an external API or web search.
 | Tester | Local Ollama `qwen4:35b-a3b` | Writes or extends pytest tests and reports PASS/FAIL with real output. |
 | Reviewer (first pass) | Local Ollama `qwen4:35b-a3b` | Cheap first-pass review; Claude still does the final review. |
 
-The local workers run through `scripts/local_team.py --role coder|tester|reviewer`
-(**planned, not yet built**). Until it exists, Claude's own subagents (`coder`, `tester`,
-`reviewer`) fill these roles.
+The local workers run through `scripts/local_team.py` (**live since 2026-12-26**). It is
+read-only: it sends the brief plus line-numbered files and/or a diff to Ollama at
+`http://127.0.0.1:11434` only (proxies ignored, no redirects, Ollama *cloud* models refused by
+name and by `/api/show` `remote_host`; `.env*`, databases, keys and credential files refused,
+including via symlinks or inside a diff; prompts that would overflow `--num-ctx` are refused, not
+silently truncated) and prints Markdown with elapsed time and token speed. It never writes files or runs git; Claude
+applies anything worth keeping.
+
+```sh
+# review files
+~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer \
+  --task "<brief>" --files path/a.py path/b.py
+# review a diff
+git diff | ~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer --task "<brief>" --diff
+# draft a change / tests
+~/.venvs/cortex-engine/bin/python scripts/local_team.py --role coder  --task "<brief>" --files <paths>
+~/.venvs/cortex-engine/bin/python scripts/local_team.py --role tester --task "<brief>" --files <paths>
+```
+
+Options: `--model` (default `qwen4:35b-a3b`), `--timeout` (300s), `--num-ctx` (32768),
+`--think off|low|medium|high` (default off), `--show-thinking`. Temperature is fixed at 0.1.
+Benchmark (this Mac, 2026-12-26, ~1.8k-token prompt → ~2.1k-token review): cold 41s
+(74 tok/s output, 6s model load); warm 23s (91.5 tok/s output, 2.5k tok/s prompt). Save notable runs under `Context Handoff/local-team-runs/`.
+
+Local workers see only the files they are given, so they guess about callers. Claude verifies
+every claim against the code before acting on it.
 
 Rules for the team:
 - Give local workers small, self-contained briefs with explicit files, acceptance criteria, and

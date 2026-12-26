@@ -22,8 +22,88 @@ explicitly enables an external API or web search.
   `OPENAI_API_KEY`. Nothing is wired to Ollama yet. Ollama's OpenAI-compatible endpoint
   (`http://localhost:11434/v1`) is the likely low-churn path; to be designed before coding.
 - Coding team: Claude = Lead/Architect/final Reviewer; local Ollama `qwen4:35b-a3b` workers
-  via `scripts/local_team.py --role coder|tester|reviewer` (planned, not built). Details in
-  root `CLAUDE.md`.
+  via `scripts/local_team.py --role coder|tester|reviewer` (**live 2026-12-26**; invocation in
+  root `CLAUDE.md` section 3).
+
+## 0.2 Local team: `scripts/local_team.py` (live)
+
+```sh
+~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer \
+  --task "<brief>" --files gpt_project/core/llm_wrapper.py
+git diff | ~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer --task "<brief>" --diff
+```
+
+Read-only; talks only to `http://127.0.0.1:11434` (proxies ignored, no redirects); refuses
+Ollama cloud models (by name and via `/api/show` `remote_host`); refuses secret/database files
+including symlinks and diff hunks; refuses prompts that would overflow `--num-ctx`; temperature
+0.1. Tested by `tests/test_local_team.py` (80 tests, mocked transport, no network; full suite 92 passed). Reviewer
+subagent's first pass (REQUEST CHANGES: 6 blocking + 5 minor findings, then a diff-path-with-spaces hole on re-review) all fixed.
+
+**Smoke test (2026-12-26)**: `--role reviewer` on `gpt_project/core/llm_wrapper.py`, asked for
+every OpenAI-cloud assumption. Result: **41.0s elapsed, prompt 1,783 tok @ 409 tok/s, output
+2,253 tok @ 74 tok/s, model load 6.2s** (cold). Re-run after hardening (warm): **23.0s, prompt
+1,806 tok @ 2,471 tok/s, output 2,037 tok @ 91.5 tok/s**, same findings. Full output (run 1):
+`Context Handoff/local-team-runs/2026-12-26-reviewer-llm_wrapper.md`.
+
+Claude's verification of Qwen's findings:
+- **Correct:** hard `openai` import (l.6); `OPENAI_API_KEY` required or `ValueError` (l.14-16);
+  `OpenAI()` client with no `base_url` → api.openai.com (l.17); Chat Completions call shape and
+  OpenAI exception types in retries; OpenAI streaming chunk format; `gpt-image-1` image
+  generation has no Ollama equivalent; OpenAI `image_url` vision shape (Ollama native uses
+  `images: [base64]`); `load_dotenv(override=True)` at import.
+- **Wrong:** "qwen4 may not be a vision model". `/api/show` lists `vision` in its capabilities.
+- **Speculative:** its "callers that break" table was guessed (it saw only one file); e.g.
+  `conftest.py` does not construct `LLMWrapper`.
+- **Missed (found by Claude in callers):**
+  - `gpt_project/api.py:73` builds `LLMWrapper` at import, so the whole app fails to start
+    without `OPENAI_API_KEY`.
+  - `api.py:21` imports OpenAI exception types; `api.py:1478-1484`, `1724-1730`, `1770-1776`
+    catch them. `cli.py:3` likewise.
+  - `config.py:9` `DEFAULT_MODEL = "gpt-4o-mini"`; frontend `index.html:830-833` hard-codes
+    four GPT models in the model selector.
+  - **Privacy:** `config.py:21` `ALWAYS_WEB_SEARCH` defaults to **true** and
+    `WEB_SEARCH_PROVIDER` defaults to `multi` (Brave → Tavily → DDG → Wikipedia), so every user
+    question is currently sent to external search. `chat_service.py:952,963,990,1126` log the
+    query text.
+  - `llm_wrapper.chat()` returns a canned "I couldn't generate a full answer" string on empty
+    output, hiding failures from callers.
+
+## 0.3 Proposed design: Ollama local-only backend (awaiting Trent's OK; no code yet)
+
+1. **Config** (`config.py`): `LOCAL_ONLY=true` (default), `LLM_PROVIDER=ollama|openai`
+   (default `ollama`), `OLLAMA_BASE_URL=http://127.0.0.1:11434` (must be loopback when
+   `LOCAL_ONLY`), `OLLAMA_NUM_CTX`, `DEFAULT_MODEL=qwen4:35b-a3b`. `LOCAL_ONLY` + `openai` is a
+   startup error, never a silent switch. When `LOCAL_ONLY`, web search defaults to `disabled`
+   and `ALWAYS_WEB_SEARCH` to false.
+2. **`llm_wrapper.py`**: keep the public `LLMWrapper` methods (`chat`, `chat_stream`,
+   `analyze_image`, `generate_image`) so callers barely change; pick ONE backend at startup:
+   - `OllamaBackend`: httpx (`trust_env=False`) to native `/api/chat`; `stream:false` for
+     `chat`, NDJSON for `chat_stream`; `options.temperature`, `num_predict`=max_tokens,
+     `num_ctx`; `think:false`; vision via `images:[base64]`; `generate_image` raises
+     "not available in local-only mode".
+   - `OpenAIBackend`: today's code with a lazy `openai` import, only when
+     `LOCAL_ONLY=false` and `LLM_PROVIDER=openai`.
+   - No cross-backend fallback, no canned success text on empty output.
+   - Native API over the OpenAI-compatible `/v1` endpoint: per-request `num_ctx` control (the
+     RAG prompts are long) and no `openai` SDK dependency in local mode.
+3. **Errors**: `LLMError` → `LLMUnavailable` (Ollama down → 503 "Local model isn't running"),
+   `LLMTimeout` (504), `LLMModelMissing` (`ollama pull …`), `LLMUnsupported` (400). Replace the
+   OpenAI exception blocks in `api.py`/`cli.py`; the OpenAI backend maps its errors into these.
+4. **Models**: `/models` lists installed Ollama models (`/api/tags`); frontend selector is filled
+   from `/models` instead of the hard-coded GPT list.
+5. **Logging**: search/chat logs record lengths and IDs, not query or message text.
+6. **Tests** (local `tester` drafts, Claude reviews): app imports and `/chat` works with no
+   `OPENAI_API_KEY` (mocked Ollama transport); a socket guard proves zero non-loopback
+   connections in local-only mode, including for questions that would trigger search; Ollama
+   down → 503, OpenAI client never constructed, search never called; `generate_image` → clear
+   400; `LOCAL_ONLY`+`openai` → startup error; caplog shows no message text.
+7. **Commits**: (a) config + backends + errors + tests; (b) api/cli error handling + search
+   defaults + logging; (c) `/models` + frontend selector. Per-user opt-in toggles and per-message
+   `provider`/`model` columns follow with the DB-migration work.
+
+Decisions needed from Trent: native `/api/chat` vs `/v1` compat; keep Render as an opt-in hosted
+mode (`LOCAL_ONLY=false`, OpenAI) or retire it; image generation disabled in local mode (vs a
+future local Stable Diffusion backend); thinking off by default for chat latency.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS)
 
@@ -72,14 +152,18 @@ explicitly enables an external API or web search.
 1. Pin dependencies: `requirements.txt` is all `>=` ranges. Generate a lock
    (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
    resolve the same versions.
-2. Design the local-first LLM layer: Ollama provider (`qwen4:35b-a3b`) behind
-   `llm_wrapper.py`, a local-only mode flag, no silent fallback to OpenAI or web search, with tests
-   that assert zero external calls in local-only mode. Plan first, then code.
-3. Build `scripts/local_team.py --role coder|tester|reviewer` against Ollama's local API.
+2. Implement the Ollama local-only backend per section 0.3 once Trent approves the design and
+   answers its open decisions. Also turn off `ALWAYS_WEB_SEARCH` by default (privacy).
+3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
 4. Re-run and document the four project-memory validator scenarios (section 7 item 3).
 5. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
+
+- **2026-12-26 (c)**: Added `scripts/local_team.py` + `tests/test_local_team.py` (suite now
+  92 passed). Smoke-tested reviewer role on `llm_wrapper.py` (41s, 74 tok/s); verified its
+  findings; found `ALWAYS_WEB_SEARCH=true` privacy issue. Drafted Ollama backend design (0.3).
+  No app code changed.
 
 - **2026-12-26 (b)** — Added `.gitattributes` (CRLF noise gone). Installed uv + Python 3.11,
   built Mac venv at `~/.venvs/cortex-engine`, `pip check` clean. Fixed cookie leak in
