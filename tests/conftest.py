@@ -47,6 +47,21 @@ def api_client():
         yield test_client
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limiters():
+    """All tests share one TestClient IP, so per-minute auth/chat limits would trip across tests.
+
+    Tests that exercise a limiter itself should drive it explicitly within the test.
+    """
+    from gpt_project import api
+
+    for value in vars(api).values():
+        if isinstance(value, api.SlidingWindowRateLimiter):
+            with value._lock:
+                value._events.clear()
+    yield
+
+
 @pytest.fixture()
 def client(api_client):
     # The TestClient is session-scoped, so cookies set by /auth/register or /auth/login in one

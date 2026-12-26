@@ -1,6 +1,5 @@
 import argparse
 
-from openai import APIConnectionError, AuthenticationError, RateLimitError
 
 from .core.chat_service import ChatService
 from .core.config import (
@@ -11,7 +10,7 @@ from .core.config import (
     WEB_SEARCH_PROVIDER,
     WEB_SEARCH_PROVIDER_PRIORITY,
 )
-from .core.llm_wrapper import LLMWrapper
+from .core.llm_wrapper import LLMError, LLMWrapper
 from .core.retriever import load_knowledge_chunks
 from .core.search_tool import build_search_tool
 
@@ -21,7 +20,7 @@ SMALL_TALK = {"hi", "hello", "hey", "yo", "sup", "what up"}
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Cortex Engine - note grounded chat assistant")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"OpenAI model (default: {DEFAULT_MODEL})")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Model (default: {DEFAULT_MODEL})")
     return parser.parse_args()
 
 
@@ -59,23 +58,8 @@ def main() -> None:
 
         try:
             answer, hits, _, _ = chat.ask(user, use_web_search=True)
-        except AuthenticationError:
-            print(
-                "\nAssistant: OpenAI authentication failed (invalid API key). "
-                "Update OPENAI_API_KEY in .env and restart.\n"
-            )
-            continue
-        except RateLimitError:
-            print(
-                "\nAssistant: OpenAI quota/rate limit reached. "
-                "Check billing/usage and try again.\n"
-            )
-            continue
-        except APIConnectionError:
-            print(
-                "\nAssistant: Could not reach OpenAI API (network issue). "
-                "Check your internet and try again.\n"
-            )
+        except LLMError as exc:
+            print(f"\nAssistant: {exc.user_message}\n")
             continue
 
         print(f"\nAssistant: {answer}\n")

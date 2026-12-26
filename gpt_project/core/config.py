@@ -175,3 +175,14 @@ WEB_SEARCH_PROVIDER_PRIORITY: str = _WEB["priority"]
 BRAVE_SEARCH_API_KEY: str = _WEB["brave_api_key"]
 TAVILY_API_KEY: str = _WEB["tavily_api_key"]
 ALWAYS_WEB_SEARCH: bool = _WEB["always"]
+
+
+# ---------------------------------------------------------------------------------------------
+# Live data updater (stocks / RSS). Outbound traffic, so OFF by default in local-only mode; an
+# explicit LIVE_UPDATE_ENABLED=true still turns it on. Hosted mode keeps the old default (on).
+# ---------------------------------------------------------------------------------------------
+def resolve_live_updates_enabled(env: Mapping[str, str], local_only: bool) -> bool:
+    return _parse_bool(env, "LIVE_UPDATE_ENABLED", not local_only)
+
+
+LIVE_UPDATES_ENABLED: bool = resolve_live_updates_enabled(os.environ, LLM_SETTINGS.local_only)

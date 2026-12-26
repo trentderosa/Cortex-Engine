@@ -4,9 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cortex Engine - Created by Trent DeRosa</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
   <style>
     :root {
       --bg-a: #eef6ff;
@@ -59,7 +56,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: "Manrope", sans-serif;
+      font-family: "Manrope", system-ui, sans-serif;
       color: var(--ink);
       background:
         radial-gradient(900px 600px at 12% 8%, var(--bg-c), transparent 60%),
@@ -135,7 +132,7 @@
       padding-right: 2px;
     }
     .logo {
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       font-size: 27px;
       letter-spacing: 0.2px;
       font-weight: 700;
@@ -224,7 +221,7 @@
       padding: 10px 12px;
       font-weight: 700;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .btn:hover { filter: brightness(1.03); }
     main {
@@ -255,10 +252,10 @@
       padding: 8px 10px;
       border-radius: 10px;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .title {
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       font-weight: 700;
       font-size: 18px;
     }
@@ -377,6 +374,8 @@
       padding: 2px 0 4px;
     }
     .error { color: var(--error); }
+    .stream-error { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--error); font-size: 0.9em; }
+    .stream-error.alone { margin-top: 0; padding-top: 0; border-top: 0; }
     form {
       border-top: 1px solid var(--line);
       padding: 12px;
@@ -422,7 +421,7 @@
       font-size: 12px;
       font-weight: 700;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .attachment-chip {
       display: inline-flex;
@@ -481,7 +480,7 @@
       font-weight: 700;
       cursor: pointer;
       min-width: 90px;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .attach-btn {
       border: 1px solid var(--line);
@@ -490,7 +489,7 @@
       font-weight: 700;
       min-width: 80px;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     button:disabled { opacity: 0.7; cursor: default; }
     .sidebar-backdrop {
@@ -696,7 +695,7 @@
       padding: 5px 10px;
       font-size: 11px;
       font-weight: 700;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .workspace-chip.muted {
       color: var(--muted);
@@ -757,7 +756,7 @@
       font-size: 12px;
       font-weight: 700;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       white-space: nowrap;
     }
     .model-select-wrap {
@@ -771,7 +770,7 @@
       font-size: 12px;
       padding: 6px 8px;
       border-radius: 9px;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       font-weight: 600;
       flex: 1;
     }
@@ -784,7 +783,7 @@
       font-size: 11px;
       font-weight: 700;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .bubble-copy-btn:hover, .bubble-retry-btn:hover { background: var(--brand-soft); color: var(--ink); }
     .web-source-badge {
@@ -798,7 +797,7 @@
       border: 1px solid #c3deff;
       border-radius: 8px;
       padding: 3px 8px;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       pointer-events: none;
       user-select: none;
     }
@@ -811,7 +810,7 @@
       border-radius: 5px;
       padding: 1px 5px;
       margin-left: 5px;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       vertical-align: middle;
     }
   </style>
@@ -1601,6 +1600,7 @@
         let buffer = "";
         let builtAnswer = "";
         let finalPayload = null;
+        let streamError = null;
 
         while (true) {
           const { value, done } = await reader.read();
@@ -1630,14 +1630,31 @@
               revealBubbleContent(bubble, builtAnswer);
               chatEl.scrollTop = chatEl.scrollHeight;
             } else if (eventName === "error") {
-              builtAnswer = parsed?.detail || "An error occurred. Please try again.";
-              revealBubbleContent(bubble, builtAnswer);
+              // Keep any partial answer visible and show the error under it (textContent: no HTML injection).
+              streamError = parsed?.detail || "An error occurred. Please try again.";
+              if (parsed?.partial && builtAnswer) {
+                revealBubbleContent(bubble, builtAnswer);
+              } else {
+                bubble.thinkDiv.style.display = "none";
+                bubble.content.style.display = "none";
+              }
+              const notice = document.createElement("div");
+              notice.className = (parsed?.partial && builtAnswer) ? "stream-error error" : "stream-error error alone";
+              notice.setAttribute("role", "alert");
+              notice.textContent = streamError;
+              bubble.div.insertBefore(notice, bubble.actions);
             } else if (eventName === "done") {
               finalPayload = parsed;
             }
           }
         }
 
+        if (streamError) {
+          // The failed turn was not saved server-side; leave the partial text + error as shown.
+          // A new conversation may still have been created, so keep the sidebar in step.
+          await refreshConversationList().catch(() => {});
+          return;
+        }
         if (finalPayload?.conversation_id) {
           setConversationId(finalPayload.conversation_id);
         }

@@ -68,7 +68,7 @@ Claude's verification of Qwen's findings:
   - `llm_wrapper.chat()` returns a canned "I couldn't generate a full answer" string on empty
     output, hiding failures from callers.
 
-## 0.3 Design: Ollama local-only backend (approved 2026-12-26; Commit 1 of 3 landed)
+## 0.3 Design: Ollama local-only backend (approved 2026-12-26; Commits 1 and 2 of 3 landed)
 
 1. **Config** (`config.py`): `LOCAL_ONLY=true` (default), `LLM_PROVIDER=ollama|openai`
    (default `ollama`), `OLLAMA_BASE_URL=http://127.0.0.1:11434` (must be loopback when
@@ -130,9 +130,8 @@ applies, pytest, then Qwen `--role reviewer` + the `reviewer` subagent check the
   (raises `ExternalFetchBlocked`; every caller already falls back to local data) and discards any
   search tool in local-only mode. `tests/test_local_only_network.py` asserts zero outbound calls
   for news/market/weather/sports questions through `ask` and `ask_stream`.
-- Still outbound in local-only mode, **no user text**: `gpt_project/jobs/updater.py` fetches the
-  configured stock symbols and RSS feed URLs when `LIVE_UPDATE_ENABLED=true`. Decision for Trent:
-  keep, or disable by default in local-only mode.
+- `gpt_project/jobs/updater.py` (stock symbols + RSS feeds) was still outbound after Commit 1.
+  **Resolved in Commit 2:** off by default in local-only mode.
 - `render.yaml` sets `LOCAL_ONLY=false`, `LLM_PROVIDER=openai`; `DEPLOYMENT.md` documents the
   new variables.
 - Tests: `tests/test_llm_backend.py` (Qwen drafted ~100 tests; Claude fixed 3 wrong ones,
@@ -146,10 +145,41 @@ applies, pytest, then Qwen `--role reviewer` + the `reviewer` subagent check the
 - Qwen timings this commit: coder + tester drafts in parallel, ~122s each (86–90 tok/s,
   ~10k output tokens each); reviewer passes ~26s.
 
-**Do not deploy Commit 1 alone.** Until Commit 2: `api.py`/`cli.py` still catch OpenAI exception
-types (Ollama errors surface as a generic 503), `SUPPORTED_MODELS` and the frontend still list GPT
-models (the UI's model choice would be sent to Ollama and fail), and an empty hosted completion
-now raises `LLMEmptyResponse` instead of returning a canned "couldn't generate" string.
+### Commit 2 status: error handling, log privacy, zero outbound by default
+
+- **Live updates**: `LIVE_UPDATE_ENABLED` now defaults to off when `LOCAL_ONLY=true` and on in hosted
+  mode (`resolve_live_updates_enabled`). Setting it to `true` is the explicit opt-in. The API
+  scheduler, the standalone worker and `/health` all read the same value. An unparseable value stops
+  startup.
+- **Google Fonts removed** from `web/index.html`: opening the UI made the browser contact Google.
+  System fonts are the fallback, in hosted mode too. A test fails if the page references an external host.
+- **Errors**: `api.py`/`cli.py` no longer import `openai`. `/chat`, `/image`, `/upload` and
+  `/knowledge` map `LLMError` to its status code and `user_message`. Unexpected chat errors give a
+  generic 503 and log only the exception type.
+- **Streaming**: `/chat/stream` failures send `event: error` with `{detail, status, partial}`, no
+  `done`, and nothing is saved. The UI keeps partial text and shows the error under it. One
+  non-streaming retry happens only for an empty or generic failure before any token was shown.
+- **Logs**: `chat_service.py`/`search_tool.py` log lengths and exception types, not text; validation
+  errors log field locations and types only.
+- `/health` also reports `local_only`, `llm_provider`, `llm_model`, `live_updates_enabled`.
+- **Tests**: `tests/test_commit2_errors.py` (Qwen drafted, Claude fixed and extended); suite **350
+  passed**. Reintroducing each bug (question text in logs, raw validation errors, unmapped
+  `/knowledge`, scheduler ignoring the flag, external font link) makes a test fail.
+- **Live checks**: real Ollama stream OK; missing model gives a clean error in the UI; a browser page
+  load plus a failed chat made requests to `127.0.0.1` only.
+- **Reviews**: Qwen APPROVE; `reviewer` subagent REQUEST CHANGES (unmapped `/knowledge`, a
+  validation-log test that could not fail), then APPROVE after fixes. The font removal was reviewed
+  separately and approved.
+
+**Known gaps:**
+- **UI chat does not work in local-only mode until Commit 3**: the model selector still sends GPT
+  names, so Ollama answers "not installed". The "Web search" checkbox also still shows.
+- Catch-all `logger.exception` calls (`api.py` request middleware and unhandled-error handler) print
+  tracebacks whose exception message could contain user text. Auth and account log lines include the user's email address.
+- If a follow-up regeneration fails after a full answer was streamed, that answer is not saved.
+- Rate limits (429) have no tests. FastAPI's `/docs` page loads its assets from a CDN when opened.
+- Stripe calls remain, only if billing is configured and the user starts checkout or billing.
+
 **Behaviour change to know:** because `.env` is now loaded by `config.py`, values exported in
 your shell override `.env` (e.g. a stale exported `OPENAI_API_KEY` beats the `.env` one).
 
@@ -200,16 +230,18 @@ your shell override `.env` (e.g. a stale exported `OPENAI_API_KEY` beats the `.e
 1. Pin dependencies: `requirements.txt` is all `>=` ranges. Generate a lock
    (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
    resolve the same versions.
-2. Ollama backend Commit 2: `api.py`/`cli.py` catch `LLMError` (use `status_code`/
-   `user_message`), drop the `openai` imports there, logging of query/message text → lengths/IDs
-   (`chat_service.py` logs `question[:100]` in several places). Streaming: a mid-stream
-   `LLMError` (e.g. "cut off") must become an SSE error event after partial tokens. Then Commit 3: `/models` from Ollama `/api/tags` +
-   frontend selector. (Web search off in local-only already landed in Commit 1.)
+2. Ollama backend **Commit 3**: `/models` from Ollama `/api/tags`, `SUPPORTED_MODELS` by provider,
+   frontend selector filled from `/models`, web-search checkbox hidden in local-only mode. Then the
+   traceback log gap listed under "Commit 2 status".
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
 4. Re-run and document the four project-memory validator scenarios (section 7 item 3).
 5. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
+
+- **2026-12-26 (e)**: Ollama backend **Commit 2**: live updates off by default in local-only, Google
+  Fonts removed, `LLMError` handling in API/CLI, SSE error events, message text removed from chat
+  logs. Suite 350 passed. See section 0.3 "Commit 2 status".
 
 - **2026-12-26 (d)**: Ollama backend **Commit 1** (config + backends + errors + tests): local-only
   default, no OpenAI key needed, web search forced off in local-only, Render pinned to hosted

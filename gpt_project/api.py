@@ -18,7 +18,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
-from openai import APIConnectionError, AuthenticationError, BadRequestError, RateLimitError
 from pydantic import BaseModel, Field
 import stripe
 
@@ -27,12 +26,14 @@ from .core.config import (
     BRAVE_SEARCH_API_KEY,
     DEFAULT_MODEL,
     KNOWLEDGE_DIR,
+    LIVE_UPDATES_ENABLED,
+    LLM_SETTINGS,
     TAVILY_API_KEY,
     WEB_DIR,
     WEB_SEARCH_PROVIDER,
     WEB_SEARCH_PROVIDER_PRIORITY,
 )
-from .core.llm_wrapper import LLMWrapper
+from .core.llm_wrapper import LLMError, LLMWrapper
 from .core.live_data_store import LiveDataStore
 from .core.retriever import load_knowledge_chunks
 from .core.search_tool import (
@@ -312,6 +313,18 @@ class CreateConversationRequest(BaseModel):
 
 
 SUPPORTED_MODELS = {"gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"}
+
+
+GENERIC_SERVER_ERROR = "Temporary server issue. Please try again."
+
+
+def _llm_http_error(exc: LLMError) -> HTTPException:
+    """Map a model-layer error to an HTTP error with its user-safe message."""
+    return HTTPException(status_code=exc.status_code, detail=exc.user_message)
+
+
+def _sse_error(detail: str, status: int, partial: bool) -> str:
+    return f"event: error\ndata: {json.dumps({'detail': detail, 'status': status, 'partial': partial})}\n\n"
 
 
 class ChatRequest(BaseModel):
@@ -939,7 +952,9 @@ async def request_context_middleware(request: Request, call_next):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     request_id = getattr(request.state, "request_id", "n/a")
-    logger.warning("validation_error request_id=%s errors=%s", request_id, exc.errors())
+    # exc.errors() includes the submitted input (message text): log only field locations and types.
+    fields = [(".".join(str(p) for p in err.get("loc", ())), err.get("type")) for err in exc.errors()]
+    logger.warning("validation_error request_id=%s fields=%s", request_id, fields)
     return JSONResponse(
         status_code=422,
         content={"detail": "Invalid request payload.", "request_id": request_id},
@@ -977,9 +992,8 @@ def startup_auth_state() -> None:
 @app.on_event("startup")
 def startup_live_updates() -> None:
     global embedded_scheduler
-    enabled = os.getenv("LIVE_UPDATE_ENABLED", "true").strip().lower() == "true"
     run_in_api = os.getenv("RUN_UPDATER_IN_API", "true").strip().lower() == "true"
-    if not (enabled and run_in_api):
+    if not (LIVE_UPDATES_ENABLED and run_in_api):
         return
 
     interval = int(os.getenv("LIVE_UPDATE_INTERVAL_SECONDS", "300"))
@@ -1007,10 +1021,14 @@ def shutdown_live_updates() -> None:
 
 @app.get("/health")
 def health() -> dict:
-    live_updates_enabled = os.getenv("LIVE_UPDATE_ENABLED", "true").strip().lower() == "true"
+    live_updates_enabled = LIVE_UPDATES_ENABLED
     run_updater_in_api = os.getenv("RUN_UPDATER_IN_API", "true").strip().lower() == "true"
     return {
         "status": "ok",
+        "local_only": LLM_SETTINGS.local_only,
+        "llm_provider": llm.provider,
+        "llm_model": llm.model,
+        "live_updates_enabled": LIVE_UPDATES_ENABLED,
         "knowledge_chunks": len(chunks),
         "web_search_provider": WEB_SEARCH_PROVIDER,
         "web_search_provider_priority": WEB_SEARCH_PROVIDER_PRIORITY,
@@ -1475,14 +1493,8 @@ async def upload_file(
 
     try:
         extracted = _extract_uploaded_content(file, payload)
-    except AuthenticationError as exc:
-        raise HTTPException(status_code=401, detail="Invalid OpenAI API key.") from exc
-    except RateLimitError as exc:
-        raise HTTPException(status_code=429, detail="OpenAI quota/rate limit reached.") from exc
-    except APIConnectionError as exc:
-        raise HTTPException(status_code=503, detail="Could not reach OpenAI API.") from exc
-    except BadRequestError as exc:
-        raise HTTPException(status_code=400, detail=f"OpenAI file analysis error: {exc.message}") from exc
+    except LLMError as exc:
+        raise _llm_http_error(exc) from exc
 
     file_id = storage.add_uploaded_file(
         conversation_id=conversation_id,
@@ -1721,14 +1733,8 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
                 )
         try:
             image_data_url = llm.generate_image(prompt=prompt)
-        except AuthenticationError as exc:
-            raise HTTPException(status_code=401, detail="Invalid OpenAI API key.") from exc
-        except RateLimitError as exc:
-            raise HTTPException(status_code=429, detail="OpenAI quota/rate limit reached.") from exc
-        except APIConnectionError as exc:
-            raise HTTPException(status_code=503, detail="Could not reach OpenAI API.") from exc
-        except BadRequestError as exc:
-            raise HTTPException(status_code=400, detail=f"OpenAI image request error: {exc.message}") from exc
+        except LLMError as exc:
+            raise _llm_http_error(exc) from exc
 
         answer = f"Generated image for: {prompt}"
         if user:
@@ -1767,17 +1773,13 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
             workspace_context=memory_context,
             model=active_model,
         )
-    except AuthenticationError as exc:
-        raise HTTPException(status_code=401, detail="Invalid OpenAI API key.") from exc
-    except RateLimitError as exc:
-        raise HTTPException(status_code=429, detail="OpenAI quota/rate limit reached.") from exc
-    except APIConnectionError as exc:
-        raise HTTPException(status_code=503, detail="Could not reach OpenAI API.") from exc
-    except BadRequestError as exc:
-        raise HTTPException(status_code=400, detail=f"OpenAI request error: {exc.message}") from exc
+    except LLMError as exc:
+        logger.warning("chat_llm_error type=%s status=%s", type(exc).__name__, exc.status_code)
+        raise _llm_http_error(exc) from exc
     except Exception as exc:
-        logger.exception("chat_unexpected_failure error=%s", str(exc))
-        raise HTTPException(status_code=503, detail="Temporary server issue. Please try again.") from exc
+        # Type name only: exception messages can embed user text.
+        logger.error("chat_unexpected_failure type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail=GENERIC_SERVER_ERROR) from exc
 
     user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
     assistant_message_id = storage.add_message(conversation_id, "assistant", answer)
@@ -1891,6 +1893,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         final_web_results = []
         final_profile = {}
         final_used_web = False
+        sent_content = False
         try:
             for event_type, event_data in chat_service.ask_stream(
                 question=sanitized_message,
@@ -1905,8 +1908,10 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 model=active_model,
             ):
                 if event_type == "token":
+                    sent_content = True
                     yield f"event: token\ndata: {json.dumps({'token': event_data})}\n\n"
                 elif event_type == "replace":
+                    sent_content = True
                     yield f"event: replace\ndata: {json.dumps({'answer': event_data})}\n\n"
                 elif event_type == "done":
                     final_answer = event_data["answer"]
@@ -1914,9 +1919,14 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                     final_web_results = event_data["web_results"]
                     final_profile = event_data["updated_profile"]
                     final_used_web = event_data.get("used_web_search", False)
+        except LLMError as exc:
+            # Nothing is persisted for a failed turn; the client keeps any partial text and shows the error.
+            logger.warning("chat_stream_llm_error type=%s status=%s partial=%s", type(exc).__name__, exc.status_code, sent_content)
+            yield _sse_error(exc.user_message, exc.status_code, sent_content)
+            return
         except Exception as exc:
-            logger.exception("chat_stream_failure error=%s", str(exc))
-            yield f"event: error\ndata: {json.dumps({'detail': 'Temporary server issue. Please try again.'})}\n\n"
+            logger.error("chat_stream_failure type=%s partial=%s", type(exc).__name__, sent_content)
+            yield _sse_error(GENERIC_SERVER_ERROR, 503, sent_content)
             return
         user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
         assistant_message_id = storage.add_message(conversation_id, "assistant", final_answer)
@@ -1976,7 +1986,10 @@ async def upload_knowledge(
     if workspace_id:
         workspace = _workspace_access_check(workspace_id, user)
         resolved_workspace_id = workspace_id
-    extracted = _extract_uploaded_content(file, payload)
+    try:
+        extracted = _extract_uploaded_content(file, payload)
+    except LLMError as exc:
+        raise _llm_http_error(exc) from exc
     file_id = storage.add_user_knowledge_file(
         int(user["id"]),
         _safe_filename(file.filename),

@@ -23,7 +23,7 @@ Keep the app online 24/7 and keep live data (news/stocks) updated even when your
 - `HOST`: API bind host (`0.0.0.0` in cloud).
 - `PORT`: API port.
 - `UVICORN_RELOAD`: `false` for production.
-- `LIVE_UPDATE_ENABLED`: `true`/`false`.
+- `LIVE_UPDATE_ENABLED`: `true`/`false`. Unset defaults to **off** when `LOCAL_ONLY=true` (zero outbound traffic) and on in hosted mode; set `true` to opt in locally (fetches the configured stock symbols and RSS feeds, no user text).
 - `LIVE_UPDATE_INTERVAL_SECONDS`: refresh interval (default `300`).
 - `STOCK_SYMBOLS`: comma-separated stock list, e.g. `AAPL,MSFT,SPY`.
 - `NEWS_FEED_URLS`: optional comma-separated RSS feeds.
