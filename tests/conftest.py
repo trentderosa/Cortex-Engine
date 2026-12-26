@@ -42,6 +42,9 @@ def api_client():
 
 @pytest.fixture()
 def client(api_client):
+    # The TestClient is session-scoped, so cookies set by /auth/register or /auth/login in one
+    # test would otherwise make later "anonymous" requests authenticated. Start each test clean.
+    api_client.cookies.clear()
     return api_client
 
 

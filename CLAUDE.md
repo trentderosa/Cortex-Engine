@@ -1,0 +1,88 @@
+# Cortex Engine — Project Instructions
+
+This file overrides Trent's global `~/.claude/CLAUDE.md` wherever they conflict.
+
+## 1. Handoff: one living document
+
+`Context Handoff/CONTEXT_HANDOFF.md` is the **single, continuously updated handoff**.
+
+- **Start of every session:** read it first, then verify its claims against the checkout
+  (`git status -sb`, `git log -5 --oneline`, file existence) before trusting them.
+- **After every completed task or commit:** update it (current status, what changed, test
+  results with real commands and output, next priorities, open questions). Keep it current, not
+  append-only.
+- `CODEX_HANDOFF.md` and `CORTEX_PROGRESS.md` are historical records from the July 2026 session.
+  Read them for background; do not keep them in sync. New history goes in the handoff's
+  changelog section.
+
+## 2. Product direction (locked)
+
+Cortex Engine is a **local-first, privacy-first AI project workspace**: Projects with persistent
+memory, uploaded documents, and clean citations, powered by **local models via Ollama**
+(default `qwen4:35b-a3b`) so sensitive data never leaves the machine unless the user explicitly
+turns on an external API or web search.
+
+### Privacy rule (non-negotiable)
+
+- **Local-only mode is the default.** In local-only mode, no prompt, message, memory item,
+  document, file content, or embedding may be sent to any external service.
+- **No silent fallbacks.** If the local model or local retrieval fails, return a clear error to
+  the user. Never fall back to OpenAI or any other hosted API, and never fall back to web search
+  (Brave, Tavily, DuckDuckGo, Wikipedia), unless the user explicitly enabled that provider.
+- **External providers are opt-in, visible, and scoped.** Enabling a hosted LLM or web search is
+  an explicit user setting, shown in the UI while active, and recorded with each message
+  (`provider`/`model`) so it is clear which answers left the machine.
+- **Web search sends only the search query**, never project documents or memory, and only when
+  enabled.
+- **Tests enforce this.** Any code path that can reach the network needs a test proving it is
+  unreachable in local-only mode (e.g. mock the HTTP client and assert zero calls).
+- Logs never contain message bodies, document contents, memory text, or secrets.
+
+## 3. Hybrid coding team
+
+| Role | Who | Responsibility |
+| --- | --- | --- |
+| Lead / Architect | Claude (Claude Code) | Picks the next task, writes small verifiable briefs, owns architecture and privacy decisions, integrates results. |
+| Reviewer (final) | Claude | Reviews every diff before commit, whoever wrote it. A local-worker diff is never committed without Claude's review. |
+| Coder | Local Ollama `qwen4:35b-a3b` | Implements a single, tightly scoped brief. |
+| Tester | Local Ollama `qwen4:35b-a3b` | Writes or extends pytest tests and reports PASS/FAIL with real output. |
+| Reviewer (first pass) | Local Ollama `qwen4:35b-a3b` | Cheap first-pass review; Claude still does the final review. |
+
+The local workers run through `scripts/local_team.py --role coder|tester|reviewer`
+(**planned, not yet built**). Until it exists, Claude's own subagents (`coder`, `tester`,
+`reviewer`) fill these roles.
+
+Rules for the team:
+- Give local workers small, self-contained briefs with explicit files, acceptance criteria, and
+  the test command that proves completion. Broad refactors stay with Claude.
+- Local workers never read `.env`, secrets, or `gpt_project.db`, and never push or merge.
+- A task is done only when pytest passes (real output recorded) and Claude has approved the diff.
+
+## 4. Git and branches
+
+- Work on feature branches; current upgrade branch: `feature/cortex-chat-upgrade`.
+- **Do not merge to `main` without Trent's review.** Open the PR and stop.
+- Stage specific files only. Never commit `.env`, `*.db`, `.venv/`, or secrets.
+- The repo is edited from both Windows and macOS through OneDrive. **Line endings are LF in
+  git.** If `git diff --stat` shows whole files changed, check
+  `git diff --stat --ignore-cr-at-eol` before assuming real edits.
+
+## 5. Environment
+
+- Target Python: **3.11** (matches `Dockerfile`). Dependencies: `requirements.txt`
+  (runtime) and `requirements-dev.txt` (adds pytest, httpx).
+- **macOS environment lives outside OneDrive** at `~/.venvs/cortex-engine` (Python 3.11 via uv).
+  The `.venv/` in the repo folder is the **Windows** environment; leave it alone on the Mac.
+  Never create a venv inside the OneDrive folder: OneDrive syncs it across machines and breaks it.
+- Mac setup from scratch (uv is at `~/.local/bin/uv`):
+  ```sh
+  ~/.local/bin/uv python install 3.11
+  ~/.local/bin/uv venv --python 3.11 ~/.venvs/cortex-engine
+  ~/.local/bin/uv pip install --python ~/.venvs/cortex-engine/bin/python -r requirements-dev.txt
+  ~/.local/bin/uv pip check --python ~/.venvs/cortex-engine/bin/python
+  ```
+- Tests: `~/.venvs/cortex-engine/bin/python -m pytest -q -p no:cacheprovider` (config in
+  `pytest.ini`; `tests/conftest.py` forces a temp DB, a dummy API key, and disables web search and
+  live updates, so tests never touch `gpt_project.db` or the network). `-p no:cacheprovider`
+  keeps `.pytest_cache` out of OneDrive.
+- Never read or print `.env`. Use placeholder values in docs and `.env.example`.
