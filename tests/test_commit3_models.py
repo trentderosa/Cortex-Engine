@@ -587,8 +587,17 @@ class TestResolveModel:
 
         monkeypatch.setattr(api.llm, "provider", "openai")
 
-        result = api._resolve_model("gpt-4o")
-        assert result == "gpt-4o"
+        assert api._resolve_model("gpt-6-luna") == "gpt-6-luna"
+
+    @pytest.mark.parametrize("model", ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini"])
+    def test_retired_openai_models_are_refused(self, client, monkeypatch, model):
+        from gpt_project import api
+        from fastapi import HTTPException
+
+        monkeypatch.setattr(api.llm, "provider", "openai")
+        with pytest.raises(HTTPException) as info:
+            api._resolve_model(model)
+        assert info.value.status_code == 400
 
     def test_ollama_provider_rejects_cloud_model(self, client, monkeypatch):
         from gpt_project import api

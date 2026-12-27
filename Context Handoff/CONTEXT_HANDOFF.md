@@ -397,9 +397,19 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   `gpt-4.1-mini` all retire on **2027-01-14**. OpenAI's docs say reasoning models reject `max_tokens`, and `temperature` while they
   reason, and the app sent both. `_openai_options` in `llm_wrapper.py` now sends `max_completion_tokens` and, for Luna,
   `reasoning_effort: none`. Tested against a fake server only: there is no OpenAI key on the Mac or in CI.
-- **Still to do:** drop the three other GPT-4 models from `OPENAI_MODELS` before 2027-01-14. `IMAGE_MODEL = "gpt-image-1"` was shut down
-  on 2026-10-23, so hosted `/image` needs a new model. Forgotten **account** facts can come back from an old general chat's own
-  profile (`user_profiles`).
+- **Still to do:** forgotten **account** facts can come back from an old general chat's own profile (`user_profiles`).
+
+## 0.11 Retired OpenAI models replaced (2026-12-27, branch `fix/retired-openai-models`)
+
+- **Images:** OpenAI shut down `gpt-image-1` on 2026-10-23. `IMAGE_MODEL` is now `gpt-image-2.6-flare`, OpenAI's replacement for
+  interactive use, with the same size and quality. It plans at medium complexity (the default, high, is slower) and gets 150 s and **one** attempt: before, a request had 45 s and was retried twice, so
+  a slow image could be paid for three times.
+- **Menu:** `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` retire on 2027-01-14 and are gone, so hosted mode offers `gpt-6-luna` (and `LLM_MODEL`
+  if it is something else). A browser that saved an old choice falls back to the default. A tab left open must be reloaded.
+- A model the OpenAI account may not use is now reported as such. **Image models may need OpenAI's organization verification**
+  (platform.openai.com > Settings > Organization > General).
+- `openai_assistant.py`, an unused old script, still names a model that was shut down.
+- Tested against a fake OpenAI server only. After a deploy, send one chat message and one `/image` on the live site.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -452,11 +462,12 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
-5. ~~Project-memory checks~~ done, see section 0.10. **Next: the retired image model and GPT-4 menu entries listed there.**
+5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
 6. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-27 (p)**: Images use `gpt-image-2.6-flare`; retired GPT-4 models are off the menu. Suite **818 passed** (SQLite and Postgres). See section 0.11.
 - **2026-12-27 (o)**: Project memory no longer leaks between projects, general chats or members, and can be corrected and deleted.
   Hosted default is `gpt-6-luna`. Suite **805 passed** (SQLite and Postgres). See section 0.10.
 - **2026-12-27 (n)**: CI on GitHub Actions: the full suite on SQLite and on Postgres 16 for every PR. See section 0.9.

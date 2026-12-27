@@ -1959,6 +1959,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         try:
             image_data_url = llm.generate_image(prompt=prompt)
         except LLMError as exc:
+            logger.warning("image_llm_error type=%s status=%s", type(exc).__name__, exc.status_code)
             raise _llm_http_error(exc) from exc
 
         answer = f"Generated image for: {prompt}"
