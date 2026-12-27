@@ -424,6 +424,25 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   logging in claims guest chats, registering does not, and on a shared browser it claims every guest chat from that browser.
 - **Still to do:** the page has no way to see or forget account memory; only the API has (`GET /memory`, `POST /memory/forget`).
 
+## 0.13 Sources-Only mode and project instructions (2026-12-27, branch `feat/sources-only-and-project-instructions`)
+
+- **Sources-Only** is on when the project's `sources_only` is set or the turn asks for it (`sources_only` in `/chat`; the switch under the
+  message box, kept per browser). A turn can't loosen the project's setting. The prompt lives in `gpt_project/core/sources_only.py`.
+- **It has its own path, not a flag on the normal one.** The normal prompt demands general knowledge, retries answers that sound like a
+  refusal, and besides the web adds weather, prices, news, the date and the app's notes. None of that runs, whatever `ALWAYS_WEB_SEARCH` says.
+- **What counts as a source:** files of the chat and project, and what members said in project memory. Left out: account memory, My Notes,
+  and the model's own earlier answers, in project memory and in the chat, unless given in this mode (`messages.sources_only`), because they
+  may hold web results. A memory a member corrects counts again. With no sources at all the app answers itself and the model is not asked.
+- **Instructions** (`workspaces.instructions`, 4,000 characters) go in the system prompt of that project's chats only, below every other rule.
+  Only the owner changes the two settings (`PATCH /workspaces/{id}`); members see them.
+- **Database:** `workspaces.sources_only`, `workspaces.instructions` and `messages.sources_only` are added at startup on both databases.
+- **Checked with the real `qwen4:35b-a3b`:** it reported two conflicting budgets with both citations, refused "capital of France" and "Who
+  wrote Hamlet?", and ignored a command inside a file and instructions that "cancelled" the mode. Not yet checked with `gpt-6-luna`.
+- **Limits:** the rules are a prompt, so a model can still break them. An answer that cites no file is marked "no file cited". `/image` still
+  works in this mode. Project memory has no page to open, so it is marked "(project memory)" instead of a clickable citation.
+- **Decided:** seeing and forgetting *account* memory goes in a Settings modal later, not in the sidebar.
+- **Seen, not changed:** on a phone 390 px wide the Send button is cut off by 15 px (also before this branch).
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -476,10 +495,12 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
+6. Settings modal with account memory (see and forget); the sidebar stays as it is.
+7. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-27 (r)**: Sources-Only mode and per-project instructions. Suite **956 passed** (SQLite and Postgres). See section 0.13.
 - **2026-12-27 (q)**: Forgotten account facts no longer come back, and "I'm ..." is no longer saved as a name. Suite **870 passed**
   (SQLite and Postgres). See section 0.12.
 - **2026-12-27 (p)**: Images use `gpt-image-2.6-flare`; retired GPT-4 models are off the menu. Suite **818 passed** (SQLite and Postgres). See section 0.11.

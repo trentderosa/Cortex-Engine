@@ -321,6 +321,7 @@ def build_document_context(
     cited: set[tuple[str, int, int]] = frozenset(),
     older_files: list[str] = (),
     other_tokens: int = 0,
+    sample_library: bool = False,
 ) -> DocumentContext:
     """The prompt block for the user's files.
 
@@ -328,6 +329,7 @@ def build_document_context(
     cited: (source, file_id, ordinal) of passages the previous answer cited. older_files: attached files not searched.
     other_tokens: size of the rest of the prompt. Ollama silently drops the start of a prompt that is too long, which
     would remove the system prompt and the notices themselves, so files get only what is left of the context window.
+    sample_library: when no long library file matches ("summarize the project"), show a sample of them and not nothing.
     """
     documents = [d for d in [*attached, *library] if d.chunks]
     if not documents and not older_files:
@@ -348,6 +350,9 @@ def build_document_context(
     before = library_budget.tokens
     if library:
         selection.add(library, library_budget, only_matches=True)
+        chosen = [len(selection.chosen.get(id(d), ())) for d in library]
+        if sample_library and not attached and all(n in (0, len(d.chunks)) for n, d in zip(chosen, library)):
+            selection.add([d for n, d in zip(chosen, library) if not n], library_budget, only_matches=False)
     if attached:
         selection.add(attached, _Budget(limits.total, tokens - (before - library_budget.tokens) if math.isfinite(tokens) else tokens), only_matches=False)
 

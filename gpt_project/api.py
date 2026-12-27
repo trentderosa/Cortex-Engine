@@ -60,6 +60,14 @@ from .core.search_tool import (
     CompositeWebSearchTool,
     build_search_tool,
 )
+from .core.sources_only import (
+    MAX_INSTRUCTIONS_CHARS,
+    SOURCES_ONLY_PROMPT,
+    checked_history,
+    instructions_block,
+    is_from_a_person,
+    memory_block,
+)
 from .core.storage import ChatStorage
 from .core.workspace_memory import (
     build_file_memory_item,
@@ -371,6 +379,7 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = None
     workspace_id: str | None = None
     use_web_search: bool = True
+    sources_only: bool = False  # for this turn; a project's own setting can't be switched off here
     user_timezone: str | None = None
     user_utc_offset_minutes: int | None = None
     user_location_label: str | None = None
@@ -386,6 +395,7 @@ class ChatResponse(BaseModel):
     generated_images: list[str] = Field(default_factory=list)
     message_id: int | None = None
     citations: list[dict] = Field(default_factory=list)
+    sources_only: bool = False
 
 
 class ConversationResponse(BaseModel):
@@ -595,6 +605,7 @@ def _build_files_context(
     memory_context: str,
     question: str,
     profile: dict,
+    sources_only: bool = False,
 ) -> DocumentContext:
     """The chat's files, project files and personal notes, sized to fit with the rest of the prompt."""
 
@@ -616,7 +627,7 @@ def _build_files_context(
     if workspace:
         rows = storage.list_project_documents(str(workspace["id"]), conversation_id, MAX_LIBRARY_FILES)
         library += [(row, "Project file") for row in rows]
-    if user:
+    if user and not sources_only:
         library += [(row, PERSONAL_NOTE) for row in storage.list_personal_documents(int(user["id"]), MAX_LIBRARY_FILES)]
     searched, chars_left = [], MAX_LIBRARY_CHARS
     for row, heading in library:
@@ -628,7 +639,9 @@ def _build_files_context(
     # ChatService adds this question's facts to the profile before it writes the prompt, so count it the same way.
     merged = chat_service._merge_user_profile({**profile, "facts": list(profile.get("facts") or [])}, question, history)
     profile_block = chat_service._profile_context_block(merged)
-    others = [SYSTEM_PROMPT, memory_context, profile_block, question, *(message.get("content", "") for message in recent)]
+    instructions = instructions_block((workspace or {}).get("instructions"))
+    rules = SOURCES_ONLY_PROMPT if sources_only else SYSTEM_PROMPT
+    others = [rules, instructions, memory_context, profile_block, question, *(message.get("content", "") for message in recent)]
     attached = storage.list_attached_documents(conversation_id)
     return build_document_context(
         documents(attached[:MAX_ATTACHED_FILES], "Attached file"),
@@ -640,6 +653,7 @@ def _build_files_context(
         cited={(c["source"], c["file_id"], c["ordinal"]) for c in storage.get_message_citations(conversation_id)},
         older_files=[row["filename"] for row in attached[MAX_ATTACHED_FILES:]],
         other_tokens=sum(map(estimate_tokens, others)),
+        sample_library=sources_only,
     )
 
 
@@ -884,6 +898,35 @@ def _load_memory_context_rings(
                 meta["recent_history_loaded"] = True
 
     return "".join(sections), meta
+
+
+def _load_prompt_context(
+    chat_request: ChatRequest, user: dict | None, workspace: dict | None, conversation_id: str, question: str, profile: dict
+) -> tuple[bool, list[dict], str, DocumentContext]:
+    """Whether this turn is Sources-Only, the chat so far, what the model is told from memory, and the files it is shown."""
+    sources_only = chat_request.sources_only or bool(workspace and workspace["sources_only"])
+    if sources_only:
+        history = checked_history(storage.get_cited_messages(conversation_id))
+        memory_context = _sources_only_memory(workspace, question)
+    else:
+        history = storage.get_messages(conversation_id)
+        memory_context, _meta = _load_memory_context_rings(
+            user=user, workspace=workspace, question=question, exclude_conversation_id=conversation_id
+        )
+    files = _build_files_context(conversation_id, user, workspace, history, memory_context, question, profile, sources_only)
+    if sources_only and not memory_context and not files.passages:
+        files = DocumentContext()  # only notices about files that can't be shown: there is nothing to answer from
+    return sources_only, history, memory_context, files
+
+
+def _sources_only_memory(workspace: dict | None, question: str) -> str:
+    """What the project's members said: what matches the question first, then the most important."""
+    if not workspace:
+        return ""
+    workspace_id = str(workspace["id"])
+    items = storage.search_workspace_memory(workspace_id, question, limit=20) + storage.list_workspace_memory_items(workspace_id, limit=200)
+    said = {item["content"]: item for item in items if is_from_a_person(item)}
+    return memory_block(workspace["name"], list(said.values())[:12])
 
 
 def _workspace_summary(workspace: dict) -> dict | None:
@@ -1912,15 +1955,10 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
             )
     _record_prompt(user, active_model, sanitized_message)
 
-    history = storage.get_messages(conversation_id)
     known_profile = _known_profile(user, conversation_id)
-    memory_context, _memory_meta = _load_memory_context_rings(
-        user=user,
-        workspace=workspace,
-        question=sanitized_message,
-        exclude_conversation_id=conversation_id,
+    sources_only, history, memory_context, files = _load_prompt_context(
+        chat_request, user, workspace, conversation_id, sanitized_message, known_profile
     )
-    files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, known_profile)
 
     raw_message = sanitized_message
     image_prompt = _extract_image_prompt(raw_message)
@@ -1986,6 +2024,8 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
             uploaded_file_context=files.text,
             workspace_context=memory_context,
             model=active_model,
+            sources_only=sources_only,
+            project_instructions=workspace["instructions"] if workspace else None,
         )
     except LLMError as exc:
         logger.warning("chat_llm_error type=%s status=%s", type(exc).__name__, exc.status_code)
@@ -1997,7 +2037,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
 
     citations = find_citations(answer, files.passages)
     try:
-        turn = storage.add_turn(conversation_id, sanitized_message, answer, citations)
+        turn = storage.add_turn(conversation_id, sanitized_message, answer, citations, sources_only)
     except Exception as exc:
         logger.exception("chat_save_failure")  # the log formatter drops the exception's text
         raise HTTPException(status_code=503, detail=SAVE_FAILED) from exc
@@ -2016,6 +2056,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         generated_images=[],
         message_id=turn[1],
         citations=_public_citations(citations),
+        sources_only=sources_only,
     )
 
 
@@ -2067,15 +2108,10 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 detail=f"free plan limit reached ({FREE_INPUTS_PER_HOUR} prompts/hour). Sign in or upgrade to continue.",
             )
     _record_prompt(user, active_model, sanitized_message)
-    history = storage.get_messages(conversation_id)
     known_profile = _known_profile(user, conversation_id)
-    memory_context, _memory_meta = _load_memory_context_rings(
-        user=user,
-        workspace=workspace,
-        question=sanitized_message,
-        exclude_conversation_id=conversation_id,
+    sources_only, history, memory_context, files = _load_prompt_context(
+        chat_request, user, workspace, conversation_id, sanitized_message, known_profile
     )
-    files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, known_profile)
 
     chat_request.conversation_id = conversation_id
     chat_request.workspace_id = workspace["id"] if workspace else chat_request.workspace_id
@@ -2098,6 +2134,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 uploaded_file_context=files.text,
                 workspace_context=memory_context,
                 model=active_model,
+                sources_only=sources_only,
+                project_instructions=workspace["instructions"] if workspace else None,
             ):
                 if event_type == "token":
                     sent_content = True
@@ -2121,7 +2159,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             return
         citations = find_citations(final_answer, files.passages)
         try:
-            turn = storage.add_turn(conversation_id, sanitized_message, final_answer, citations)
+            turn = storage.add_turn(conversation_id, sanitized_message, final_answer, citations, sources_only)
         except Exception:
             logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
             yield _sse_error(SAVE_FAILED, 503, sent_content)
@@ -2142,6 +2180,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             "source_count": len(final_web_results),
             "message_id": turn[1],
             "citations": _public_citations(citations),
+            "sources_only": sources_only,
         }
         yield f"event: done\ndata: {json.dumps(payload)}\n\n"
     return StreamingResponse(event_gen(), media_type="text/event-stream")
@@ -2217,6 +2256,13 @@ class CreateWorkspaceRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=80)
 
 
+class UpdateWorkspaceRequest(BaseModel):
+    """Only the settings that are given change. Empty instructions clear them."""
+
+    sources_only: bool | None = None
+    instructions: Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_INSTRUCTIONS_CHARS)] | None = None
+
+
 class UpdateMemoryRequest(BaseModel):
     content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
@@ -2267,6 +2313,19 @@ def get_workspace_detail(workspace_id: str, request: Request) -> dict:
         "files": files,
         "uploaded_files": uploaded,
     }
+
+
+@app.patch("/workspaces/{workspace_id}")
+def update_workspace(workspace_id: str, body: UpdateWorkspaceRequest, request: Request) -> dict:
+    workspace = _workspace_access_check(workspace_id, _current_user(request))
+    if workspace["role"] != "owner":
+        # They shape every member's answers.
+        raise HTTPException(status_code=403, detail="Only the project owner can change its settings.")
+    instructions = None if body.instructions is None else CONTROL_CHAR_PATTERN.sub("", body.instructions).strip()
+    updated = storage.update_workspace(workspace_id, body.sources_only, instructions)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    return {**updated, "role": workspace["role"]}
 
 
 def _can_change_memory(workspace: dict, user: dict, item: dict) -> bool:
