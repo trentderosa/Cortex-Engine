@@ -68,7 +68,7 @@ Claude's verification of Qwen's findings:
   - `llm_wrapper.chat()` returns a canned "I couldn't generate a full answer" string on empty
     output, hiding failures from callers.
 
-## 0.3 Design: Ollama local-only backend (approved 2026-12-26; Commits 1 and 2 of 3 landed)
+## 0.3 Design: Ollama local-only backend (approved 2026-12-26; all 3 commits landed)
 
 1. **Config** (`config.py`): `LOCAL_ONLY=true` (default), `LLM_PROVIDER=ollama|openai`
    (default `ollama`), `OLLAMA_BASE_URL=http://127.0.0.1:11434` (must be loopback when
@@ -172,13 +172,51 @@ applies, pytest, then Qwen `--role reviewer` + the `reviewer` subagent check the
   separately and approved.
 
 **Known gaps:**
-- **UI chat does not work in local-only mode until Commit 3**: the model selector still sends GPT
-  names, so Ollama answers "not installed". The "Web search" checkbox also still shows.
 - Catch-all `logger.exception` calls (`api.py` request middleware and unhandled-error handler) print
   tracebacks whose exception message could contain user text. Auth and account log lines include the user's email address.
 - If a follow-up regeneration fails after a full answer was streamed, that answer is not saved.
 - Rate limits (429) have no tests. FastAPI's `/docs` page loads its assets from a CDN when opened.
 - Stripe calls remain, only if billing is configured and the user starts checkout or billing.
+
+### Commit 3 status: local model menu, web search hidden, browser-verified chat
+
+**Run it locally** (from the repo root, with Ollama running):
+
+```sh
+LOCAL_ONLY=true LLM_PROVIDER=ollama CORTEX_SKIP_DOTENV=1 DB_PATH="$HOME/.cortex-engine/cortex.db" \
+  ~/.venvs/cortex-engine/bin/python -m uvicorn gpt_project.api:app --host 127.0.0.1 --port 8000
+```
+
+Then open http://127.0.0.1:8000. Why this and not `python run_api.py`:
+- `run_api.py` binds to `0.0.0.0`, so other devices on the network could reach the app.
+- `CORTEX_SKIP_DOTENV=1` ignores `.env`, whose values could override the local-only defaults.
+- The default database is `gpt_project.db` in the repo, which is inside OneDrive, so chats would sync
+  to the cloud. `DB_PATH` keeps them on this machine. The folder is created if missing.
+  It starts empty: accounts and chats in the repo's `gpt_project.db` won't appear.
+
+- **`GET /models`** returns `{models, default, provider, local_only}`. Ollama: installed models from
+  `/api/tags`, minus cloud names, `remote_host`/`remote_model` entries and embedding-only models, each
+  then passed through `_ensure_model` (the guard used before chat). Ollama down → 503. Hosted: the
+  four GPT models plus a configured `LLM_MODEL`.
+- `SUPPORTED_MODELS` is gone. `_resolve_model` rejects cloud names (400) before a conversation is
+  created. Conversation titles use the chat's selected model, so a second model isn't loaded.
+- **UI**: the model menu comes from `/models`; old saved GPT choices are ignored; it retries on send
+  if loading failed. The web-search toggle starts hidden and shows only when `/health` reports hosted
+  mode with search on.
+- **Location** is no longer requested in local-only mode: browsers resolve it through an online service.
+- **Tests**: `tests/test_commit3_models.py` (Qwen drafted, Claude corrected); suite **395 passed**;
+  7 of 7 mutations caught.
+- **Browser check** with real `qwen4:35b-a3b`: answer, follow-up using context, and restore after
+  reload. All page requests went to `127.0.0.1:8000`; the server's connections, sampled every ~0.2s,
+  were all loopback.
+- **Reviews**: `reviewer` subagent APPROVE, its small fixes applied. Qwen REQUEST CHANGES: its main
+  finding (toggle stays on if `/models` fails) was wrong, since the toggle starts off and only
+  `/health` turns it on.
+
+**Known gaps:** no automated browser tests for the menu and toggle. The Weather/Stocks/AI News
+starter chips still show; without web access they answer that live data can't be confirmed. Decisions
+for Trent: make `run_api.py` bind to `127.0.0.1` in local-only mode, and move the default database out
+of the repo folder.
 
 **Behaviour change to know:** because `.env` is now loaded by `config.py`, values exported in
 your shell override `.env` (e.g. a stale exported `OPENAI_API_KEY` beats the `.env` one).
@@ -230,14 +268,17 @@ your shell override `.env` (e.g. a stale exported `OPENAI_API_KEY` beats the `.e
 1. Pin dependencies: `requirements.txt` is all `>=` ranges. Generate a lock
    (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
    resolve the same versions.
-2. Ollama backend **Commit 3**: `/models` from Ollama `/api/tags`, `SUPPORTED_MODELS` by provider,
-   frontend selector filled from `/models`, web-search checkbox hidden in local-only mode. Then the
-   traceback log gap listed under "Commit 2 status".
+2. Crash-log cleanup (traceback gap under "Commit 2 status"), after Trent has tried the local UI. Then
+   the `run_api.py` host and default database location (see "Commit 3 status").
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
 4. Re-run and document the four project-memory validator scenarios (section 7 item 3).
 5. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
+
+- **2026-12-26 (f)**: Ollama backend **Commit 3**: `/models` from installed local models, UI model
+  menu, web search and location off in local-only, browser chat verified with Qwen4. Suite 395
+  passed. See section 0.3 "Commit 3 status".
 
 - **2026-12-26 (e)**: Ollama backend **Commit 2**: live updates off by default in local-only, Google
   Fonts removed, `LLMError` handling in API/CLI, SSE error events, message text removed from chat

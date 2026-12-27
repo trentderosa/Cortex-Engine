@@ -822,15 +822,10 @@
       <div class="logo">Cortex Engine</div>
       <div class="tag">Created by Trent DeRosa</div>
       <div class="controls">
-        <label class="toggle"><input id="webSearch" type="checkbox" checked> Web search</label>
+        <label id="webSearchToggle" class="toggle" style="display:none"><input id="webSearch" type="checkbox" disabled> Web search</label>
         <div class="model-select-wrap">
           <label for="modelSelect">Model</label>
-          <select id="modelSelect">
-            <option value="gpt-4o-mini">Cortex 1 (fast)</option>
-            <option value="gpt-4o">Cortex 2 (smart)</option>
-            <option value="gpt-4.1-mini">Cortex 3 (advanced)</option>
-            <option value="gpt-4.1">Cortex 4 (best)</option>
-          </select>
+          <select id="modelSelect" disabled><option value="">Loading models…</option></select>
         </div>
         <div style="display:flex;gap:8px;">
           <button id="newChat" class="btn" type="button" style="flex:1;">New Chat</button>
@@ -940,6 +935,8 @@
     const attachmentTrayEl = document.getElementById("attachmentTray");
     const newChatEl = document.getElementById("newChat");
     const webSearchEl = document.getElementById("webSearch");
+    const webSearchToggleEl = document.getElementById("webSearchToggle");
+    let webAvailable = false; // stays false until /health says this server may use the web
     const modelSelectEl = document.getElementById("modelSelect");
     const MODEL_DISPLAY = {
       "gpt-4o-mini": "Cortex 1 (fast)",
@@ -1110,16 +1107,44 @@
       applyDarkMode();
     });
 
-    // Restore saved model selection.
-    const savedModel = localStorage.getItem(MODEL_KEY);
-    if (savedModel && modelSelectEl) {
-      for (const opt of modelSelectEl.options) {
-        if (opt.value === savedModel) { opt.selected = true; break; }
+    // The model menu lists exactly what the server will accept (see GET /models).
+    let modelsLoaded = false;
+    function setModelPlaceholder(text) {
+      modelSelectEl.replaceChildren(new Option(text, ""));
+      modelSelectEl.disabled = true;
+    }
+    async function loadModels() {
+      try {
+        const res = await apiFetch("/models");
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Models unavailable");
+        if (!data.models.length) {
+          setModelPlaceholder("No local models installed");
+          return;
+        }
+        modelSelectEl.replaceChildren(...data.models.map(m => new Option(MODEL_DISPLAY[m] || m, m)));
+        const wanted = [localStorage.getItem(MODEL_KEY), data.default].find(m => data.models.includes(m));
+        modelSelectEl.value = wanted || data.models[0];
+        modelSelectEl.disabled = false;
+        modelSelectEl.title = "";
+        modelsLoaded = true;
+      } catch (err) {
+        setModelPlaceholder("Models unavailable");
+        modelSelectEl.title = err.message;
       }
     }
-    modelSelectEl?.addEventListener("change", () => {
+    modelSelectEl.addEventListener("change", () => {
       localStorage.setItem(MODEL_KEY, modelSelectEl.value);
     });
+
+    function applyWebAvailability(runtime) {
+      const available = !runtime.local_only && !["disabled", "off", "none"].includes(runtime.web_search_provider);
+      if (available === webAvailable) return; // keep the user's own checkbox choice on refresh
+      webAvailable = available;
+      webSearchToggleEl.style.display = available ? "" : "none";
+      webSearchEl.disabled = !available;
+      webSearchEl.checked = available;
+    }
 
     function applySidebarState() {
       if (isMobile()) {
@@ -1248,6 +1273,7 @@
         const res = await apiFetch("/health");
         if (!res.ok) return;
         authRuntime = await res.json();
+        applyWebAvailability(authRuntime);
         const directResetEnabled = !!authRuntime.password_reset_dev_mode;
         resetNewPasswordEl.style.display = directResetEnabled && !currentUser ? "" : "none";
         resetPasswordBtnEl.style.display = directResetEnabled && !currentUser ? "" : "none";
@@ -1439,7 +1465,7 @@
     }
 
     function createBotBubble(initialText = "") {
-      const model = modelSelectEl?.value || "gpt-4o-mini";
+      const model = modelSelectEl.value || "default model";
       const div = document.createElement("div");
       div.className = "bubble bot";
       // Thinking indicator — visible until real content arrives
@@ -1485,7 +1511,7 @@
 
     function showThinking() {
       hideThinking();
-      const model = modelSelectEl?.value || "gpt-4o-mini";
+      const model = modelSelectEl.value || "default model";
       const div = document.createElement("div");
       div.className = "bubble bot";
       div.setAttribute("data-thinking", "true");
@@ -1503,8 +1529,9 @@
       thinkingEl = null;
     }
 
+    // Browsers resolve location through an online service (Google/Apple), so never ask in local-only mode.
     function initLocationHint() {
-      if (!navigator.geolocation) return;
+      if (!webAvailable || !navigator.geolocation) return;
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           const lat = pos.coords.latitude.toFixed(3);
@@ -1520,7 +1547,7 @@
 
     async function resolveUserLocationLabel() {
       if (userLocationLabel) return userLocationLabel;
-      if (!navigator.geolocation) return null;
+      if (!webAvailable || !navigator.geolocation) return null;
       return new Promise((resolve) => {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
@@ -1568,6 +1595,7 @@
           renderAttachmentTray();
         }
 
+        if (!modelsLoaded) await loadModels(); // e.g. Ollama was started after the page
         const res = await apiFetch("/chat/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1575,11 +1603,11 @@
             message,
             conversation_id: conversationId,
             workspace_id: activeProjectId || null,
-            use_web_search: webSearchEl.checked,
+            use_web_search: webAvailable && webSearchEl.checked,
             user_timezone: browserTimeZone,
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
-            model: modelSelectEl?.value || null,
+            model: modelSelectEl.value || null,
           })
         });
         if (!res.ok) {
@@ -2295,12 +2323,13 @@
       if (workspaceNoteFileInputEl) workspaceNoteFileInputEl.value = "";
     });
 
-    initLocationHint();
     applySidebarState();
     applyDarkMode();
     (async () => {
       await refreshAuthRuntime();
+      initLocationHint();
       await refreshMe();
+      loadModels(); // not awaited: a slow Ollama must not hold up the page
       await Promise.all([loadConversation(), refreshConversationList(), refreshNotes(), loadProjects()]);
     })().finally(() => {
       renderAttachmentTray();

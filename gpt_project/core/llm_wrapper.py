@@ -100,6 +100,7 @@ class Backend(Protocol):
     def chat_stream(self, messages: list[dict], temperature: float, max_tokens: int, model: str) -> Generator[str, None, None]: ...
     def analyze_image(self, image_data_url: str, instruction: str | None, model: str) -> str: ...
     def generate_image(self, prompt: str, size: str, quality: str) -> str: ...
+    def list_models(self) -> list[str]: ...
 
 
 # ---------------------------------------------------------------------------------------------
@@ -125,9 +126,9 @@ class OllamaBackend:
         self._verified_models: set[str] = set()
 
     # -- helpers -------------------------------------------------------------------------------
-    def _post(self, path: str, payload: dict) -> httpx.Response:
+    def _post(self, path: str, payload: dict, timeout=httpx.USE_CLIENT_DEFAULT) -> httpx.Response:
         try:
-            return self._client.post(path, json=payload)
+            return self._client.post(path, json=payload, timeout=timeout)
         except httpx.TimeoutException as exc:
             raise LLMTimeout() from exc
         except httpx.HTTPError as exc:  # ConnectError, ReadError, RemoteProtocolError, ...
@@ -173,13 +174,13 @@ class OllamaBackend:
         if data.get("error"):
             raise LLMError("The local model returned an error.", detail=str(data["error"]))
 
-    def _ensure_model(self, model: str) -> None:
+    def _ensure_model(self, model: str, timeout=httpx.USE_CLIENT_DEFAULT) -> None:
         """Refuse cloud models before any prompt is sent. /api/show sends only the model name."""
         if is_cloud_model_name(model):
             raise LLMRemoteModelRefused(model)
         if model in self._verified_models:
             return
-        resp = self._post("/api/show", {"model": model})
+        resp = self._post("/api/show", {"model": model}, timeout)
         self._raise_for_status(resp, model)
         info = self._json_object(resp)
         if info.get("remote_host") or info.get("remote_model"):
@@ -271,10 +272,43 @@ class OllamaBackend:
     def generate_image(self, prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
         raise LLMUnsupported("Image generation is not available in local-only mode.")
 
+    def list_models(self) -> list[str]:
+        """Installed chat models that pass the same guard as chat, so the UI never offers a refused one."""
+        try:
+            resp = self._client.get("/api/tags", timeout=10)
+        except httpx.TimeoutException as exc:
+            raise LLMTimeout() from exc
+        except httpx.HTTPError as exc:
+            raise LLMUnavailable() from exc
+        if resp.status_code != 200:
+            raise LLMError(f"The local model server returned an error (HTTP {resp.status_code}).")
+        entries = self._json_object(resp).get("models")
+        names: set[str] = set()
+        for entry in entries if isinstance(entries, list) else []:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name:
+                continue
+            if is_cloud_model_name(name) or entry.get("remote_host") or entry.get("remote_model"):
+                continue
+            capabilities = entry.get("capabilities")
+            if isinstance(capabilities, list) and capabilities and "completion" not in capabilities:
+                continue  # embedding-only
+            try:
+                self._ensure_model(name, timeout=10)
+            except (LLMUnavailable, LLMTimeout):
+                raise  # Ollama itself is down: report it rather than show an empty list
+            except LLMError:
+                continue  # this one model is remote, broken or just removed
+            names.add(name)
+        return sorted(names)
+
 
 # ---------------------------------------------------------------------------------------------
 # OpenAI (hosted, opt-in only: LOCAL_ONLY=false and LLM_PROVIDER=openai)
 # ---------------------------------------------------------------------------------------------
+OPENAI_MODELS = ("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1")
+
+
 class OpenAIBackend:
     def __init__(self, settings: LLMSettings, api_key: str | None = None) -> None:
         if settings.local_only:
@@ -369,6 +403,10 @@ class OpenAIBackend:
             raise LLMEmptyResponse("Image generation returned no image data.")
         return f"data:image/png;base64,{b64}"
 
+    def list_models(self) -> list[str]:
+        # Menu order, plus a configured LLM_MODEL that isn't one of the usual four.
+        return list(dict.fromkeys((*OPENAI_MODELS, self._settings.model)))
+
 
 # ---------------------------------------------------------------------------------------------
 # Facade (public API used by api.py, cli.py, chat_service.py)
@@ -408,3 +446,6 @@ class LLMWrapper:
 
     def generate_image(self, prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
         return self._backend.generate_image(prompt, size, quality)
+
+    def list_models(self) -> list[str]:
+        return self._backend.list_models()

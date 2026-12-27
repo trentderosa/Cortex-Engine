@@ -25,6 +25,7 @@ from .core.chat_service import ChatService
 from .core.config import (
     BRAVE_SEARCH_API_KEY,
     DEFAULT_MODEL,
+    is_cloud_model_name,
     KNOWLEDGE_DIR,
     LIVE_UPDATES_ENABLED,
     LLM_SETTINGS,
@@ -33,7 +34,7 @@ from .core.config import (
     WEB_SEARCH_PROVIDER,
     WEB_SEARCH_PROVIDER_PRIORITY,
 )
-from .core.llm_wrapper import LLMError, LLMWrapper
+from .core.llm_wrapper import OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper
 from .core.live_data_store import LiveDataStore
 from .core.retriever import load_knowledge_chunks
 from .core.search_tool import (
@@ -312,15 +313,25 @@ class CreateConversationRequest(BaseModel):
     workspace_id: str | None = None
 
 
-SUPPORTED_MODELS = {"gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"}
-
-
 GENERIC_SERVER_ERROR = "Temporary server issue. Please try again."
 
 
 def _llm_http_error(exc: LLMError) -> HTTPException:
     """Map a model-layer error to an HTTP error with its user-safe message."""
     return HTTPException(status_code=exc.status_code, detail=exc.user_message)
+
+
+def _resolve_model(requested: str | None) -> str:
+    """Pick the model for a chat. Ollama's own guard still checks it is installed and local."""
+    name = (requested or "").strip()
+    if not name:
+        return DEFAULT_MODEL
+    if llm.provider == "openai":
+        if name not in OPENAI_MODELS and name != DEFAULT_MODEL:
+            raise HTTPException(status_code=400, detail=f"Unsupported model '{name}'.")
+    elif is_cloud_model_name(name):
+        raise _llm_http_error(LLMRemoteModelRefused(name))
+    return name
 
 
 def _sse_error(detail: str, status: int, partial: bool) -> str:
@@ -1021,7 +1032,6 @@ def shutdown_live_updates() -> None:
 
 @app.get("/health")
 def health() -> dict:
-    live_updates_enabled = LIVE_UPDATES_ENABLED
     run_updater_in_api = os.getenv("RUN_UPDATER_IN_API", "true").strip().lower() == "true"
     return {
         "status": "ok",
@@ -1037,7 +1047,6 @@ def health() -> dict:
         "creator_password_configured": bool(CREATOR_PASSWORD),
         "creator_bootstrap_configured": bool(CREATOR_BOOTSTRAP_SECRET),
         "password_reset_dev_mode": PASSWORD_RESET_DEV_MODE,
-        "live_updates_enabled": live_updates_enabled,
         "run_updater_in_api": run_updater_in_api,
     }
 
@@ -1615,7 +1624,7 @@ def get_live_news(limit: int = 20) -> LiveDataResponse:
     return LiveDataResponse(items=live_store.get_latest("news", limit=limit))
 
 
-def _generate_title(user_msg: str, assistant_msg: str) -> str:
+def _generate_title(user_msg: str, assistant_msg: str, model: str | None = None) -> str:
     try:
         msgs = [
             {"role": "system", "content": "Generate a short 4-6 word title for this conversation. Reply with ONLY the title, no punctuation or quotes."},
@@ -1623,7 +1632,7 @@ def _generate_title(user_msg: str, assistant_msg: str) -> str:
             {"role": "assistant", "content": assistant_msg[:300]},
             {"role": "user", "content": "Title:"},
         ]
-        return llm.chat(messages=msgs, max_tokens=20).strip().strip('"').strip("'")[:80]
+        return llm.chat(messages=msgs, max_tokens=20, model=model).strip().strip('"').strip("'")[:80]
     except Exception:
         return ""
 
@@ -1650,7 +1659,19 @@ def _resolve_chat_scope(user: dict | None, conversation_id: str | None, workspac
 
 @app.get("/models")
 def list_models() -> dict:
-    return {"models": sorted(SUPPORTED_MODELS), "default": DEFAULT_MODEL}
+    try:
+        models = llm.list_models()
+    except LLMError as exc:
+        raise _llm_http_error(exc) from exc
+    default = DEFAULT_MODEL
+    if default not in models and f"{default}:latest" in models:
+        default = f"{default}:latest"  # Ollama lists untagged names as ":latest"
+    return {
+        "models": models,
+        "default": default,
+        "provider": llm.provider,
+        "local_only": LLM_SETTINGS.local_only,
+    }
 
 
 @app.post("/chat", response_model=ChatResponse)
@@ -1661,10 +1682,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         raise HTTPException(status_code=429, detail="Too many chat requests. Please wait a moment.")
 
     # Validate and resolve model selection.
-    requested_model = (chat_request.model or "").strip()
-    if requested_model and requested_model not in SUPPORTED_MODELS:
-        raise HTTPException(status_code=400, detail=f"Unsupported model '{requested_model}'. Valid options: {sorted(SUPPORTED_MODELS)}")
-    active_model = requested_model or DEFAULT_MODEL
+    active_model = _resolve_model(chat_request.model)
 
     sanitized_message = _sanitize_chat_message(chat_request.message)
     if not sanitized_message:
@@ -1798,7 +1816,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         )
     _msg_count = len(storage.get_messages(conversation_id, limit=3))
     if _msg_count == 2:
-        _title = _generate_title(sanitized_message, answer)
+        _title = _generate_title(sanitized_message, answer, model=active_model)
         if _title:
             storage.set_conversation_title(conversation_id, _title)
 
@@ -1827,10 +1845,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
     client_key = _client_key(request)
     if not chat_rate_limiter.allow(client_key):
         raise HTTPException(status_code=429, detail="Too many chat requests. Please wait a moment.")
-    requested_model = (chat_request.model or "").strip()
-    if requested_model and requested_model not in SUPPORTED_MODELS:
-        raise HTTPException(status_code=400, detail=f"Unsupported model '{requested_model}'.")
-    active_model = requested_model or DEFAULT_MODEL
+    active_model = _resolve_model(chat_request.model)
     sanitized_message = _sanitize_chat_message(chat_request.message)
     if not sanitized_message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
@@ -1945,7 +1960,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             )
         _msg_count = len(storage.get_messages(conversation_id, limit=3))
         if _msg_count == 2:
-            _title = _generate_title(sanitized_message, final_answer)
+            _title = _generate_title(sanitized_message, final_answer, model=active_model)
             if _title:
                 storage.set_conversation_title(conversation_id, _title)
         source_rows = [
