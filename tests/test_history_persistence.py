@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -170,6 +172,44 @@ def test_odd_list_limits_are_harmless(client, store, limit):
     sign_in(client)
     stream(client)
     assert len(history(client, limit=limit)) == 1
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+def test_deleting_a_chat_right_after_the_answer_was_saved_keeps_the_reply(client, store, monkeypatch, path):
+    sign_in(client)
+    save = store.add_turn
+
+    def save_then_delete(conversation, *args):
+        ids = save(conversation, *args)
+        store.delete_conversation(conversation)
+        return ids
+
+    monkeypatch.setattr(store, "add_turn", save_then_delete)
+    response = client.post(path, json={"message": "hi"})
+    assert response.status_code == 200
+    assert path == "/chat" or "event: done" in response.text
+
+
+def test_chat_reports_an_answer_that_cannot_be_saved(client, store, monkeypatch):
+    sign_in(client)
+    monkeypatch.setattr(store, "add_turn", lambda *_: 1 / 0)
+    response = client.post("/chat", json={"message": "hi"})
+    assert response.status_code == 503 and "could not be saved" in response.json()["detail"]
+
+
+def test_registering_one_email_twice_at_once(store):
+    email, start = unique_email(), threading.Barrier(4)
+
+    def register(_):
+        start.wait()
+        try:
+            return store.create_user(email, DEFAULT_TEST_PASSWORD)["email"]
+        except ValueError as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(4) as pool:
+        results = sorted(pool.map(register, range(4)))
+    assert results == sorted([email] + ["Email is already registered."] * 3)
 
 
 HOSTED_RUN = """

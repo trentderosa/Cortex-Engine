@@ -338,6 +338,7 @@ class CreateConversationRequest(BaseModel):
 
 
 GENERIC_SERVER_ERROR = "Temporary server issue. Please try again."
+SAVE_FAILED = "This answer could not be saved to your history. Please try again."
 
 
 def _llm_http_error(exc: LLMError) -> HTTPException:
@@ -1816,6 +1817,39 @@ def _generate_title(user_msg: str, assistant_msg: str, model: str | None = None)
         return ""
 
 
+def _learn_from_turn(
+    conversation_id: str,
+    user: dict | None,
+    workspace: dict | None,
+    message_ids: tuple[int, int],
+    question: str,
+    answer: str,
+    profile: dict,
+    model: str,
+) -> None:
+    """Update memory and the chat's title. The turn is already saved, so a failure here must not cost the user the reply."""
+    try:
+        storage.upsert_user_profile(conversation_id, profile)
+        if user:
+            storage.upsert_user_memory(int(user["id"]), profile)
+        if workspace and user:
+            _ingest_workspace_turn_memory(
+                workspace=workspace,
+                user_id=int(user["id"]),
+                conversation_id=conversation_id,
+                user_message_id=message_ids[0],
+                assistant_message_id=message_ids[1],
+                question=question,
+                answer=answer,
+            )
+        if len(storage.get_messages(conversation_id, limit=3)) == 2:
+            title = _generate_title(question, answer, model=model)
+            if title:
+                storage.set_conversation_title(conversation_id, title)
+    except Exception:
+        logger.exception("chat_memory_failure")  # for example, the chat was deleted meanwhile
+
+
 def _resolve_chat_scope(user: dict | None, conversation_id: str | None, workspace_id: str | None) -> tuple[str, dict | None]:
     resolved_workspace: dict | None = None
     if conversation_id is None:
@@ -1973,25 +2007,12 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         raise HTTPException(status_code=503, detail=GENERIC_SERVER_ERROR) from exc
 
     citations = find_citations(answer, files.passages)
-    user_message_id, assistant_message_id = storage.add_turn(conversation_id, sanitized_message, answer, citations)
-    storage.upsert_user_profile(conversation_id, updated_profile)
-    if user:
-        storage.upsert_user_memory(int(user["id"]), updated_profile)
-    if workspace and user:
-        _ingest_workspace_turn_memory(
-            workspace=workspace,
-            user_id=int(user["id"]),
-            conversation_id=conversation_id,
-            user_message_id=user_message_id,
-            assistant_message_id=assistant_message_id,
-            question=sanitized_message,
-            answer=answer,
-        )
-    _msg_count = len(storage.get_messages(conversation_id, limit=3))
-    if _msg_count == 2:
-        _title = _generate_title(sanitized_message, answer, model=active_model)
-        if _title:
-            storage.set_conversation_title(conversation_id, _title)
+    try:
+        turn = storage.add_turn(conversation_id, sanitized_message, answer, citations)
+    except Exception as exc:
+        logger.exception("chat_save_failure")  # the log formatter drops the exception's text
+        raise HTTPException(status_code=503, detail=SAVE_FAILED) from exc
+    _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, answer, updated_profile, active_model)
 
     source_rows = [
         {"source": source, "score": round(score, 3), "preview": text[:180]}
@@ -2004,7 +2025,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         retrieved_sources=source_rows,
         web_results=web_results,
         generated_images=[],
-        message_id=assistant_message_id,
+        message_id=turn[1],
         citations=_public_citations(citations),
     )
 
@@ -2116,29 +2137,12 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             return
         citations = find_citations(final_answer, files.passages)
         try:
-            user_message_id, assistant_message_id = storage.add_turn(conversation_id, sanitized_message, final_answer, citations)
+            turn = storage.add_turn(conversation_id, sanitized_message, final_answer, citations)
         except Exception:
             logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
-            yield _sse_error("This answer could not be saved to your history. Please try again.", 503, sent_content)
+            yield _sse_error(SAVE_FAILED, 503, sent_content)
             return
-        storage.upsert_user_profile(conversation_id, final_profile)
-        if user:
-            storage.upsert_user_memory(int(user["id"]), final_profile)
-        if workspace and user:
-            _ingest_workspace_turn_memory(
-                workspace=workspace,
-                user_id=int(user["id"]),
-                conversation_id=conversation_id,
-                user_message_id=user_message_id,
-                assistant_message_id=assistant_message_id,
-                question=sanitized_message,
-                answer=final_answer,
-            )
-        _msg_count = len(storage.get_messages(conversation_id, limit=3))
-        if _msg_count == 2:
-            _title = _generate_title(sanitized_message, final_answer, model=active_model)
-            if _title:
-                storage.set_conversation_title(conversation_id, _title)
+        _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, final_answer, final_profile, active_model)
         source_rows = [
             {"source": source, "score": round(score, 3), "preview": text[:180]}
             for score, source, text in final_hits
@@ -2152,7 +2156,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             "generated_images": [],
             "used_web_search": final_used_web,
             "source_count": len(final_web_results),
-            "message_id": assistant_message_id,
+            "message_id": turn[1],
             "citations": _public_citations(citations),
         }
         yield f"event: done\ndata: {json.dumps(payload)}\n\n"

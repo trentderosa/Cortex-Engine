@@ -253,3 +253,13 @@ def test_a_guest_is_told_to_sign_in(open_page):
     page = open_page()
     page.send()
     assert page.history == ["Sign in to keep your chat history."]
+
+
+def test_opening_the_page_again_restores_the_project_of_the_open_chat(page):
+    page.run("createProject('Launch')")
+    project = page.run("activeProjectId")
+    page.send()
+    page.run("(projects = [], activeProjectId = null, openChatProjectId = undefined, localStorage.removeItem(PROJECT_KEY))")
+    page.run("(async () => { await loadConversation(); await loadProjects(); await refreshConversationList(); })()")
+    assert page.run("activeProjectId") == project
+    assert page.history[0].startswith("Weather chat")

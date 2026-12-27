@@ -695,16 +695,18 @@ class ChatStorage:
             if exists:
                 raise ValueError("Email is already registered.")
             password_hash = self._hash_password(password)
-            user_id = self._insert(
-                conn,
-                "INSERT INTO users (email, password_hash, plan) VALUES (?, ?, ?)",
+            conn.execute(
+                "INSERT INTO users (email, password_hash, plan) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING",
                 (normalized, password_hash, plan),
             )
             row = conn.execute(
-                "SELECT id, email, plan, stripe_customer_id, stripe_subscription_id, created_at FROM users WHERE id = ?",
-                (user_id,),
+                "SELECT id, email, plan, stripe_customer_id, stripe_subscription_id, created_at, password_hash"
+                " FROM users WHERE email = ?",
+                (normalized,),
             ).fetchone()
-        return dict(row)
+            if row["password_hash"] != password_hash:  # hashes are salted: someone registered this email just before us
+                raise ValueError("Email is already registered.")
+        return {key: value for key, value in dict(row).items() if key != "password_hash"}
 
     def upsert_creator_user(self, email: str, password: str) -> dict:
         """Create or update the creator account, always setting plan to 'creator'."""
