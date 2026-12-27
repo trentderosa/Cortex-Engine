@@ -31,17 +31,19 @@ def test_forgotten_facts_do_not_come_back_from_an_old_chat(ask, new_user, keys):
     assert not remembered(user).get("facts") and not remembered(user).get("name")
 
 
-def test_forgetting_while_an_answer_is_being_written(prompts, new_user, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("route", ["/chat/stream", "/chat"])
+def test_forgetting_while_an_answer_is_being_written(prompts, new_user, monkeypatch, route):  # noqa: F811
     user = new_user()
-    assert user.post("/chat/stream", json={"message": FACT}).status_code == 200
+    assert user.post(route, json={"message": FACT}).status_code == 200
     account = api.storage.get_user_by_email(user.email)["id"]
 
-    def chat_stream(messages, model=None, **_):
+    def forget_and_answer(messages, model=None, **_):
         api.storage.upsert_user_memory(account, {})  # what /memory/forget does
-        return iter(["Noted."])
+        return "Noted."
 
-    monkeypatch.setattr(api.llm, "chat_stream", chat_stream)
-    assert user.post("/chat/stream", json={"message": "I live in Oslo"}).status_code == 200
+    monkeypatch.setattr(api.llm, "chat", forget_and_answer)
+    monkeypatch.setattr(api.llm, "chat_stream", lambda *a, **k: iter([forget_and_answer(*a, **k)]))
+    assert user.post(route, json={"message": "I live in Oslo"}).status_code == 200
     assert remembered(user)["facts"] == ["I live in Oslo"]
 
 
@@ -72,12 +74,41 @@ def test_what_a_guest_said_moves_to_the_account_with_the_chat(ask, new_user, cli
     assert not remembered(user).get("facts")
 
 
-def test_nobody_gets_facts_by_claiming_a_chat_that_is_not_a_guest_chat(ask, new_user):  # noqa: F811
+def test_nobody_gets_facts_by_claiming_a_chat_that_is_not_a_guest_chat(new_user):  # noqa: F811
     owner, stranger = new_user(), new_user()
-    ask(owner, FACT)
-    for route, body in (("claim", {"conversation_id": chats(owner)[0]}), ("claim_many", {"conversation_ids": chats(owner)})):
-        stranger.post(f"/conversations/{route}", json=body)
-    assert not remembered(stranger).get("facts")
+    store = api.storage
+    chat = store.create_conversation(store.get_user_by_email(owner.email)["id"])
+    store.upsert_user_profile(chat, {"facts": [FACT]})  # as chats of signed-in users had before
+    for user in (stranger, owner):
+        for route, body in (("claim", {"conversation_id": chat}), ("claim_many", {"conversation_ids": [chat]})):
+            assert user.post(f"/conversations/{route}", json=body).status_code == 200
+        assert not remembered(user).get("facts")
+
+
+def test_a_failed_claim_can_be_tried_again(open_store, monkeypatch):
+    store = open_store()
+    user = store.create_user("ada@example.com", "correct horse battery staple 1")["id"]
+    chat = store.create_conversation()
+    store.upsert_user_profile(chat, {"facts": [FACT]})
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "_write_profile", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            store.claim_anonymous_conversation(chat, user)
+    assert store.conversation_owner(chat) is None and store.get_user_profile(chat) == {"facts": [FACT]}
+    assert store.claim_anonymous_conversation(chat, user) is True
+    assert store.get_user_memory(user)["facts"] == [FACT] and store.get_user_profile(chat) == {}
+
+
+def test_facts_from_a_guest_chat_are_not_the_first_to_be_dropped(ask, new_user, client):  # noqa: F811
+    client.cookies.clear()
+    ask(client, FACT)
+    (chat,) = [c["conversation_id"] for c in api.storage.list_conversations()]
+    user = new_user()
+    account = api.storage.get_user_by_email(user.email)["id"]
+    api.storage.upsert_user_memory(account, {"facts": [f"I like number {n}" for n in range(20)]})
+    user.post("/conversations/claim", json={"conversation_id": chat})
+    assert f"  - {FACT}" in ask(user, "What should I cook?")
+    assert FACT in remembered(user)["facts"] and len(remembered(user)["facts"]) == 20
 
 
 def test_an_untouched_project_chat_learns_nothing_about_the_user(ask, new_user):  # noqa: F811
@@ -92,6 +123,10 @@ def test_an_untouched_project_chat_learns_nothing_about_the_user(ask, new_user):
     ("my name's Zoë!", "Zoë"),
     ("My name is O'Brien.", "O'Brien"),
     ("My name is Anne-Marie", "Anne-Marie"),
+    ("My name\u2019s D\u2019Arcy", "D\u2019Arcy"),
+    ("My name is my business", None),
+    ("My name is none of your business", None),
+    ("My name is set in the config", None),
     ("I'm tired", None),
     ("I am acquiring Initech next month", None),
     ("I'm HIV positive", None),

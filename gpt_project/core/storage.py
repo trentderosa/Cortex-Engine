@@ -50,6 +50,14 @@ def _rank_text_rows(query: str, rows: list[dict], text_getter, top_k: int = 5) -
     return ranked[:top_k]
 
 
+def _add_guest_profile(account: dict, guest: dict) -> dict:
+    """The account's memory plus what a guest chat learned. The account's own name and style win."""
+    merged = {**guest, **{key: value for key, value in account.items() if value}}
+    facts = [*(account.get("facts") or []), *(guest.get("facts") or [])]  # newest last: the oldest are dropped first
+    merged["facts"] = list(dict.fromkeys(facts))
+    return merged
+
+
 class ChatStorage:
     """Accounts, sessions, chats, files and usage. With no arguments, uses the configured database.
 
@@ -388,7 +396,7 @@ class ChatStorage:
         return [{"role": row["role"], "content": row["content"]} for row in rows]
 
     def claim_anonymous_conversation(self, conversation_id: str, user_id: int) -> bool:
-        """Retroactively link an anonymous conversation to a user after login."""
+        """Link a guest chat to a user after login, and move what it learned to the account. Both happen, or neither."""
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT user_id FROM conversations WHERE id = ?",
@@ -402,7 +410,14 @@ class ChatStorage:
                 "UPDATE conversations SET user_id = ? WHERE id = ? AND user_id IS NULL",
                 (user_id, conversation_id),
             )
-            return cur.rowcount > 0
+            if not cur.rowcount:
+                return False
+            guest = self._read_profile(conn, "user_profiles", "conversation_id", conversation_id)
+            if guest:
+                account = self._read_profile(conn, "user_memory", "user_id", user_id)
+                self._write_profile(conn, "user_memory", "user_id", user_id, _add_guest_profile(account, guest))
+                conn.execute("DELETE FROM user_profiles WHERE conversation_id = ?", (conversation_id,))
+            return True
 
     def claim_anonymous_conversations(self, conversation_ids: list[str], user_id: int) -> list[str]:
         """Claim multiple anonymous conversations from the same browser after login."""
@@ -517,32 +532,32 @@ class ChatStorage:
             cleaned = cleaned[:45].rstrip() + "..."
         return cleaned
 
-    def get_user_profile(self, conversation_id: str) -> dict:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT profile_json FROM user_profiles WHERE conversation_id = ?",
-                (conversation_id,),
-            ).fetchone()
-        if not row:
-            return {}
+    @staticmethod
+    def _read_profile(conn, table: str, key: str, value) -> dict:
+        row = conn.execute(f"SELECT profile_json FROM {table} WHERE {key} = ?", (value,)).fetchone()
         try:
-            return json.loads(row["profile_json"])
-        except Exception:
+            return json.loads(row["profile_json"]) if row else {}
+        except ValueError:
             return {}
 
-    def upsert_user_profile(self, conversation_id: str, profile: dict) -> None:
-        payload = json.dumps(profile, ensure_ascii=True)
+    @staticmethod
+    def _write_profile(conn, table: str, key: str, value, profile: dict) -> None:
+        conn.execute(
+            f"""
+            INSERT INTO {table} ({key}, profile_json) VALUES (?, ?)
+            ON CONFLICT({key}) DO UPDATE SET profile_json = excluded.profile_json, updated_at = excluded.updated_at
+            """,
+            (value, json.dumps(profile, ensure_ascii=True)),
+        )
+
+    def get_user_profile(self, conversation_id: str) -> dict:
+        """What a guest chat has learned about the person."""
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO user_profiles (conversation_id, profile_json)
-                VALUES (?, ?)
-                ON CONFLICT(conversation_id) DO UPDATE SET
-                    profile_json = excluded.profile_json,
-                    updated_at = excluded.updated_at
-                """,
-                (conversation_id, payload),
-            )
+            return self._read_profile(conn, "user_profiles", "conversation_id", conversation_id)
+
+    def upsert_user_profile(self, conversation_id: str, profile: dict) -> None:
+        with self._connect() as conn:
+            self._write_profile(conn, "user_profiles", "conversation_id", conversation_id, profile)
 
     def add_uploaded_file(
         self,
@@ -975,30 +990,11 @@ class ChatStorage:
 
     def get_user_memory(self, user_id: int) -> dict:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT profile_json FROM user_memory WHERE user_id = ?",
-                (user_id,),
-            ).fetchone()
-        if not row:
-            return {}
-        try:
-            return json.loads(row["profile_json"])
-        except Exception:
-            return {}
+            return self._read_profile(conn, "user_memory", "user_id", user_id)
 
     def upsert_user_memory(self, user_id: int, profile: dict) -> None:
-        payload = json.dumps(profile, ensure_ascii=True)
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO user_memory (user_id, profile_json)
-                VALUES (?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
-                    profile_json = excluded.profile_json,
-                    updated_at = excluded.updated_at
-                """,
-                (user_id, payload),
-            )
+            self._write_profile(conn, "user_memory", "user_id", user_id, profile)
 
     def set_user_plan_by_email(self, email: str, plan: str) -> bool:
         normalized = (email or "").strip().lower()

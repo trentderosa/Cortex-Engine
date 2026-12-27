@@ -954,32 +954,6 @@ def _known_profile(user: dict | None, conversation_id: str) -> dict:
     return storage.get_user_memory(int(user["id"])) if user else storage.get_user_profile(conversation_id)
 
 
-def _adopt_guest_profiles(conversation_ids: list[str], user: dict) -> None:
-    """Move what guest chats learned into the account that just claimed them. The account's own name and style win."""
-    user_id = int(user["id"])
-    for conversation_id in conversation_ids:
-        learned = storage.get_user_profile(conversation_id)
-        if learned:
-            storage.upsert_user_memory(user_id, _merge_profiles(learned, storage.get_user_memory(user_id)))
-
-
-def _merge_profiles(primary: dict, secondary: dict) -> dict:
-    out = dict(primary or {})
-    other = dict(secondary or {})
-    if other.get("name"):
-        out["name"] = other["name"]
-    facts = []
-    for src in (out.get("facts", []), other.get("facts", [])):
-        for f in src if isinstance(src, list) else []:
-            if f not in facts:
-                facts.append(f)
-    if facts:
-        out["facts"] = facts[-40:]
-    if other.get("style"):
-        out["style"] = other["style"]
-    return out
-
-
 def _docx_text(doc) -> str:
     """Paragraphs and tables in reading order, with headings marked so passages can start at them."""
     lines = []
@@ -1789,8 +1763,6 @@ def claim_conversation(body: ClaimConversationRequest, request: Request) -> dict
     if not user:
         raise HTTPException(status_code=401, detail="Login required.")
     claimed = storage.claim_anonymous_conversation(body.conversation_id, int(user["id"]))
-    if claimed:
-        _adopt_guest_profiles([body.conversation_id], user)
     return {"claimed": claimed, "conversation_id": body.conversation_id}
 
 
@@ -1805,7 +1777,6 @@ def claim_conversations(body: ClaimConversationsRequest, request: Request) -> di
         raise HTTPException(status_code=401, detail="Login required.")
     conversation_ids = [str(item).strip() for item in body.conversation_ids if str(item).strip()]
     claimed_ids = storage.claim_anonymous_conversations(conversation_ids, int(user["id"]))
-    _adopt_guest_profiles(claimed_ids, user)
     return {"claimed_ids": claimed_ids, "requested_count": len(conversation_ids)}
 
 

@@ -414,11 +414,14 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 - **Cause:** every chat kept its own copy of the account's facts (`user_profiles`), used it again on the next question and wrote the whole
   copy back to the account. So an old chat, or an answer still being written, restored what `/memory/forget` had cleared.
 - **Now:** a signed-in user has one memory (`user_memory`) for all general chats, and after an answer only what that question taught is
-  added to it. Only guest chats use `user_profiles`; claiming a guest chat moves its facts to the account (the account's name wins).
+  added to it. Only guest chats use `user_profiles`; claiming a guest chat moves its facts to the account in the
+  same transaction (the account's name wins).
 - **Names:** only "my name is ..." is read as a name. "I'm tired" used to save the name "tired". A wrong name saved earlier stays until the
   user says "my name is ..." or it is forgotten.
 - The text of the chats is not changed, so a forgotten fact can still be read in a chat, or in "recent conversation history".
-- **Tests:** `tests/test_account_memory.py`. Of its 42 runs, 26 failed on the old code.
+- **Tests:** `tests/test_account_memory.py`. Of its first 42 runs, 26 failed on the old code.
+- **Known and left:** two answers finishing within milliseconds of each other, or of a forget, can still overwrite one another. Only
+  logging in claims guest chats, registering does not, and on a shared browser it claims every guest chat from that browser.
 - **Still to do:** the page has no way to see or forget account memory; only the API has (`GET /memory`, `POST /memory/forget`).
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
@@ -477,7 +480,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
-- **2026-12-27 (q)**: Forgotten account facts no longer come back, and "I'm ..." is no longer saved as a name. Suite **860 passed**
+- **2026-12-27 (q)**: Forgotten account facts no longer come back, and "I'm ..." is no longer saved as a name. Suite **870 passed**
   (SQLite and Postgres). See section 0.12.
 - **2026-12-27 (p)**: Images use `gpt-image-2.6-flare`; retired GPT-4 models are off the menu. Suite **818 passed** (SQLite and Postgres). See section 0.11.
 - **2026-12-27 (o)**: Project memory no longer leaks between projects, general chats or members, and can be corrected and deleted.

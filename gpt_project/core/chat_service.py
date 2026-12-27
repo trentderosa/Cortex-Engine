@@ -269,8 +269,9 @@ STALE_ANSWER_HINTS = {
 # Only this wording: "I'm tired" and "I am acquiring ..." look just like "I'm Ada", and a wrong name sticks.
 NAME_PATTERN = re.compile(r"\bmy name(?: is|['’]s)\s+([^\W\d_](?:[^\W\d_]|['’-](?=[^\W\d_])){1,30})\b", re.IGNORECASE)
 NOT_NAMES = {
-    "a", "also", "always", "an", "at", "being", "in", "just", "listed", "misspelled", "missing", "never", "not", "now", "on",
-    "pronounced", "probably", "really", "spelled", "spelt", "still", "the", "too", "very", "wrong", "written",
+    "a", "also", "always", "an", "at", "being", "called", "correct", "in", "just", "listed", "misspelled", "missing", "my", "never",
+    "none", "not", "now", "nowhere", "on", "pronounced", "probably", "really", "set", "spelled", "spelt", "still", "the", "too",
+    "unique", "very", "wrong", "written",
 }
 
 FACT_PATTERNS = [
