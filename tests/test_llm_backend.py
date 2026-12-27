@@ -262,7 +262,7 @@ class TestErrorTypes:
 
     def test_llm_auth_error(self):
         e = LLMAuthError("bad key")
-        assert e.status_code == 401
+        assert e.status_code == 502  # never 401: the page would take it for an ended session
 
     def test_llm_rate_limited(self):
         e = LLMRateLimited("slow down")
@@ -1033,7 +1033,7 @@ _REQ = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
     [
         (openai.APITimeoutError(request=_REQ), LLMTimeout, 504),  # subclass of APIConnectionError
         (openai.APIConnectionError(request=_REQ), LLMUnavailable, 503),
-        (openai.AuthenticationError("bad key", response=httpx.Response(401, request=_REQ), body=None), LLMAuthError, 401),
+        (openai.AuthenticationError("bad key", response=httpx.Response(401, request=_REQ), body=None), LLMAuthError, 502),
         (openai.RateLimitError("slow down", response=httpx.Response(429, request=_REQ), body=None), LLMRateLimited, 429),
         (openai.BadRequestError("bad", response=httpx.Response(400, request=_REQ), body=None), LLMBadRequest, 400),
     ],

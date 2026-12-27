@@ -335,7 +335,8 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   deletes the cookie, on every route. The page sends `X-Signed-In: 1` while it looks signed in, so a missing cookie (signed out in
   another tab) is also a 401. A question and its answer are saved together (`add_turn`), and a failure is reported to the user.
 - **Page** (`index.html`): after every turn `refreshAfterTurn()` reloads `/auth/me` (the `used` counter), the history and the open
-  project's chats. A 401 from any request signs the page out (`apiFetch`), says so and keeps the typed message. Other failures show "Could not load your
+  project's chats. A 401 from any request signs the page out (`apiFetch`), says so and keeps the typed message, so 401 is
+  reserved for sessions: a rejected OpenAI key is now a 502. Other failures show "Could not load your
   conversations" with a Retry button. The active project now follows the open chat (`followChatProject`): before, a project
   restored at sign-in could hide the chat you were in.
 - **`DATABASE_URL`** (`core/database.py`, new): in hosted mode everything `ChatStorage` and `LiveDataStore` keep goes to Postgres
@@ -412,7 +413,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 ## Changelog (newest first)
 
 - **2026-12-27 (m)**: New chats show at once, ended sessions are reported, and hosted data can live in Postgres (`DATABASE_URL`).
-  Suite **723 passed**. See section 0.8.
+  Suite **724 passed**. See section 0.8.
 - **2026-12-26 (l)**: Whole-document retrieval and clickable citations. Suite 618 passed. See section 0.7. `privacy.html` updated.
 - **2026-12-26 (k)**: Dependencies pinned (`requirements.in` + locked `requirements.txt`). Suite 535 passed. See section 0.6.
 - **2026-12-26 (j)**: Fixed the Render startup failure: `httpx` and `pydantic` added to `requirements.txt`, with a test that

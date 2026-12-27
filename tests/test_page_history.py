@@ -11,6 +11,7 @@ import pytest
 import uvicorn
 
 from gpt_project import api
+from gpt_project.core.llm_wrapper import LLMAuthError
 from gpt_project.core.storage import ChatStorage
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 
@@ -263,3 +264,14 @@ def test_opening_the_page_again_restores_the_project_of_the_open_chat(page):
     page.run("(async () => { await loadConversation(); await loadProjects(); await refreshConversationList(); })()")
     assert page.run("activeProjectId") == project
     assert page.history[0].startswith("Weather chat")
+
+
+def test_a_rejected_provider_key_is_not_an_ended_session(page, monkeypatch):
+    def rejected(**_):
+        raise LLMAuthError()
+
+    monkeypatch.setattr(api.llm, "generate_image", rejected)
+    page.send("/image a cat")
+    assert "Invalid API key" in page.chat
+    assert "session has ended" not in page.chat
+    assert page.email in page.status
