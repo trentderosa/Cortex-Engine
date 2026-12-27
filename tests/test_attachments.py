@@ -252,17 +252,41 @@ def test_library_files_appear_only_when_they_match():
     assert "budget numbers" not in missed and "had no passage that matches this question: long.txt]" in missed
 
 
+@pytest.mark.parametrize("names", [("budget_2024.txt", "budget-2024.txt"), ("report 2.txt", "report.txt", "report.txt")])
+def test_similar_names_never_open_each_other(names):
+    files = [doc(name, f"The total is {n}11.", file_id=n) for n, name in enumerate(names, 1)]
+    context = build(files, "total?")
+    for document in files:
+        (citation,) = find_citations(f"The total is 5 [{document.label}, part 1].", context.passages)
+        assert (citation["file_id"], citation["label"]) == (document.file_id, f"{document.label}, part 1")
+
+
+def test_a_file_keeps_its_tag_when_a_newer_one_has_the_same_name():
+    old, new = doc("a.txt", "old", file_id=1), doc("a.txt", "new", file_id=2)
+    build([new, old])
+    assert (old.label, new.label) == ("a.txt", "a (2).txt")
+
+
+def test_notes_can_be_asked_for_by_name_and_are_otherwise_not_named():
+    note = doc("groceries.txt", "milk eggs flour " * 3_000, source="knowledge")
+    note.heading = attachments.PERSONAL_NOTE
+    assert "milk eggs" in build([], "what is in my groceries note", [note]).text
+    missed = build([], "weather?", [note]).text
+    assert "groceries" not in missed and "[NOT SHOWN: 1 personal note(s)" in missed
+
+
 def test_same_names_get_different_tags():
     files = [doc("a.txt", "first", file_id=1), doc("a.txt", "second", file_id=2)]
     context = build(files, "x")
-    assert "[a.txt, part 1]\nfirst" in context.text and "[a (2).txt, part 1]\nsecond" in context.text
-    assert [c["file_id"] for c in find_citations("[a (2).txt, part 1] [a.txt, part 1]", context.passages)] == [2, 1]
+    assert "[a (2).txt, part 1]\nfirst" in context.text and "[a.txt, part 1]\nsecond" in context.text
+    assert [c["file_id"] for c in find_citations("[a (2).txt, part 1] [a.txt, part 1]", context.passages)] == [1, 2]
 
 
 @pytest.mark.parametrize("tag, labels", [
     ("[long.pdf, p. 3]", [3]), ("[long.pdf, page 3]", [3]), ("[Long.PDF, pp. 3-5]", [3, 4, 5]), ("[long.pdf, p. 3, 5]", [3, 5]),
     ("[long.pdf, p. 3; long.pdf, p. 4]", [3, 4]), ("[long.pdf, p. 3; p. 4]", [3, 4]),
-    ("[long.pdf, p. 99]", []), ("[other.pdf, p. 3]", []), ("[long.pdf, Slide 3]", []), ("[1]", []), ("[see page 3]", []),
+    ("[long.pdf, pp. 3, 5 and 6]", [3, 5, 6]), ("[long.pdf, p. 3, Section 2.1]", [3]), ("[long.pdf, p. 3, 2 May]", [3]),
+    ("[long.pdf, page 6 of 5]", [6]), ("[long.pdf, p. 99]", []), ("[other.pdf, p. 3]", []), ("[long.pdf, Slide 3]", []), ("[1]", []), ("[see page 3]", []),
 ])
 def test_only_passages_the_model_saw_become_citations(tag, labels):
     text = "\n\n".join(f"[Page {n}]\nText {n}." for n in range(1, 7))

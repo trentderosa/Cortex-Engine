@@ -25,6 +25,7 @@ from .core.attachments import (
     MAX_ATTACHED_FILES,
     MAX_LIBRARY_CHARS,
     MAX_LIBRARY_FILES,
+    PERSONAL_NOTE,
     Document,
     DocumentContext,
     build_document_context,
@@ -607,7 +608,7 @@ def _build_files_context(
         rows = storage.list_project_documents(str(workspace["id"]), conversation_id, MAX_LIBRARY_FILES)
         library += [(row, "Project file") for row in rows]
     if user:
-        library += [(row, "Personal note") for row in storage.list_personal_documents(int(user["id"]), MAX_LIBRARY_FILES)]
+        library += [(row, PERSONAL_NOTE) for row in storage.list_personal_documents(int(user["id"]), MAX_LIBRARY_FILES)]
     searched, chars_left = [], MAX_LIBRARY_CHARS
     for row, heading in library:
         chars_left -= row["stored_chars"]

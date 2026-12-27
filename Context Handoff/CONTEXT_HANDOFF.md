@@ -321,7 +321,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   words, so a question phrased with none of the file's words can miss. 1,000,000 characters per file are kept (was 100,000);
   **long files uploaded earlier must be uploaded again** to be searchable past the old cut. Scanned pages have no text (no OCR).
 - Word tables and headings are now extracted. `validate_workspace_memory.py` works again (its fake model lacked `provider`).
-- **Checks:** suite **610 passed**. Live with Qwen4 on a 60-page, 64,430-character PDF: asked for a figure that is only on page 58, with
+- **Checks:** suite **618 passed**. Live with Qwen4 on a 60-page, 64,430-character PDF: asked for a figure that is only on page 58, with
   similar figures on pages 12 and 33, it answered correctly in 3.3s and cited page 58; it also cited `[Deck.pptx, Slide 8]`, and for
   something not in the file said it couldn't tell. Browser: buttons open the right passage, survive a reload, and hostile file names
   show as text.
@@ -380,7 +380,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
-- **2026-12-26 (l)**: Whole-document retrieval and clickable citations. Suite 610 passed. See section 0.7. `privacy.html` updated.
+- **2026-12-26 (l)**: Whole-document retrieval and clickable citations. Suite 618 passed. See section 0.7. `privacy.html` updated.
 - **2026-12-26 (k)**: Dependencies pinned (`requirements.in` + locked `requirements.txt`). Suite 535 passed. See section 0.6.
 - **2026-12-26 (j)**: Fixed the Render startup failure: `httpx` and `pydantic` added to `requirements.txt`, with a test that
   checks imports against that file. Suite 532 passed. See section 0.5.

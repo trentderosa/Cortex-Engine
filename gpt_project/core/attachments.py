@@ -23,6 +23,7 @@ MAX_LIBRARY_FILES = 50  # newest project files and personal notes that are searc
 MAX_LIBRARY_CHARS = 4_000_000  # and their total size, so one question can't take many seconds
 LIBRARY_BUDGET_CHARS = 10_000  # room for project files and notes when files are attached too
 MAX_NAMES_LISTED = 20
+PERSONAL_NOTE = "Personal note"
 
 _KINDS = {"page": "p. {}", "slide": "Slide {}", "part": "part {}"}
 _PLURALS = {"page": "pages", "slide": "slides", "part": "parts"}
@@ -153,16 +154,22 @@ def _render(document: Document, shown: list[Chunk], text: str) -> str:
     return "\n".join(lines)
 
 
+def _same_name(name: str) -> str:
+    """Names compare loosely, because models change punctuation and case when they copy a tag."""
+    return re.sub(r"[\W_]+", " ", name).strip().lower()
+
+
 def _assign_labels(documents: list[Document]) -> None:
+    """Labels stay distinct even when compared loosely, so a citation can only mean one file."""
     taken: set[str] = set()
     for document in documents:
         base = label = re.sub(r"[\[\]\n]", "_", document.filename)
         stem, dot, extension = base.rpartition(".")
         copy = 1
-        while label.lower() in taken:
+        while _same_name(label) in taken:
             copy += 1
             label = f"{stem} ({copy}).{extension}" if dot else f"{base} ({copy})"
-        taken.add(label.lower())
+        taken.add(_same_name(label))
         document.label = label
 
 
@@ -281,8 +288,8 @@ class _Selection:
                 take(document, chunk)
         for score, document, chunk in ranked[:3]:
             take(document, chunk)
-        if not only_matches:
-            for document in documents:
+        for document in documents:
+            if not only_matches or id(document) in named:
                 take(document, document.chunks[0])  # usually says what the file is
         for position, (_, document, chunk) in enumerate(ranked):
             take(document, chunk)
@@ -325,7 +332,8 @@ def build_document_context(
     documents = [d for d in [*attached, *library] if d.chunks]
     if not documents and not older_files:
         return DocumentContext()
-    _assign_labels(documents)
+    # Oldest first, so a file keeps its label when another with the same name is added later.
+    _assign_labels([d for group in (attached, library) for d in reversed(group) if d.chunks])
     tokens = math.inf
     if limits.context_tokens is not None:
         names = sorted((d.label for d in documents), key=len)[-MAX_NAMES_LISTED:] + list(older_files)[:MAX_NAMES_LISTED]
@@ -345,10 +353,14 @@ def build_document_context(
 
     sections, passages, unmatched, partial = [_RULES], [], [], False
     unread: list[str] = []
+    hidden_notes = 0
     for document in documents:
         ordinals = selection.chosen.get(id(document))
         if not ordinals:
-            (unread if document in attached else unmatched).append(document.label)
+            if document.source == "knowledge" and document.heading == PERSONAL_NOTE:
+                hidden_notes += 1  # not named: other members of a shared project chat could be told the name
+            else:
+                (unread if any(document is d for d in attached) else unmatched).append(document.label)
             continue
         text = selection.text(document)
         shown = [c for c in document.chunks if c.ordinal in ordinals]
@@ -358,7 +370,9 @@ def build_document_context(
     if unread or older_files:
         sections.append(_not_shown([*unread, *older_files], "attached file(s) were left out entirely"))
     if unmatched:
-        sections.append(_not_shown(unmatched, "project file(s) or note(s) had no passage that matches this question"))
+        sections.append(_not_shown(unmatched, "project file(s) had no passage that matches this question"))
+    if hidden_notes:
+        sections.append(f"[NOT SHOWN: {hidden_notes} personal note(s) had no passage that matches this question.]")
     if partial or unread or older_files:
         sections.append(_REMINDER)
     return DocumentContext("\n\n".join(sections) + "\n\n", passages)
@@ -369,22 +383,25 @@ def build_document_context(
 # ---------------------------------------------------------------------------------------------
 _WHERE = r"(?<![^\W_])(?:pages?|pp?|slides?|parts?)\b\.?\s*\d+"
 CITATION = re.compile(rf"\[[^\[\]\n]{{1,300}}?[,;:]?\s*{_WHERE}[^\[\]\n]{{0,200}}\]", re.IGNORECASE)
-_WHERE_LIST = re.compile(r"(pages?|pp?|slides?|parts?)?\b\.?\s*(\d+)(?:\s*[-–—]\s*(\d+))?", re.IGNORECASE)
+_NUMBERS = r"(\d+)(?:\s*[-–—]\s*(\d+))?"
+_FIRST_PLACE = re.compile(rf"(pages?|pp?|slides?|parts?)\b\.?\s*{_NUMBERS}", re.IGNORECASE)
+# Another number counts only as part of a list ("p. 3, 5 and 7"), not in "p. 3, Section 2.1", "p. 3, 2 May" or "page 6 of 60".
+_NEXT_PLACE = re.compile(
+    rf"\s*(?:,\s*and\b|[,&]|and\b)\s*(?:(pages?|pp?|slides?|parts?)\b\.?\s*)?{_NUMBERS}(?=\s*(?:[,&]|and\b|\Z))", re.IGNORECASE
+)
 _KIND_OF = {"p": "page", "s": "slide"}
 MAX_CITATIONS = 60
 
 
-def _same_name(name: str) -> str:
-    return re.sub(r"[\W_]+", " ", name).strip().lower()
-
-
 def _locations(text: str) -> list[tuple[str, int]]:
     found, kind = [], ""
-    for word, first, last in _WHERE_LIST.findall(text):
+    match = _FIRST_PLACE.search(text)
+    while match:
+        word, first, last = match.groups()
         if word:
             kind = "part" if word.lower().startswith("part") else _KIND_OF[word[0].lower()]
-        if kind:
-            found.extend((kind, n) for n in range(int(first), min(int(last or first), int(first) + 9) + 1))
+        found.extend((kind, n) for n in range(int(first), min(int(last or first), int(first) + 9) + 1))
+        match = _NEXT_PLACE.match(text, match.end())
     return found
 
 
