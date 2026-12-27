@@ -276,6 +276,18 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 - **Local team:** Qwen's metrics draft compared the plan to the creator's email and left signed-out prompts out of the model table;
   its test draft was replaced. Its review blocker (image requests skip the rate limiter) was wrong: `chat()` checks it first.
 
+## 0.5 Render startup failure: missing `httpx` (2026-12-26, branch `fix/runtime-requirements`)
+
+- **Symptom:** after PRs #2 and #3, Render stopped at `ModuleNotFoundError: No module named 'httpx'`.
+- **Cause:** `llm_wrapper.py` imports `httpx`, but only `requirements-dev.txt` listed it. `openai` used to bring it in; the version
+  installed today (3.76.1) uses `httpx2` instead. Reproduced in a clean environment.
+- **Fix:** `httpx` and `pydantic` (also imported directly, also undeclared) added to `requirements.txt`. No other runtime import is
+  missing. `ddgs` is optional and falls back to `duckduckgo-search`. The Dockerfile installs the same file and needed no change.
+- **Guard:** `tests/test_requirements.py` compares every import in `gpt_project/` and the start scripts with `requirements.txt`.
+  Removing `httpx`, `pydantic` or `python-multipart` makes it fail.
+- **Checks:** with only `requirements.txt` installed, every module imports and `run_api.py` starts in hosted mode (`/health` 200,
+  `/admin` 401). Suite **532 passed** in the usual environment and in a fresh one with today's latest versions.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -320,10 +332,9 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Next priorities (current; supersedes section 7 items 1–2)
 
-0. Confirm that Render deployed `main`. More than 10 minutes after PR #2 merged, cortex-engine.com was up but still on the old
-   version (`/health` had no `local_only` field). Check the Render dashboard for a failed or manual-only deploy. The service needs
-   `LOCAL_ONLY=false` and `LLM_PROVIDER=openai`. The privacy page doesn't mention the new per-model prompt counts yet.
-1. Pin dependencies: `requirements.txt` is all `>=` ranges. Generate a lock
+0. Confirm that Render deployed `main` after the `httpx` fix (section 0.5): `https://cortex-engine.com/health` should show
+   `local_only: false`. The privacy page doesn't mention the new per-model prompt counts yet.
+1. Pin dependencies (this now has broken a deploy, see section 0.5): `requirements.txt` is all `>=` ranges. Generate a lock
    (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
    resolve the same versions.
 2. Retrieval for long attachments: pick the passages relevant to the question instead of the first 24,000
@@ -334,6 +345,8 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
+- **2026-12-26 (j)**: Fixed the Render startup failure: `httpx` and `pydantic` added to `requirements.txt`, with a test that
+  checks imports against that file. Suite 532 passed. See section 0.5.
 - **2026-12-26 (i)**: PR #2 merged to `main` (squash). Auto-merge rule added to `CLAUDE.md` section 4. Creator-only admin
   dashboard added. Suite 530 passed. See section 0.4.
 - **2026-12-26 (h)**: Attachment limit raised from 700 to 24,000 characters (16,000 hosted), sized to the model's window, with
