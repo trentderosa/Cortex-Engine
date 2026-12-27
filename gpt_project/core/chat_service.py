@@ -266,11 +266,13 @@ STALE_ANSWER_HINTS = {
     "i cannot access real-time",
 }
 
-NAME_PATTERNS = [
-    re.compile(r"\bmy name is\s+([A-Za-z][A-Za-z\-']{1,30})\b", re.IGNORECASE),
-    re.compile(r"\bi am\s+([A-Za-z][A-Za-z\-']{1,30})\b", re.IGNORECASE),
-    re.compile(r"\bi'm\s+([A-Za-z][A-Za-z\-']{1,30})\b", re.IGNORECASE),
-]
+# Only this wording: "I'm tired" and "I am acquiring ..." look just like "I'm Ada", and a wrong name sticks.
+NAME_PATTERN = re.compile(r"\bmy name(?: is|['’]s)\s+([^\W\d_](?:[^\W\d_]|['’-](?=[^\W\d_])){1,30})\b", re.IGNORECASE)
+NOT_NAMES = {
+    "a", "also", "always", "an", "at", "being", "called", "correct", "in", "just", "listed", "misspelled", "missing", "my", "never",
+    "none", "not", "now", "nowhere", "on", "pronounced", "probably", "really", "set", "spelled", "spelt", "still", "the", "too",
+    "unique", "very", "wrong", "written",
+}
 
 FACT_PATTERNS = [
     re.compile(r"\bi (?:like|love|enjoy)\s+(.+)", re.IGNORECASE),
@@ -1177,14 +1179,8 @@ class ChatService:
         return trimmed
 
     def _extract_name(self, text: str) -> str | None:
-        clean = text.strip()
-        for pattern in NAME_PATTERNS:
-            match = pattern.search(clean)
-            if match:
-                name = match.group(1).strip(" .,!?:;")
-                if 2 <= len(name) <= 31:
-                    return name
-        return None
+        match = NAME_PATTERN.search(text)
+        return match.group(1) if match and match.group(1).lower() not in NOT_NAMES else None
 
     def _extract_facts(self, text: str) -> list[str]:
         clean = text.strip()
