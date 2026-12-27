@@ -704,6 +704,27 @@
       border-color: var(--line);
     }
     #headerWorkspaceBadge { cursor: pointer; }
+    .sources-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--line);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: "Space Grotesk", system-ui, sans-serif;
+    }
+    .sources-toggle input { margin: 0; }
+    .sources-toggle.on { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); }
+    .sources-toggle.locked { cursor: default; }
+    .project-setting { display: flex; align-items: flex-start; gap: 6px; font-size: 11px; line-height: 1.45; color: var(--ink); }
+    .project-setting input { margin: 2px 0 0 0; }
+    .project-instructions summary { cursor: pointer; font-size: 11px; font-weight: 700; color: var(--muted); }
+    .project-instructions textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; resize: vertical; font-family: inherit; line-height: 1.4; }
+    .project-instructions-status { font-size: 11px; color: var(--muted); }
     .workspace-chat-list {
       list-style: none;
       margin: 6px 0 0 0;
@@ -912,6 +933,16 @@
         <div id="activeWorkspacePanel" class="workspace-panel" style="display:none;">
           <div id="activeWorkspaceName" class="workspace-panel-name"></div>
           <div id="activeWorkspaceSummary" class="workspace-summary"></div>
+          <label class="project-setting"><input id="projectSourcesOnly" type="checkbox"> <span><b>Sources only.</b> Every chat here answers only from this project's files and memory, with citations. No web.</span></label>
+          <details class="project-instructions" style="margin-top:6px;">
+            <summary id="projectInstructionsTitle">Custom Instructions</summary>
+            <textarea id="projectInstructions" class="workspace-input" rows="4" maxlength="4000" aria-label="Custom instructions for this project" placeholder="For example: Write for a finance audience. Keep answers under 200 words."></textarea>
+            <div id="projectInstructionsActions" class="workspace-row">
+              <button id="saveInstructionsBtn" class="auth-secondary" type="button">Save</button>
+              <button id="clearInstructionsBtn" class="section-toggle-btn" type="button">Clear</button>
+            </div>
+            <div id="projectInstructionsStatus" class="project-instructions-status" role="status"></div>
+          </details>
           <div class="knowledge-title" style="margin-top:6px;">Project Memory</div>
           <ul id="workspaceMemoryList" class="knowledge-list"></ul>
           <div class="knowledge-title" style="margin-top:6px;">Project Chats</div>
@@ -951,6 +982,7 @@
         <button id="send" class="send" type="submit">Send</button>
         <div id="attachmentTray" class="attachment-tray" aria-live="polite"></div>
         <div id="starterPrompts" class="starter-prompts">
+          <label id="sourcesOnlyToggle" class="sources-toggle"><input id="sourcesOnly" type="checkbox"> <span id="sourcesOnlyLabel">Sources only</span></label>
           <button class="starter-chip" type="button" data-action="weather">Weather</button>
           <button class="starter-chip" type="button" data-action="markets">Stocks</button>
           <button class="starter-chip" type="button" data-action="ai_news">AI News</button>
@@ -969,6 +1001,14 @@
     const newChatEl = document.getElementById("newChat");
     const webSearchEl = document.getElementById("webSearch");
     const webSearchToggleEl = document.getElementById("webSearchToggle");
+    const sourcesOnlyEl = document.getElementById("sourcesOnly");
+    const sourcesOnlyToggleEl = document.getElementById("sourcesOnlyToggle");
+    const projectSourcesOnlyEl = document.getElementById("projectSourcesOnly");
+    const projectInstructionsEl = document.getElementById("projectInstructions");
+    const projectInstructionsStatusEl = document.getElementById("projectInstructionsStatus");
+    const SOURCES_ONLY_KEY = "cortex_sources_only";
+    let sourcesOnlyChosen = localStorage.getItem(SOURCES_ONLY_KEY) === "1"; // the user's own switch, for every chat until turned off
+    let shownInstructions = { projectId: null, text: "" }; // as last loaded, to tell what is typed but not saved
     let webAvailable = false; // stays false until /health says this server may use the web
     const modelSelectEl = document.getElementById("modelSelect");
     const MODEL_DISPLAY = {
@@ -1086,6 +1126,95 @@
         headerWorkspaceBadgeEl.style.display = active ? "" : "none";
         headerWorkspaceBadgeEl.textContent = active ? `Project: ${active.name}` : "";
       }
+      // At once, not when the project's details arrive: what the panel shows is what Save would write.
+      if (active && shownInstructions.projectId !== active.id) renderProjectSettings(active);
+      renderSourcesOnly();
+    }
+
+    function projectIsSourcesOnly() {
+      return !!projects.find(p => p.id === activeProjectId)?.sources_only;
+    }
+
+    function sourcesOnlyActive() {
+      return sourcesOnlyChosen || projectIsSourcesOnly();
+    }
+
+    function renderSourcesOnly() {
+      const byProject = projectIsSourcesOnly();
+      const on = sourcesOnlyActive();
+      sourcesOnlyEl.checked = on;
+      sourcesOnlyEl.disabled = byProject; // the project's setting is a minimum: a chat can't loosen it
+      sourcesOnlyToggleEl.classList.toggle("on", on);
+      sourcesOnlyToggleEl.classList.toggle("locked", byProject);
+      sourcesOnlyToggleEl.title = byProject
+        ? "Set in this project's settings"
+        : "Answer only from uploaded files and project memory, with citations. No web, no outside knowledge.";
+      document.getElementById("sourcesOnlyLabel").textContent = byProject ? "Sources only: on for this project" : on ? "Sources only: on" : "Sources only";
+      promptEl.placeholder = on ? "Ask your sources..." : "Ask anything...";
+      webSearchEl.disabled = !webAvailable || on;
+      webSearchToggleEl.style.opacity = on ? "0.5" : "";
+      webSearchToggleEl.title = on ? "Off while Sources only is on" : "";
+      // Weather, stocks and news need the web.
+      for (const chip of starterPromptsEl.querySelectorAll(".starter-chip")) chip.style.display = on ? "none" : "";
+    }
+
+    function renderProjectSettings(project) {
+      const isOwner = project.role === "owner";
+      projectSourcesOnlyEl.checked = !!project.sources_only;
+      projectSourcesOnlyEl.disabled = !isOwner;
+      projectInstructionsEl.readOnly = !isOwner;
+      document.getElementById("projectInstructionsActions").style.display = isOwner ? "" : "none";
+      const text = project.instructions || "";
+      const sameProject = shownInstructions.projectId === project.id;
+      const unsaved = sameProject && projectInstructionsEl.value !== shownInstructions.text;
+      if (!unsaved) projectInstructionsEl.value = text; // this runs after every answer: keep what is being typed
+      if (!sameProject) projectInstructionsStatusEl.textContent = isOwner ? "" : "Only the project owner can change these settings.";
+      shownInstructions = { projectId: project.id, text };
+      document.getElementById("projectInstructionsTitle").textContent = text ? "Custom Instructions (on)" : "Custom Instructions";
+    }
+
+    function addSourcesOnlyBadge(actions, citations) {
+      const badge = document.createElement("span");
+      badge.className = "web-source-badge";
+      badge.textContent = citations?.length ? "Sources only" : "Sources only \u00b7 no file cited";
+      actions.appendChild(badge);
+    }
+
+    async function saveProjectSettings(changes) {
+      const projectId = activeProjectId;
+      if (!projectId || shownInstructions.projectId !== projectId) return false; // the panel shows another project
+      try {
+        const res = await apiFetch("/workspaces/" + projectId, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(changes),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+        projects = projects.map(p => (p.id === projectId ? { ...p, ...data } : p));
+        if (activeProjectId === projectId) {
+          if ("instructions" in changes && projectInstructionsEl.value === changes.instructions) {
+            projectInstructionsEl.value = shownInstructions.text = data.instructions;
+          }
+          renderProjectSettings(data);
+        }
+        renderWorkspaceIndicators();
+        return true;
+      } catch (err) {
+        const project = projects.find(p => p.id === projectId);
+        if (project && activeProjectId === projectId) renderProjectSettings(project);
+        addMeta("Could not save the project settings: " + err.message);
+        return false;
+      }
+    }
+
+    async function saveInstructions(text) {
+      projectInstructionsEl.value = text;
+      const projectId = activeProjectId;
+      const saved = await saveProjectSettings({ instructions: text });
+      if (activeProjectId !== projectId) return;
+      if (!saved && !text) projectInstructionsEl.value = shownInstructions.text; // still active, so still shown
+      projectInstructionsStatusEl.textContent = !saved ? "Not saved." : text.trim() ? "Saved." : "Cleared.";
     }
 
     function setWorkspaceCreatorOpen(open) {
@@ -1176,8 +1305,8 @@
       if (available === webAvailable) return; // keep the user's own checkbox choice on refresh
       webAvailable = available;
       webSearchToggleEl.style.display = available ? "" : "none";
-      webSearchEl.disabled = !available;
       webSearchEl.checked = available;
+      renderSourcesOnly();
     }
 
     function applySidebarState() {
@@ -1294,6 +1423,8 @@
         if (notesListEl) notesListEl.innerHTML = "";
         activeProjectId = null;
         projects = [];
+        shownInstructions = { projectId: null, text: "" };
+        projectInstructionsEl.value = "";
         setWorkspaceCreatorOpen(false);
         if (activeWorkspacePanelEl) activeWorkspacePanelEl.style.display = "none";
         if (activeWorkspaceSummaryEl) activeWorkspaceSummaryEl.textContent = "";
@@ -1766,7 +1897,8 @@
             message,
             conversation_id: conversationId,
             workspace_id: activeProjectId || null,
-            use_web_search: webAvailable && webSearchEl.checked,
+            use_web_search: webAvailable && webSearchEl.checked && !sourcesOnlyActive(),
+            sources_only: sourcesOnlyActive(),
             user_timezone: browserTimeZone,
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
@@ -1859,6 +1991,7 @@
           badge.textContent = "\u{1F310} Live web";
           bubble.actions.appendChild(badge);
         }
+        if (finalPayload?.sources_only) addSourcesOnlyBadge(bubble.actions, finalPayload.citations);
         if (finalPayload?.generated_images?.length) {
           for (const src of finalPayload.generated_images) {
             addImage(src, "AI generated image");
@@ -1900,6 +2033,7 @@
         for (const msg of data.messages.slice(-60)) {
           const content = addBubble(msg.content, msg.role === "user" ? "user" : "bot");
           addCitations(content, conversationId, msg.id, msg.citations);
+          if (msg.sources_only) addSourcesOnlyBadge(content.parentElement.querySelector(".bubble-actions"), msg.citations);
         }
         addMeta("Conversation restored.");
         await refreshConversationList();
@@ -2064,6 +2198,16 @@
       refreshConversationList();
       promptEl.focus();
     });
+
+    sourcesOnlyEl.addEventListener("change", () => {
+      sourcesOnlyChosen = sourcesOnlyEl.checked;
+      localStorage.setItem(SOURCES_ONLY_KEY, sourcesOnlyChosen ? "1" : "0");
+      renderSourcesOnly();
+    });
+    projectSourcesOnlyEl.addEventListener("change", () => saveProjectSettings({ sources_only: projectSourcesOnlyEl.checked }));
+    document.getElementById("saveInstructionsBtn").addEventListener("click", () => saveInstructions(projectInstructionsEl.value));
+    document.getElementById("clearInstructionsBtn").addEventListener("click", () => saveInstructions(""));
+    renderSourcesOnly();
 
     starterPromptsEl?.addEventListener("click", async (e) => {
       const btn = e.target.closest(".starter-chip");
@@ -2432,6 +2576,8 @@
         if (activeProjectId !== projectId) return;
         if (activeWorkspaceNameEl) activeWorkspaceNameEl.textContent = p.name || "";
         if (activeWorkspacePanelEl) activeWorkspacePanelEl.style.display = "";
+        renderProjectSettings(p);
+        renderWorkspaceIndicators();
         if (activeWorkspaceSummaryEl) activeWorkspaceSummaryEl.textContent = data.summary?.summary_text || "Project memory is active. All chats inside this project share context.";
         renderProjectMemoryList(projectId, data.memory_items || []);
         renderWorkspaceConversationList(data.conversations || []);

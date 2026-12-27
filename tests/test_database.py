@@ -186,6 +186,7 @@ def use_everything(s):
         s.upsert_user_memory(ada, profile), s.get_user_memory(ada)
 
     team = s.create_workspace("Team", ada)["id"]
+    s.update_workspace(team, sources_only=True, instructions="Be brief"), s.update_workspace(team, instructions=""), s.update_workspace("missing", True)
     s.add_workspace_member(team, bob), s.add_workspace_member(team, bob)
     s.get_workspace(team), s.get_workspace("nope"), s.get_workspace_member(team, bob), s.get_workspace_member(team, 999)
     team_chat, other_chat = s.create_conversation(ada, team), s.create_conversation(bob, team)

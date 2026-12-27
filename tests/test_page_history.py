@@ -297,3 +297,108 @@ def test_a_rejected_provider_key_is_not_an_ended_session(page, monkeypatch):
     assert "Invalid API key" in page.chat
     assert "session has ended" not in page.chat
     assert page.email in page.status
+
+
+def sources_only_sent(page):
+    """What the page sent with its last question."""
+    return page.run("JSON.parse(lastChat).sources_only")
+
+
+@pytest.fixture
+def project_page(page):
+    page.run("(realFetch = apiFetch, apiFetch = (url, o) => { if (url === '/chat/stream') lastChat = o.body; return realFetch(url, o); })")
+    page.run("createProject('Launch')")
+    return page
+
+
+def test_the_sources_only_switch_is_sent_shown_and_remembered(project_page):
+    page = project_page
+    page.send()
+    assert sources_only_sent(page) is False and "Sources only" not in page.chat
+    page.run("(sourcesOnlyEl.checked = true, sourcesOnlyEl.fire('change'))")
+    page.send()
+    assert sources_only_sent(page) is True and "Sources only · no file cited" in page.chat
+    assert page.run("[byId('sourcesOnlyLabel').textContent, webSearchEl.disabled, localStorage.getItem(SOURCES_ONLY_KEY)]") == ["Sources only: on", True, "1"]
+    page.run("loadConversation()")
+    assert page.chat.count("Sources only · no file cited") == 1  # the first answer was not
+    page.run("leaveProject()")
+    assert page.run("sourcesOnlyActive()") is True  # it is the user's own, so it stays until switched off
+    page.run("(sourcesOnlyEl.checked = false, sourcesOnlyEl.fire('change'))")
+    assert page.run("[sourcesOnlyActive(), byId('sourcesOnlyLabel').textContent]") == [False, "Sources only"]
+
+
+def test_the_project_setting_locks_the_switch_only_in_that_project(project_page):
+    page = project_page
+    project = page.run("activeProjectId")
+    page.run("(projectSourcesOnlyEl.checked = true, projectSourcesOnlyEl.fire('change'))")
+    assert api.storage.get_workspace(project)["sources_only"] is True
+    assert page.run("[sourcesOnlyEl.checked, sourcesOnlyEl.disabled, byId('sourcesOnlyLabel').textContent]") == [True, True, "Sources only: on for this project"]
+    page.run("leaveProject()")
+    assert page.run("[sourcesOnlyEl.checked, sourcesOnlyEl.disabled]") == [False, False]
+
+
+def test_a_setting_that_was_not_saved_is_not_shown_as_on(project_page):
+    page = project_page
+    page.run("(network.fail = (url) => url.startsWith('/workspaces/') ? 500 : 0)")
+    page.run("(projectSourcesOnlyEl.checked = true, projectSourcesOnlyEl.fire('change'))")
+    assert page.run("[projectSourcesOnlyEl.checked, sourcesOnlyActive()]") == [False, False]
+    assert "Could not save the project settings" in page.chat
+
+
+def test_instructions_are_saved_cleared_and_not_lost_while_typing(project_page):
+    page = project_page
+    project = page.run("activeProjectId")
+    page.run("(projectInstructionsEl.value = 'Be brief', byId('saveInstructionsBtn').click())")
+    assert api.storage.get_workspace(project)["instructions"] == "Be brief"
+    assert page.run("[projectInstructionsStatusEl.textContent, byId('projectInstructionsTitle').textContent]") == ["Saved.", "Custom Instructions (on)"]
+    page.run("(projectInstructionsEl.value = 'Be brief and')")
+    page.send()  # reloads the project
+    assert page.run("projectInstructionsEl.value") == "Be brief and"
+    page.run("createProject('Other')")
+    assert page.run("projectInstructionsEl.value") == ""
+    page.run(f"activateProject({json.dumps(project)})")
+    assert page.run("projectInstructionsEl.value") == "Be brief"
+    page.run("byId('clearInstructionsBtn').click()")
+    assert api.storage.get_workspace(project)["instructions"] == ""
+
+
+def test_a_member_sees_the_settings_but_cannot_change_them(project_page, open_page):
+    project = project_page.run("activeProjectId")
+    project_page.run("(projectInstructionsEl.value = 'Be brief', byId('saveInstructionsBtn').click())")
+    email = unique_email()
+    api.storage.add_workspace_member(project, api.storage.create_user(email, DEFAULT_TEST_PASSWORD)["id"])
+    member = open_page()
+    member.sign_in(email)
+    member.run(f"activateProject({json.dumps(project)})")
+    state = "[projectInstructionsEl.value, projectInstructionsEl.readOnly, projectSourcesOnlyEl.disabled, byId('projectInstructionsActions').style.display]"
+    assert member.run(state) == ["Be brief", True, True, "none"]
+
+
+def test_one_projects_instructions_are_never_saved_to_another(project_page):
+    page = project_page
+    first = page.run("activeProjectId")
+    page.run("(projectInstructionsEl.value = 'Only for Launch', byId('saveInstructionsBtn').click())")
+    page.run("createProject('Other')")
+    second = page.run("activeProjectId")
+    page.run(f"activateProject({json.dumps(first)})")
+    page.run("(network.fail = (url) => url.startsWith('/workspaces/') ? 500 : 0)")  # the details of the next project never arrive
+    page.run(f"activateProject({json.dumps(second)})")
+    assert page.run("projectInstructionsEl.value") == ""
+    page.run("(network.fail = null, byId('saveInstructionsBtn').click())")
+    assert [api.storage.get_workspace(p)["instructions"] for p in (first, second)] == ["Only for Launch", ""]
+
+
+def test_a_failed_clear_shows_what_is_still_active_and_a_failed_save_keeps_the_text(project_page):
+    page = project_page
+    page.run("(projectInstructionsEl.value = 'Be brief', byId('saveInstructionsBtn').click())")
+    page.run("(network.fail = (url) => url.startsWith('/workspaces/') ? 500 : 0)")
+    page.run("byId('clearInstructionsBtn').click()")
+    assert page.run("[projectInstructionsEl.value, projectInstructionsStatusEl.textContent]") == ["Be brief", "Not saved."]
+    page.run("(projectInstructionsEl.value = 'Be long', byId('saveInstructionsBtn').click())")
+    assert page.run("projectInstructionsEl.value") == "Be long"
+
+
+def test_logging_out_removes_the_instructions_from_the_page(project_page):
+    project_page.run("(projectInstructionsEl.value = 'A private draft')")
+    project_page.run("logoutBtnEl.click()")
+    assert project_page.run("[projectInstructionsEl.value, shownInstructions.projectId]") == ["", None]

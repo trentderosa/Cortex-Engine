@@ -11,6 +11,7 @@ from collections import Counter
 
 from .database import TIMESTAMP_FORMAT, open_database, utc_timestamp
 from .documents import Chunk, chunk_document
+from .sources_only import CORRECTED_TITLE
 from .workspace_memory import build_file_memory_item, is_quoted
 
 
@@ -56,6 +57,10 @@ def _add_guest_profile(account: dict, guest: dict) -> dict:
     facts = [*(account.get("facts") or []), *(guest.get("facts") or [])]  # newest last: the oldest are dropped first
     merged["facts"] = list(dict.fromkeys(facts))
     return merged
+
+
+def _workspace_row(row) -> dict:
+    return {**dict(row), "sources_only": bool(row["sources_only"])}
 
 
 class ChatStorage:
@@ -262,9 +267,12 @@ class ChatStorage:
                 ("users", "stripe_customer_id", "TEXT"),
                 ("users", "stripe_subscription_id", "TEXT"),
                 ("messages", "citations", "TEXT"),
+                ("messages", "sources_only", "INTEGER NOT NULL DEFAULT 0"),  # this answer was given in Sources-Only mode
                 # Which model answered each prompt (NULL = recorded before this was tracked).
                 ("usage_events", "provider", "TEXT"),
                 ("usage_events", "model", "TEXT"),
+                ("workspaces", "sources_only", "INTEGER NOT NULL DEFAULT 0"),
+                ("workspaces", "instructions", "TEXT NOT NULL DEFAULT ''"),
             ):
                 self.db.add_column(conn, table, column, definition)
             # Passages of uploaded files. The text itself stays in the file's own row.
@@ -340,11 +348,13 @@ class ChatStorage:
             return None
         return row.get("workspace_id")
 
-    def _add_message(self, conn, conversation_id: str, role: str, content: str, citations: list[dict] | None = None) -> int:
+    def _add_message(
+        self, conn, conversation_id: str, role: str, content: str, citations: list[dict] | None = None, sources_only: bool = False
+    ) -> int:
         return self._insert(
             conn,
-            "INSERT INTO messages (conversation_id, role, content, citations) VALUES (?, ?, ?, ?)",
-            (conversation_id, role, content, json.dumps(citations) if citations else None),
+            "INSERT INTO messages (conversation_id, role, content, citations, sources_only) VALUES (?, ?, ?, ?, ?)",
+            (conversation_id, role, content, json.dumps(citations) if citations else None, int(sources_only)),
         )
 
     def add_message(self, conversation_id: str, role: str, content: str, citations: list[dict] | None = None) -> int:
@@ -352,22 +362,24 @@ class ChatStorage:
             return self._add_message(conn, conversation_id, role, content, citations)
 
     def add_turn(
-        self, conversation_id: str, question: str, answer: str, citations: list[dict] | None = None
+        self, conversation_id: str, question: str, answer: str, citations: list[dict] | None = None, sources_only: bool = False
     ) -> tuple[int, int]:
         """Save a question and its answer together, or neither. Returns both message ids."""
         with self._connect() as conn:
             return (
                 self._add_message(conn, conversation_id, "user", question),
-                self._add_message(conn, conversation_id, "assistant", answer, citations),
+                self._add_message(conn, conversation_id, "assistant", answer, citations, sources_only),
             )
 
     def get_cited_messages(self, conversation_id: str) -> list[dict]:
         """Messages for display, with ids and citations. get_messages() is what goes to the model."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, role, content, citations FROM messages WHERE conversation_id = ? ORDER BY id", (conversation_id,)
+                "SELECT id, role, content, citations, sources_only FROM messages WHERE conversation_id = ? ORDER BY id", (conversation_id,)
             ).fetchall()
-        return [{**dict(row), "citations": json.loads(row["citations"] or "[]")} for row in rows]
+        return [
+            {**dict(row), "citations": json.loads(row["citations"] or "[]"), "sources_only": bool(row["sources_only"])} for row in rows
+        ]
 
     def get_message_citations(self, conversation_id: str, message_id: int | None = None) -> list[dict]:
         """Citations of one message, or of the latest answer when no id is given."""
@@ -1279,10 +1291,10 @@ class ChatStorage:
                 (workspace_id, owner_user_id),
             )
             row = conn.execute(
-                "SELECT id, name, owner_user_id, created_at FROM workspaces WHERE id = ?",
+                "SELECT id, name, owner_user_id, created_at, sources_only, instructions FROM workspaces WHERE id = ?",
                 (workspace_id,),
             ).fetchone()
-        workspace = dict(row)
+        workspace = _workspace_row(row)
         workspace["conversation_count"] = 0
         workspace["role"] = "owner"
         return workspace
@@ -1290,10 +1302,19 @@ class ChatStorage:
     def get_workspace(self, workspace_id: str) -> dict | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, name, owner_user_id, created_at FROM workspaces WHERE id = ?",
+                "SELECT id, name, owner_user_id, created_at, sources_only, instructions FROM workspaces WHERE id = ?",
                 (workspace_id,),
             ).fetchone()
-        return dict(row) if row else None
+        return _workspace_row(row) if row else None
+
+    def update_workspace(self, workspace_id: str, sources_only: bool | None = None, instructions: str | None = None) -> dict | None:
+        """Change the settings that are given and leave the others."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE workspaces SET sources_only = COALESCE(?, sources_only), instructions = COALESCE(?, instructions) WHERE id = ?",
+                (None if sources_only is None else int(sources_only), instructions, workspace_id),
+            )
+        return self.get_workspace(workspace_id)
 
     def list_user_workspaces(self, user_id: int) -> list[dict]:
         with self._connect() as conn:
@@ -1304,6 +1325,8 @@ class ChatStorage:
                     w.name,
                     w.owner_user_id,
                     w.created_at,
+                    w.sources_only,
+                    w.instructions,
                     wm.role,
                     (
                         SELECT COUNT(1)
@@ -1317,7 +1340,7 @@ class ChatStorage:
                 """,
                 (user_id,),
             ).fetchall()
-        return [dict(row) for row in rows]
+        return [_workspace_row(row) for row in rows]
 
     def get_workspace_member(self, workspace_id: str, user_id: int) -> dict | None:
         with self._connect() as conn:
@@ -1439,8 +1462,9 @@ class ChatStorage:
             if not self._forget_repeats(conn, workspace_id, item_id, changed_by):
                 return False
             conn.execute(
-                "UPDATE workspace_memory_items SET content = ?, keywords_json = ?, updated_at = ? WHERE id = ?",
-                (content, json.dumps(keywords), utc_timestamp(), item_id),
+                # The title said who it came from. The text is now a person's, so Sources-Only mode may use it.
+                "UPDATE workspace_memory_items SET title = ?, content = ?, keywords_json = ?, updated_at = ? WHERE id = ?",
+                (CORRECTED_TITLE, content, json.dumps(keywords), utc_timestamp(), item_id),
             )
             return True
 
