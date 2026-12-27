@@ -357,6 +357,18 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 - **Trent still has to** create a Postgres database and set `DATABASE_URL` in Render (steps in `DEPLOYMENT.md`). Until then hosted
   chats are still erased. Data from the old SQLite file is not copied.
 
+## 0.9 GitHub Actions CI (2026-12-27, branch `chore/github-actions-ci`)
+
+- `.github/workflows/ci.yml` runs on every PR into `main` and every push to `main`. Two jobs, each with the **whole** suite on
+  Python 3.11 with cached pip downloads: `Tests (SQLite)`, and `Tests (Postgres 16)` with a `postgres:16` service container.
+- In the Postgres job the app under test itself is on Postgres, so every API test runs there too. pytest prints which one it uses.
+- **`DATABASE_URL` is ignored by the tests unless `CORTEX_TEST_USE_DATABASE_URL=1`**, so a developer's real database is never
+  touched. With the flag, the tests create databases on that server: only ever point it at a throwaway one.
+- No secrets and no API keys. Actions are pinned to commits, and the job's token can only read the code. In CI a missing Node.js
+  fails the page tests, where locally they are skipped.
+- Changing workflow files needs a GitHub login with the `workflow` scope (`gh auth refresh -s workflow`).
+- GitHub does not yet *enforce* the checks: that takes a branch protection rule on `main` (Trent's choice).
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -412,6 +424,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
+- **2026-12-27 (n)**: CI on GitHub Actions: the full suite on SQLite and on Postgres 16 for every PR. See section 0.9.
 - **2026-12-27 (m)**: New chats show at once, ended sessions are reported, and hosted data can live in Postgres (`DATABASE_URL`).
   Suite **724 passed**. See section 0.8.
 - **2026-12-26 (l)**: Whole-document retrieval and clickable citations. Suite 618 passed. See section 0.7. `privacy.html` updated.
