@@ -389,15 +389,13 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   them), excerpts of files deleted earlier stay until forgotten in the panel, and the unread `workspace_memory_summaries` table keeps
   its text.
 - **Reviews:** the Claude reviewer found that forgetting one summary removed all of them, that a deleted memory came back through the
-  project's other chats (the tests hid it), and that "I'm acquiring ..." was saved as a name. All are fixed and tested. In general chats
-  "I'm <word>" is still read as a name. A Qwen tester idea became a test.
+  project's other chats (the tests hid it), and that "I'm acquiring ..." was saved as a name. All are fixed and tested. A Qwen tester idea became a test.
 - **Tests:** `tests/test_project_memory.py` checks the whole prompt sent to the model: restart, other projects, general chats, other
   users, shared projects, corrections, deletions and files. Of its first 60 runs, 44 failed on the old code. It replaces section 7 item 3.
 - **Hosted model:** `LLM_MODEL=gpt-6-luna` is set on Render and is now also the code's default. `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and
   `gpt-4.1-mini` all retire on **2027-01-14**. OpenAI's docs say reasoning models reject `max_tokens`, and `temperature` while they
   reason, and the app sent both. `_openai_options` in `llm_wrapper.py` now sends `max_completion_tokens` and, for Luna,
   `reasoning_effort: none`. Tested against a fake server only: there is no OpenAI key on the Mac or in CI.
-- **Still to do:** forgotten **account** facts can come back from an old general chat's own profile (`user_profiles`).
 
 ## 0.11 Retired OpenAI models replaced (2026-12-27, branch `fix/retired-openai-models`)
 
@@ -410,6 +408,18 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   (platform.openai.com > Settings > Organization > General).
 - `openai_assistant.py`, an unused old script, still names a model that was shut down.
 - Tested against a fake OpenAI server only. After a deploy, send one chat message and one `/image` on the live site.
+
+## 0.12 Account memory: forgotten means forgotten (2026-12-27, branch `fix/account-memory`)
+
+- **Cause:** every chat kept its own copy of the account's facts (`user_profiles`), used it again on the next question and wrote the whole
+  copy back to the account. So an old chat, or an answer still being written, restored what `/memory/forget` had cleared.
+- **Now:** a signed-in user has one memory (`user_memory`) for all general chats, and after an answer only what that question taught is
+  added to it. Only guest chats use `user_profiles`; claiming a guest chat moves its facts to the account (the account's name wins).
+- **Names:** only "my name is ..." is read as a name. "I'm tired" used to save the name "tired". A wrong name saved earlier stays until the
+  user says "my name is ..." or it is forgotten.
+- The text of the chats is not changed, so a forgotten fact can still be read in a chat, or in "recent conversation history".
+- **Tests:** `tests/test_account_memory.py`. Of its 42 runs, 26 failed on the old code.
+- **Still to do:** the page has no way to see or forget account memory; only the API has (`GET /memory`, `POST /memory/forget`).
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -467,6 +477,8 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
+- **2026-12-27 (q)**: Forgotten account facts no longer come back, and "I'm ..." is no longer saved as a name. Suite **860 passed**
+  (SQLite and Postgres). See section 0.12.
 - **2026-12-27 (p)**: Images use `gpt-image-2.6-flare`; retired GPT-4 models are off the menu. Suite **818 passed** (SQLite and Postgres). See section 0.11.
 - **2026-12-27 (o)**: Project memory no longer leaks between projects, general chats or members, and can be corrected and deleted.
   Hosted default is `gpt-6-luna`. Suite **805 passed** (SQLite and Postgres). See section 0.10.

@@ -949,6 +949,20 @@ def _ingest_workspace_file_memory(
     )
 
 
+def _known_profile(user: dict | None, conversation_id: str) -> dict:
+    """What is known about the person asking. A signed-in user has one memory for all chats; a guest chat has its own."""
+    return storage.get_user_memory(int(user["id"])) if user else storage.get_user_profile(conversation_id)
+
+
+def _adopt_guest_profiles(conversation_ids: list[str], user: dict) -> None:
+    """Move what guest chats learned into the account that just claimed them. The account's own name and style win."""
+    user_id = int(user["id"])
+    for conversation_id in conversation_ids:
+        learned = storage.get_user_profile(conversation_id)
+        if learned:
+            storage.upsert_user_memory(user_id, _merge_profiles(learned, storage.get_user_memory(user_id)))
+
+
 def _merge_profiles(primary: dict, secondary: dict) -> dict:
     out = dict(primary or {})
     other = dict(secondary or {})
@@ -1775,6 +1789,8 @@ def claim_conversation(body: ClaimConversationRequest, request: Request) -> dict
     if not user:
         raise HTTPException(status_code=401, detail="Login required.")
     claimed = storage.claim_anonymous_conversation(body.conversation_id, int(user["id"]))
+    if claimed:
+        _adopt_guest_profiles([body.conversation_id], user)
     return {"claimed": claimed, "conversation_id": body.conversation_id}
 
 
@@ -1789,6 +1805,7 @@ def claim_conversations(body: ClaimConversationsRequest, request: Request) -> di
         raise HTTPException(status_code=401, detail="Login required.")
     conversation_ids = [str(item).strip() for item in body.conversation_ids if str(item).strip()]
     claimed_ids = storage.claim_anonymous_conversations(conversation_ids, int(user["id"]))
+    _adopt_guest_profiles(claimed_ids, user)
     return {"claimed_ids": claimed_ids, "requested_count": len(conversation_ids)}
 
 
@@ -1822,16 +1839,19 @@ def _learn_from_turn(
     message_ids: tuple[int, int],
     question: str,
     answer: str,
-    profile: dict,
     model: str,
 ) -> None:
     """Update memory and the chat's title. The turn is already saved, so a failure here must not cost the user the reply."""
     try:
         if not workspace:
             # Project chats are shared, and what is said there belongs in the project's own memory, not in the account.
-            storage.upsert_user_profile(conversation_id, profile)
+            # Added to what is known now, not when the question was asked: the user may have forgotten facts meanwhile.
+            earlier = storage.get_messages(conversation_id)[:-2]
+            profile = chat_service._merge_user_profile(_known_profile(user, conversation_id), question, earlier)
             if user:
                 storage.upsert_user_memory(int(user["id"]), profile)
+            else:
+                storage.upsert_user_profile(conversation_id, profile)
         if workspace and user:
             _ingest_workspace_turn_memory(
                 workspace=workspace,
@@ -1922,16 +1942,14 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
     _record_prompt(user, active_model, sanitized_message)
 
     history = storage.get_messages(conversation_id)
-    conversation_profile = {} if workspace else storage.get_user_profile(conversation_id)  # project chats are shared
-    user_profile = storage.get_user_memory(int(user["id"])) if user else {}
-    merged_profile = _merge_profiles(conversation_profile, user_profile)
+    known_profile = _known_profile(user, conversation_id)
     memory_context, _memory_meta = _load_memory_context_rings(
         user=user,
         workspace=workspace,
         question=sanitized_message,
         exclude_conversation_id=conversation_id,
     )
-    files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, merged_profile)
+    files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, known_profile)
 
     raw_message = sanitized_message
     image_prompt = _extract_image_prompt(raw_message)
@@ -1986,14 +2004,14 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         )
 
     try:
-        answer, hits, web_results, updated_profile = chat_service.ask(
+        answer, hits, web_results, _profile = chat_service.ask(
             question=sanitized_message,
             history=history,
             use_web_search=chat_request.use_web_search,
             user_timezone=chat_request.user_timezone,
             user_utc_offset_minutes=chat_request.user_utc_offset_minutes,
             user_location_label=chat_request.user_location_label,
-            user_profile=merged_profile,
+            user_profile=known_profile,
             uploaded_file_context=files.text,
             workspace_context=memory_context,
             model=active_model,
@@ -2012,7 +2030,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
     except Exception as exc:
         logger.exception("chat_save_failure")  # the log formatter drops the exception's text
         raise HTTPException(status_code=503, detail=SAVE_FAILED) from exc
-    _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, answer, updated_profile, active_model)
+    _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, answer, active_model)
 
     source_rows = [
         {"source": source, "score": round(score, 3), "preview": text[:180]}
@@ -2079,16 +2097,14 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             )
     _record_prompt(user, active_model, sanitized_message)
     history = storage.get_messages(conversation_id)
-    conversation_profile = {} if workspace else storage.get_user_profile(conversation_id)  # project chats are shared
-    user_profile = storage.get_user_memory(int(user["id"])) if user else {}
-    merged_profile = _merge_profiles(conversation_profile, user_profile)
+    known_profile = _known_profile(user, conversation_id)
     memory_context, _memory_meta = _load_memory_context_rings(
         user=user,
         workspace=workspace,
         question=sanitized_message,
         exclude_conversation_id=conversation_id,
     )
-    files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, merged_profile)
+    files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, known_profile)
 
     chat_request.conversation_id = conversation_id
     chat_request.workspace_id = workspace["id"] if workspace else chat_request.workspace_id
@@ -2097,7 +2113,6 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         final_answer = ""
         final_hits = []
         final_web_results = []
-        final_profile = {}
         final_used_web = False
         sent_content = False
         try:
@@ -2108,7 +2123,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 user_timezone=chat_request.user_timezone,
                 user_utc_offset_minutes=chat_request.user_utc_offset_minutes,
                 user_location_label=chat_request.user_location_label,
-                user_profile=merged_profile,
+                user_profile=known_profile,
                 uploaded_file_context=files.text,
                 workspace_context=memory_context,
                 model=active_model,
@@ -2123,7 +2138,6 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                     final_answer = event_data["answer"]
                     final_hits = event_data["hits"]
                     final_web_results = event_data["web_results"]
-                    final_profile = event_data["updated_profile"]
                     final_used_web = event_data.get("used_web_search", False)
         except LLMError as exc:
             # Nothing is persisted for a failed turn; the client keeps any partial text and shows the error.
@@ -2141,7 +2155,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
             yield _sse_error(SAVE_FAILED, 503, sent_content)
             return
-        _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, final_answer, final_profile, active_model)
+        _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, final_answer, active_model)
         source_rows = [
             {"source": source, "score": round(score, 3), "preview": text[:180]}
             for score, source, text in final_hits
