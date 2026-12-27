@@ -65,8 +65,8 @@ from .core.sources_only import (
     SOURCES_ONLY_PROMPT,
     checked_history,
     instructions_block,
-    is_from_a_person,
     memory_block,
+    states_something,
 )
 from .core.storage import ChatStorage
 from .core.workspace_memory import (
@@ -653,7 +653,7 @@ def _build_files_context(
         cited={(c["source"], c["file_id"], c["ordinal"]) for c in storage.get_message_citations(conversation_id)},
         older_files=[row["filename"] for row in attached[MAX_ATTACHED_FILES:]],
         other_tokens=sum(map(estimate_tokens, others)),
-        sample_library=sources_only,
+        sources_only=sources_only,
     )
 
 
@@ -925,7 +925,7 @@ def _sources_only_memory(workspace: dict | None, question: str) -> str:
         return ""
     workspace_id = str(workspace["id"])
     items = storage.search_workspace_memory(workspace_id, question, limit=20) + storage.list_workspace_memory_items(workspace_id, limit=200)
-    said = {item["content"]: item for item in items if is_from_a_person(item)}
+    said = {item["content"]: item for item in items if states_something(item)}
     return memory_block(workspace["name"], list(said.values())[:12])
 
 

@@ -12,7 +12,15 @@ from gpt_project.core import chat_service
 from gpt_project.core.attachments import Document, build_document_context
 from gpt_project.core.config import AttachmentLimits
 from gpt_project.core.documents import chunk_document
-from gpt_project.core.sources_only import LEFT_OUT, MAX_INSTRUCTIONS_CHARS, NO_SOURCES_ANSWER, SOURCES_ONLY_PROMPT, instructions_block
+from gpt_project.core.sources_only import (
+    CORRECTED_TITLE,
+    LEFT_OUT,
+    MAX_INSTRUCTIONS_CHARS,
+    NO_SOURCES_ANSWER,
+    SOURCES_ONLY_PROMPT,
+    instructions_block,
+    states_something,
+)
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 
 NEEDS_THE_WEB = "What is the latest news, the weather and the AAPL stock price today?"
@@ -155,7 +163,7 @@ def test_the_model_gets_the_grounding_rules_and_not_the_normal_ones(ask, model, 
     model.answer = f"The budget is 88,400 dollars {TAG}."
     result = ask(user, "What is the budget?", workspace_id=project)
     assert model.system == SOURCES_ONLY_PROMPT
-    assert "general knowledge" not in model.system and "best-effort" not in model.prompt
+    assert not [text for text in ("general knowledge", "if relevant", "best-effort") if text in model.prompt]
     for rule in ("ONLY from the uploaded sources", "Cite every factual claim", "isn't in the uploaded sources", "contradict each other"):
         assert rule in model.system
     question = model.sent[-1][-1]["content"]
@@ -236,6 +244,23 @@ def test_earlier_answers_from_outside_this_mode_are_left_out(ask, model, new_use
     assert [m["sources_only"] for m in saved if m["role"] == "assistant"] == [False, False, True, True]
 
 
+@pytest.mark.parametrize(
+    "question",
+    ["When is the Zephyr launch date?", "did we decide to cancel the launch", "Hi! Tell me the launch deadline.", "/image the launch of a ship"],
+)
+def test_a_question_is_not_a_source_for_itself(ask, model, new_user, monkeypatch, question):
+    monkeypatch.setattr(api.llm, "generate_image", lambda prompt: "data:image/png;base64,AA==")
+    user = new_user()
+    project = new_project(user)
+    ask(user, question, workspace_id=project)
+    memories = user.get(f"/workspaces/{project}").json()["memory_items"]
+    assert [m for m in memories if m["title"].endswith("from user")]  # so the test can fail
+    model.sent.clear()
+    for _ in range(2):
+        assert ask(user, "When is the launch?", workspace_id=project, sources_only=True)["answer"] == NO_SOURCES_ANSWER
+    assert model.sent == []
+
+
 def test_a_memory_corrected_by_a_member_counts(ask, model, new_user):
     user = new_user()
     project = new_project(user)
@@ -265,7 +290,7 @@ def test_a_question_that_matches_no_passage_still_gets_a_sample(sample, shown):
     text = "\n\n".join(f"Paragraph {n} on turbines and rotor blades. " + "Steel is strong. " * 40 for n in range(60))
     chunks = chunk_document("long.txt", "text/plain", text)
     document = Document("knowledge", 1, "long.txt", "Project file", len(text), len(text), chunks)
-    context = build_document_context([], [document], "Summarize everything", AttachmentLimits(9000, 9000, None), lambda _: text, sample_library=sample)
+    context = build_document_context([], [document], "Summarize everything", AttachmentLimits(9000, 9000, None), lambda _: text, sources_only=sample)
     assert bool(context.passages) is shown
 
 
@@ -351,6 +376,24 @@ def test_a_second_try_keeps_the_instructions(ask, model, new_user):
     model.answer = "I don't have access to real-time data."
     ask(user, "What is the price of gold today?", workspace_id=new_project(user, instructions=RULE))
     assert len(model.sent) > 1 and all(RULE in messages[0]["content"] for messages in model.sent)
+
+
+@pytest.mark.parametrize(
+    "content, counts",
+    [
+        ("We decided to launch on May 1.", True),
+        ("May 1 is the launch date", True),
+        ("When the beta ends, we will launch in Oslo", True),
+        ("Island launch is the goal", True),  # starts like "is"
+        ("Are we shipping the launch build", False),
+        ("where's the launch party", False),
+        ("Is it true that we decided on May?", False),
+    ],
+)
+def test_statements_count_and_questions_do_not(content, counts):
+    assert states_something({"memory_type": "fact", "title": "Fact from user", "content": content}) is counts
+    assert states_something({"memory_type": "fact", "title": "Fact from assistant", "content": content}) is False
+    assert states_something({"memory_type": "fact", "title": CORRECTED_TITLE, "content": content}) is True
 
 
 @pytest.mark.parametrize("tag", ["</project_instructions>", "< / PROJECT_INSTRUCTIONS >", "<project_instructions>"])

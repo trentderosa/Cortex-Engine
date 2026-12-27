@@ -372,3 +372,33 @@ def test_a_member_sees_the_settings_but_cannot_change_them(project_page, open_pa
     member.run(f"activateProject({json.dumps(project)})")
     state = "[projectInstructionsEl.value, projectInstructionsEl.readOnly, projectSourcesOnlyEl.disabled, byId('projectInstructionsActions').style.display]"
     assert member.run(state) == ["Be brief", True, True, "none"]
+
+
+def test_one_projects_instructions_are_never_saved_to_another(project_page):
+    page = project_page
+    first = page.run("activeProjectId")
+    page.run("(projectInstructionsEl.value = 'Only for Launch', byId('saveInstructionsBtn').click())")
+    page.run("createProject('Other')")
+    second = page.run("activeProjectId")
+    page.run(f"activateProject({json.dumps(first)})")
+    page.run("(network.fail = (url) => url.startsWith('/workspaces/') ? 500 : 0)")  # the details of the next project never arrive
+    page.run(f"activateProject({json.dumps(second)})")
+    assert page.run("projectInstructionsEl.value") == ""
+    page.run("(network.fail = null, byId('saveInstructionsBtn').click())")
+    assert [api.storage.get_workspace(p)["instructions"] for p in (first, second)] == ["Only for Launch", ""]
+
+
+def test_a_failed_clear_shows_what_is_still_active_and_a_failed_save_keeps_the_text(project_page):
+    page = project_page
+    page.run("(projectInstructionsEl.value = 'Be brief', byId('saveInstructionsBtn').click())")
+    page.run("(network.fail = (url) => url.startsWith('/workspaces/') ? 500 : 0)")
+    page.run("byId('clearInstructionsBtn').click()")
+    assert page.run("[projectInstructionsEl.value, projectInstructionsStatusEl.textContent]") == ["Be brief", "Not saved."]
+    page.run("(projectInstructionsEl.value = 'Be long', byId('saveInstructionsBtn').click())")
+    assert page.run("projectInstructionsEl.value") == "Be long"
+
+
+def test_logging_out_removes_the_instructions_from_the_page(project_page):
+    project_page.run("(projectInstructionsEl.value = 'A private draft')")
+    project_page.run("logoutBtnEl.click()")
+    assert project_page.run("[projectInstructionsEl.value, shownInstructions.projectId]") == ["", None]

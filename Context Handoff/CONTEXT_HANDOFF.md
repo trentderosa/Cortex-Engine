@@ -431,15 +431,17 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 - **It has its own path, not a flag on the normal one.** The normal prompt demands general knowledge, retries answers that sound like a
   refusal, and besides the web adds weather, prices, news, the date and the app's notes. None of that runs, whatever `ALWAYS_WEB_SEARCH` says.
 - **What counts as a source:** files of the chat and project, and what members said in project memory. Left out: account memory, My Notes,
-  and the model's own earlier answers, in project memory and in the chat, unless given in this mode (`messages.sources_only`), because they
-  may hold web results. A memory a member corrects counts again. With no sources at all the app answers itself and the model is not asked.
+  and the model's own earlier answers, in project memory and in the chat, unless given in this mode (`messages.sources_only`), because they may hold
+  web results. Questions and requests are left out too: project memory saves "When is the launch?" as a fact, and it would become
+  evidence for its own answer (found in review). `states_something` spots them by their first words or a question mark, so an unusual
+  phrasing can slip through. A memory a member corrects always counts. With no sources at all the app answers itself and the model is not asked.
 - **Instructions** (`workspaces.instructions`, 4,000 characters) go in the system prompt of that project's chats only, below every other rule.
   Only the owner changes the two settings (`PATCH /workspaces/{id}`); members see them.
 - **Database:** `workspaces.sources_only`, `workspaces.instructions` and `messages.sources_only` are added at startup on both databases.
 - **Checked with the real `qwen4:35b-a3b`:** it reported two conflicting budgets with both citations, refused "capital of France" and "Who
   wrote Hamlet?", and ignored a command inside a file and instructions that "cancelled" the mode. Not yet checked with `gpt-6-luna`.
 - **Limits:** the rules are a prompt, so a model can still break them. An answer that cites no file is marked "no file cited". `/image` still
-  works in this mode. Project memory has no page to open, so it is marked "(project memory)" instead of a clickable citation.
+  works in this mode. The text of an uploaded picture is a model's description of it. Project memory has no page to open, so it is marked "(project memory)" instead of a clickable citation.
 - **Decided:** seeing and forgetting *account* memory goes in a Settings modal later, not in the sidebar.
 - **Seen, not changed:** on a phone 390 px wide the Send button is cut off by 15 px (also before this branch).
 
@@ -500,7 +502,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
-- **2026-12-27 (r)**: Sources-Only mode and per-project instructions. Suite **956 passed** (SQLite and Postgres). See section 0.13.
+- **2026-12-27 (r)**: Sources-Only mode and per-project instructions. Suite **982 passed** (SQLite and Postgres). See section 0.13.
 - **2026-12-27 (q)**: Forgotten account facts no longer come back, and "I'm ..." is no longer saved as a name. Suite **870 passed**
   (SQLite and Postgres). See section 0.12.
 - **2026-12-27 (p)**: Images use `gpt-image-2.6-flare`; retired GPT-4 models are off the menu. Suite **818 passed** (SQLite and Postgres). See section 0.11.

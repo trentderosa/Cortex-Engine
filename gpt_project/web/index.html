@@ -1126,6 +1126,8 @@
         headerWorkspaceBadgeEl.style.display = active ? "" : "none";
         headerWorkspaceBadgeEl.textContent = active ? `Project: ${active.name}` : "";
       }
+      // At once, not when the project's details arrive: what the panel shows is what Save would write.
+      if (active && shownInstructions.projectId !== active.id) renderProjectSettings(active);
       renderSourcesOnly();
     }
 
@@ -1180,6 +1182,7 @@
 
     async function saveProjectSettings(changes) {
       const projectId = activeProjectId;
+      if (!projectId || shownInstructions.projectId !== projectId) return false; // the panel shows another project
       try {
         const res = await apiFetch("/workspaces/" + projectId, {
           method: "PATCH",
@@ -1209,7 +1212,9 @@
       projectInstructionsEl.value = text;
       const projectId = activeProjectId;
       const saved = await saveProjectSettings({ instructions: text });
-      if (activeProjectId === projectId) projectInstructionsStatusEl.textContent = !saved ? "Not saved." : text.trim() ? "Saved." : "Cleared.";
+      if (activeProjectId !== projectId) return;
+      if (!saved && !text) projectInstructionsEl.value = shownInstructions.text; // still active, so still shown
+      projectInstructionsStatusEl.textContent = !saved ? "Not saved." : text.trim() ? "Saved." : "Cleared.";
     }
 
     function setWorkspaceCreatorOpen(open) {
@@ -1418,6 +1423,8 @@
         if (notesListEl) notesListEl.innerHTML = "";
         activeProjectId = null;
         projects = [];
+        shownInstructions = { projectId: null, text: "" };
+        projectInstructionsEl.value = "";
         setWorkspaceCreatorOpen(false);
         if (activeWorkspacePanelEl) activeWorkspacePanelEl.style.display = "none";
         if (activeWorkspaceSummaryEl) activeWorkspaceSummaryEl.textContent = "";

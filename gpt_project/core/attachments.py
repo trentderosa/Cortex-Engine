@@ -39,6 +39,13 @@ _RULES = (
     "whether it does. If the answer is not in the passages you were shown, start by saying you can't tell, because you "
     "were only shown part of that file."
 )
+_SOURCES_ONLY_RULES = (
+    "The uploaded sources are below. Each passage starts with its source tag in [square brackets], such as [Report.pdf, p. 6].\n"
+    "CITATIONS: put a passage's tag right after each statement that comes from it, copied exactly, including the brackets. Only use "
+    "tags that appear below, and never invent a page, slide or part number.\n"
+    "Long files are shown only in part, and a notice marks each one. Never say that such a file lacks or does not mention something: "
+    "say that it isn't in the passages you were shown."
+)
 _REMINDER = (
     "[Reminder: at least one file above is shown only in part. If the question is about something you did not see in it, the answer "
     "is \"I can't tell from the part I was shown\", not \"no\".]"
@@ -321,7 +328,7 @@ def build_document_context(
     cited: set[tuple[str, int, int]] = frozenset(),
     older_files: list[str] = (),
     other_tokens: int = 0,
-    sample_library: bool = False,
+    sources_only: bool = False,
 ) -> DocumentContext:
     """The prompt block for the user's files.
 
@@ -329,17 +336,19 @@ def build_document_context(
     cited: (source, file_id, ordinal) of passages the previous answer cited. older_files: attached files not searched.
     other_tokens: size of the rest of the prompt. Ollama silently drops the start of a prompt that is too long, which
     would remove the system prompt and the notices themselves, so files get only what is left of the context window.
-    sample_library: when no long library file matches ("summarize the project"), show a sample of them and not nothing.
+    sources_only: the files are all the model may use. The rules say so, and when no long library file matches ("summarize the
+    project"), a sample of them is shown and not nothing.
     """
     documents = [d for d in [*attached, *library] if d.chunks]
     if not documents and not older_files:
         return DocumentContext()
     # Oldest first, so a file keeps its label when another with the same name is added later.
     _assign_labels([d for group in (attached, library) for d in reversed(group) if d.chunks])
+    rules = _SOURCES_ONLY_RULES if sources_only else _RULES
     tokens = math.inf
     if limits.context_tokens is not None:
         names = sorted((d.label for d in documents), key=len)[-MAX_NAMES_LISTED:] + list(older_files)[:MAX_NAMES_LISTED]
-        fixed = estimate_tokens(_RULES + _REMINDER) + estimate_tokens(", ".join(names)) + 250
+        fixed = estimate_tokens(rules + _REMINDER) + estimate_tokens(", ".join(names)) + 250
         tokens = max(0, limits.context_tokens - RESERVED_TOKENS - other_tokens - fixed)
 
     selection = _Selection(question, previous_question, cited, limits.per_file, load)
@@ -351,12 +360,12 @@ def build_document_context(
     if library:
         selection.add(library, library_budget, only_matches=True)
         chosen = [len(selection.chosen.get(id(d), ())) for d in library]
-        if sample_library and not attached and all(n in (0, len(d.chunks)) for n, d in zip(chosen, library)):
+        if sources_only and not attached and all(n in (0, len(d.chunks)) for n, d in zip(chosen, library)):
             selection.add([d for n, d in zip(chosen, library) if not n], library_budget, only_matches=False)
     if attached:
         selection.add(attached, _Budget(limits.total, tokens - (before - library_budget.tokens) if math.isfinite(tokens) else tokens), only_matches=False)
 
-    sections, passages, unmatched, partial = [_RULES], [], [], False
+    sections, passages, unmatched, partial = [rules], [], [], False
     unread: list[str] = []
     hidden_notes = 0
     for document in documents:

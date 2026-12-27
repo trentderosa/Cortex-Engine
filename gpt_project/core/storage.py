@@ -11,6 +11,7 @@ from collections import Counter
 
 from .database import TIMESTAMP_FORMAT, open_database, utc_timestamp
 from .documents import Chunk, chunk_document
+from .sources_only import CORRECTED_TITLE
 from .workspace_memory import build_file_memory_item, is_quoted
 
 
@@ -1462,8 +1463,8 @@ class ChatStorage:
                 return False
             conn.execute(
                 # The title said who it came from. The text is now a person's, so Sources-Only mode may use it.
-                "UPDATE workspace_memory_items SET title = 'Corrected by a member', content = ?, keywords_json = ?, updated_at = ? WHERE id = ?",
-                (content, json.dumps(keywords), utc_timestamp(), item_id),
+                "UPDATE workspace_memory_items SET title = ?, content = ?, keywords_json = ?, updated_at = ? WHERE id = ?",
+                (CORRECTED_TITLE, content, json.dumps(keywords), utc_timestamp(), item_id),
             )
             return True
 

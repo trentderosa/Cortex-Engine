@@ -14,6 +14,7 @@ NO_SOURCES_ANSWER = (
     "Attach a file to this chat, upload one to the project, or turn Sources-Only off."
 )
 
+CORRECTED_TITLE = "Corrected by a member"  # of a project memory whose text a member wrote
 LEFT_OUT = "[This earlier answer is left out, because it was not limited to the sources.]"
 
 SOURCES_ONLY_PROMPT = """You are Cortex Engine in Sources-Only mode, a research assistant whose every claim can be checked.
@@ -51,14 +52,25 @@ def instructions_block(instructions: str | None) -> str:
     )
 
 
-def is_from_a_person(memory: dict) -> bool:
-    """Whether a project memory may count as a source.
+# Project memory keeps whole sentences of the user, questions and requests too ("When is the launch?" is saved as a fact).
+_AUXILIARY = r"(?:is|are|was|were|am|do|does|did|can|could|should|shall|would|will|has|had)"
+_ASKS = re.compile(
+    rf"(?:{_AUXILIARY}|who|whose|what|which|why|how|(?:when|where)(?:'s|\s+{_AUXILIARY})|have\s+(?:we|you|they|i|any)"
+    r"|tell|show|give|summari[sz]e|explain|describe|list|find|compare|please|/image)\b",
+    re.IGNORECASE,
+)
 
-    The model's own earlier answers may not, since they can hold web results or guesses. Excerpts of files are left out because
-    the files themselves are given, with passages that can be cited.
+
+def states_something(memory: dict) -> bool:
+    """Whether a project memory may count as a source: something a member said.
+
+    Not the model's own earlier answers, which can hold web results or guesses, and not a question, which would then be the
+    evidence for its own answer. Excerpts of files are left out because the files are given, with passages that can be cited.
     """
-    title = str(memory.get("title") or "")
-    return memory.get("memory_type") != "file" and title != "Conversation summary" and not title.endswith("from assistant")
+    title, content = str(memory.get("title") or ""), str(memory.get("content") or "").strip()
+    if memory.get("memory_type") == "file" or title == "Conversation summary" or title.endswith("from assistant"):
+        return False
+    return title == CORRECTED_TITLE or not (content.endswith("?") or _ASKS.match(content))
 
 
 def memory_block(project_name: str, memories: list[dict]) -> str:
