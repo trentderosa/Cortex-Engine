@@ -12,26 +12,28 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p>Last updated: February 22, 2026</p>
+  <p>Last updated: December 26, 2026</p>
   <p>Cortex Engine stores account information, conversation history, and uploaded files to provide and improve the service.</p>
 
   <h2>What We Collect</h2>
   <ul>
     <li>Account email and encrypted password hash.</li>
     <li>Conversation messages and generated responses.</li>
-    <li>Uploaded file metadata and extracted text.</li>
-    <li>Usage events for limits and billing plan enforcement.</li>
+    <li>Uploaded file metadata and extracted text (up to 1,000,000 characters per file), with a search index of that text.</li>
+    <li>Which passages of your files each answer cites.</li>
+    <li>Usage events for limits and billing plan enforcement, including how many prompts each AI model answers, with or without an account. The site owner can see these counts and account details, but not chat text or file contents, on a private dashboard.</li>
   </ul>
 
   <h2>How We Use Data</h2>
   <ul>
     <li>To deliver chat features and personalized memory.</li>
+    <li>To find the parts of your files that match a question. This search runs on our own server, or on your computer if you run Cortex Engine locally; no outside service is used for it.</li>
     <li>To enforce rate limits and plan quotas.</li>
     <li>To improve system reliability and detect abuse.</li>
   </ul>
 
   <h2>Third-Party Services</h2>
-  <p>We use external providers such as OpenAI and Stripe. Data sent to these providers is subject to their policies.</p>
+  <p>We use external providers such as OpenAI and Stripe. Data sent to these providers is subject to their policies. When an answer comes from OpenAI, we send OpenAI your question and what is needed to answer it: recent messages, saved memory and profile details, and the names and chosen parts of your files and notes. When web search is on, search queries go to the search provider. In local-only mode, none of this is sent.</p>
 
   <h2>Contact</h2>
   <p>For data requests or deletion, contact: <a href="mailto:trentderosa@gmail.com">trentderosa@gmail.com</a>.</p>

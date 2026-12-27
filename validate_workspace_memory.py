@@ -12,27 +12,26 @@ from gpt_project.core.storage import ChatStorage
 
 
 class FakeLLM:
+    provider = "ollama"
+    model = "fake"
+
     def __init__(self):
         self.calls: list[dict] = []
 
     def _capture_prompt(self, user_content: str) -> dict:
         workspace_summary = ""
         memory_hits: list[str] = []
-        file_hits: list[str] = []
 
         if "Workspace summary:\n" in user_content:
             section = user_content.split("Workspace summary:\n", 1)[1]
-            workspace_summary = section.split("\nRelevant workspace memory:", 1)[0].split("\nRelevant workspace files:", 1)[0].strip()
+            workspace_summary = section.split("\nRelevant workspace memory:", 1)[0].strip()
 
         if "Relevant workspace memory:\n" in user_content:
             section = user_content.split("Relevant workspace memory:\n", 1)[1]
-            section = section.split("\nRelevant workspace files:", 1)[0].split("\nUploaded file context", 1)[0]
+            section = section.split("\n\n", 1)[0]
             memory_hits = [line[2:].strip() for line in section.splitlines() if line.startswith("- ")]
 
-        if "Relevant workspace files:\n" in user_content:
-            section = user_content.split("Relevant workspace files:\n", 1)[1]
-            section = section.split("\nUser's personal notes:", 1)[0].split("\nUploaded file context", 1)[0].split("\nUser question:", 1)[0]
-            file_hits = [line[2:].strip() for line in section.splitlines() if line.startswith("- ")]
+        file_hits = re.findall(r"^=== Project file: (.+) ===$", user_content, flags=re.MULTILINE)
 
         return {
             "workspace_summary": workspace_summary,
