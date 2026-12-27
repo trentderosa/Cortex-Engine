@@ -354,8 +354,8 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   missed: project file uploads failed on Postgres, a history click could still hide an ended session, and a hidden NUL character
   could make one email match another. All are fixed and tested. Known and left: while Postgres is down, requests wait 15 s and
   then fail with a 500; the app recovers by itself.
-- **Trent still has to** create a Postgres database and set `DATABASE_URL` in Render (steps in `DEPLOYMENT.md`). Until then hosted
-  chats are still erased. Data from the old SQLite file is not copied.
+- **Live since 2026-12-27:** Trent set `DATABASE_URL` in Render (Supabase Postgres) and `/health` reports `postgres`. Data from the old
+  SQLite file was not copied.
 
 ## 0.9 GitHub Actions CI (2026-12-27, branch `chore/github-actions-ci`)
 
@@ -372,7 +372,29 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   throwaway Postgres 16. `actionlint` is clean. A remote server and a missing flag are both refused.
 - **Reviews:** the Qwen reviewer had no valid blocker; the Qwen tester's idea became a test that the app runs on the database CI asked
   for. The Claude reviewer approved the first version, and its five minor points are fixed.
-- GitHub does not yet *enforce* the checks: that takes a branch protection rule on `main` (Trent's choice).
+- **Enforced since 2026-12-27:** branch protection on `main` requires both checks to pass. Force-pushes and deleting `main` are
+  blocked. Admins can still bypass it, but agents must not.
+
+## 0.10 Project memory and the GPT-6 Luna default (2026-12-27, branch `feat/project-memory-checks`)
+
+- **Bugs found and fixed** (each reproduced first, on SQLite and Postgres, through `/chat` and `/chat/stream`):
+  - "Recent conversation history" mixed all of a user's chats: project chats reached other projects and general chats, and general chats
+    reached shared projects. It now stays within the same project, or within general chats.
+  - Facts said in a project chat ("I love ...") were saved to the account and injected everywhere. Now only a name is.
+  - In a shared project chat, one member's account facts were injected for the next member **and saved to that member's account**.
+  - Deleting a project file left its excerpt in the memory and its name in the stored summary. The summary is now built when it is read.
+  - Project memory could not be corrected or deleted at all. New `PATCH` and `DELETE /workspaces/{id}/memory/{item_id}`, and a list with
+    a forget button in the project panel. Rules in `WORKSPACE_MEMORY.md`.
+- Facts that leaked into an account **before** this fix cannot be told apart from real ones. `POST /memory/forget` clears them.
+- **Tests:** `tests/test_project_memory.py` checks the whole prompt sent to the model: restart, other projects, general chats, other
+  users, shared projects, corrections, deletions and files. Of its 60 runs, 44 failed on the old code. It replaces section 7 item 3.
+- **Hosted model:** `LLM_MODEL=gpt-6-luna` is set on Render and is now also the code's default. `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and
+  `gpt-4.1-mini` all retire on **2027-01-14**. OpenAI's docs say reasoning models reject `max_tokens`, and `temperature` while they
+  reason, and the app sent both. `_openai_options` in `llm_wrapper.py` now sends `max_completion_tokens` and, for Luna,
+  `reasoning_effort: none`. Tested against a fake server only: there is no OpenAI key on the Mac or in CI.
+- **Still to do:** drop the three other GPT-4 models from `OPENAI_MODELS` before 2027-01-14. `IMAGE_MODEL = "gpt-image-1"` was shut down
+  on 2026-10-23, so hosted `/image` needs a new model. Forgotten **account** facts can come back from an old general chat's own
+  profile (`user_profiles`).
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -423,12 +445,15 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 2. ~~Retrieval for long attachments, Word tables~~ done, see section 0.7. Possible next step: local embeddings through Ollama, for
    questions that use different words than the file.
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
-4. **Set `DATABASE_URL` on Render** (Trent, section 0.8), then check `/health` says `postgres` and that a chat survives a redeploy.
-5. Re-run and document the four project-memory validator scenarios (section 7 item 3).
+4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
+   a chat survives a redeploy.
+5. ~~Project-memory checks~~ done, see section 0.10. **Next: the retired image model and GPT-4 menu entries listed there.**
 6. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-27 (o)**: Project memory no longer leaks between projects, general chats or members, and can be corrected and deleted.
+  Hosted default is `gpt-6-luna`. Suite **789 passed**. See section 0.10.
 - **2026-12-27 (n)**: CI on GitHub Actions: the full suite on SQLite and on Postgres 16 for every PR. See section 0.9.
 - **2026-12-27 (m)**: New chats show at once, ended sessions are reported, and hosted data can live in Postgres (`DATABASE_URL`).
   Suite **724 passed**. See section 0.8.

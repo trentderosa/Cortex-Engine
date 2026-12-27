@@ -911,6 +911,8 @@
         <div id="activeWorkspacePanel" class="workspace-panel" style="display:none;">
           <div id="activeWorkspaceName" class="workspace-panel-name"></div>
           <div id="activeWorkspaceSummary" class="workspace-summary"></div>
+          <div class="knowledge-title" style="margin-top:6px;">Project Memory</div>
+          <ul id="workspaceMemoryList" class="knowledge-list"></ul>
           <div class="knowledge-title" style="margin-top:6px;">Project Chats</div>
           <ul id="workspaceConversationList" class="workspace-chat-list"></ul>
           <div class="knowledge-title" style="margin-top:8px;">Project Files</div>
@@ -969,7 +971,7 @@
     let webAvailable = false; // stays false until /health says this server may use the web
     const modelSelectEl = document.getElementById("modelSelect");
     const MODEL_DISPLAY = {
-      "gpt-4o-mini": "Cortex 1 (fast)",
+      "gpt-6-luna": "Cortex 1 (fast)",
       "gpt-4o": "Cortex 2 (smart)",
       "gpt-4.1-mini": "Cortex 3 (advanced)",
       "gpt-4.1": "Cortex 4 (best)",
@@ -1297,6 +1299,7 @@
         setWorkspaceCreatorOpen(false);
         if (activeWorkspacePanelEl) activeWorkspacePanelEl.style.display = "none";
         if (activeWorkspaceSummaryEl) activeWorkspaceSummaryEl.textContent = "";
+      renderProjectMemoryList(null, []);
         if (workspaceListEl) workspaceListEl.innerHTML = "";
         renderWorkspaceConversationList([]);
         renderWorkspaceIndicators();
@@ -2338,6 +2341,41 @@
       }
     }
 
+    function renderProjectMemoryList(projectId, items) {
+      const list = document.getElementById("workspaceMemoryList");
+      if (!items.length) {
+        list.innerHTML = "<li style='font-size:11px;color:var(--muted);padding:4px 0;'>Nothing remembered yet.</li>";
+        return;
+      }
+      list.replaceChildren(...items.map(item => {
+        const li = document.createElement("li");
+        li.className = "knowledge-item";
+        li.innerHTML = `<span class="knowledge-item-name" title="${escapeHtml(item.content)}">${escapeHtml(item.content)}</span>`;
+        if (item.can_change) {
+          const btn = document.createElement("button");
+          btn.className = "knowledge-del-btn";
+          btn.type = "button";
+          btn.title = "Forget this";
+          btn.setAttribute("aria-label", "Forget: " + item.content);
+          btn.textContent = "×";
+          btn.addEventListener("click", () => forgetProjectMemory(projectId, item.id));
+          li.appendChild(btn);
+        }
+        return li;
+      }));
+    }
+
+    async function forgetProjectMemory(projectId, itemId) {
+      try {
+        const res = await apiFetch(`/workspaces/${projectId}/memory/${itemId}`, { method: "DELETE" });
+        // 404: already gone, for example forgotten by another member.
+        if (!res.ok && res.status !== 404) throw new Error((await res.json()).detail);
+      } catch (err) {
+        addMeta("Could not forget that: " + (err.message || "please try again."));
+      }
+      await loadProjectDetail(projectId);
+    }
+
     function renderProjectFilesList(files) {
       if (!workspaceFilesListEl) return;
       workspaceFilesListEl.innerHTML = "";
@@ -2397,6 +2435,7 @@
         if (activeWorkspaceNameEl) activeWorkspaceNameEl.textContent = p.name || "";
         if (activeWorkspacePanelEl) activeWorkspacePanelEl.style.display = "";
         if (activeWorkspaceSummaryEl) activeWorkspaceSummaryEl.textContent = data.summary?.summary_text || "Project memory is active. All chats inside this project share context.";
+        renderProjectMemoryList(projectId, data.memory_items || []);
         renderWorkspaceConversationList(data.conversations || []);
         renderProjectFilesList([...(data.files || []), ...(data.uploaded_files || [])]);
         renderProjectsList();
@@ -2426,6 +2465,7 @@
       if (activeWorkspacePanelEl) activeWorkspacePanelEl.style.display = "none";
       if (activeWorkspaceNameEl) activeWorkspaceNameEl.textContent = "";
       if (activeWorkspaceSummaryEl) activeWorkspaceSummaryEl.textContent = "";
+      renderProjectMemoryList(null, []);
       if (workspaceFilesListEl) workspaceFilesListEl.innerHTML = "";
       if (inviteEmailEl) inviteEmailEl.value = "";
       renderWorkspaceConversationList([]);

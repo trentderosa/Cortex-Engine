@@ -31,7 +31,7 @@ MIN_SCORE = 1.5
 # LLM provider settings (local-first). See root CLAUDE.md "Privacy rule".
 # ---------------------------------------------------------------------------------------------
 OLLAMA_DEFAULT_MODEL = "qwen4:35b-a3b"
-OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
+OPENAI_DEFAULT_MODEL = "gpt-6-luna"
 _TRUTHY = {"1", "true", "yes", "on"}
 _FALSY = {"0", "false", "no", "off"}
 

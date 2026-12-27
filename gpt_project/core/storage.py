@@ -11,6 +11,7 @@ from collections import Counter
 
 from .database import TIMESTAMP_FORMAT, open_database, utc_timestamp
 from .documents import Chunk, chunk_document
+from .workspace_memory import build_file_memory_item
 
 
 def _tokenize_rank_text(text: str) -> list[str]:
@@ -241,19 +242,6 @@ class ChatStorage:
                 )
                 """
             )
-            self.db.create(
-                conn,
-                """
-                CREATE TABLE IF NOT EXISTS workspace_memory_summaries (
-                    workspace_id TEXT PRIMARY KEY,
-                    summary_text TEXT NOT NULL,
-                    last_conversation_id TEXT,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    FOREIGN KEY(workspace_id) REFERENCES workspaces(id),
-                    FOREIGN KEY(last_conversation_id) REFERENCES conversations(id)
-                )
-                """
-            )
             # Columns added after the first release.
             for table, column, definition in (
                 ("user_knowledge_files", "workspace_id", "TEXT REFERENCES workspaces(id)"),  # NULL = personal file
@@ -433,7 +421,9 @@ class ChatStorage:
         user_id: int | None = None,
         workspace_id: str | None = None,
         include_conversation_ids: list[str] | None = None,
+        general_only: bool = False,
     ) -> list[dict]:
+        """Newest first, project chats included unless a project or general_only is given."""
         query = """
             SELECT
                 c.id AS conversation_id,
@@ -466,6 +456,8 @@ class ChatStorage:
         if workspace_id is not None:
             clauses.append("c.workspace_id = ?")
             params.append(workspace_id)
+        elif general_only:
+            clauses.append("c.workspace_id IS NULL")
         where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         query = query.format(where_clause=where_clause)
         with self._connect() as conn:
@@ -1200,6 +1192,11 @@ class ChatStorage:
                 (conversation_id,),
             )
             conn.execute("DELETE FROM uploaded_files WHERE conversation_id = ?", (conversation_id,))
+            # What was learned in a project chat outlives it, but not the excerpts of the files deleted with it.
+            conn.execute(
+                "DELETE FROM workspace_memory_items WHERE source_conversation_id = ? AND memory_type = 'file'",
+                (conversation_id,),
+            )
             result = conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
             return result.rowcount > 0
 
@@ -1238,13 +1235,26 @@ class ChatStorage:
 
     def delete_user_knowledge_file(self, file_id: int, user_id: int) -> bool:
         with self._connect() as conn:
-            cur = conn.execute(
-                "DELETE FROM user_knowledge_files WHERE id = ? AND user_id = ?",
+            file = conn.execute(
+                "SELECT filename, content, workspace_id FROM user_knowledge_files WHERE id = ? AND user_id = ?",
                 (file_id, user_id),
-            )
-            if cur.rowcount:
-                conn.execute("DELETE FROM document_chunks WHERE source = 'knowledge' AND file_id = ?", (file_id,))
-            return cur.rowcount > 0
+            ).fetchone()
+            if not file:
+                return False
+            conn.execute("DELETE FROM user_knowledge_files WHERE id = ?", (file_id,))
+            conn.execute("DELETE FROM document_chunks WHERE source = 'knowledge' AND file_id = ?", (file_id,))
+            if file["workspace_id"]:
+                # The project remembers an excerpt. One row only: the same file may have been added twice.
+                conn.execute(
+                    """
+                    DELETE FROM workspace_memory_items WHERE id = (
+                        SELECT MIN(id) FROM workspace_memory_items
+                        WHERE workspace_id = ? AND memory_type = 'file' AND source_conversation_id IS NULL AND content = ?
+                    )
+                    """,
+                    (file["workspace_id"], build_file_memory_item(file["filename"], file["content"])["content"]),
+                )
+            return True
 
     # ------------------------------------------------------------------
     # Workspaces
@@ -1395,6 +1405,51 @@ class ChatStorage:
             items.append(item)
         return items
 
+    def get_workspace_memory_item(self, workspace_id: str, item_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, workspace_id, user_id, memory_type, title, content FROM workspace_memory_items"
+                " WHERE id = ? AND workspace_id = ?",
+                (item_id, workspace_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def _forget_repeats(conn, workspace_id: str, item_id: int) -> bool:
+        """Delete every other memory in the project that says the same thing, so a change to this one really counts.
+
+        The same sentence is stored again each time it is said, and the summary of its turn quotes it.
+        """
+        rows = conn.execute(
+            "SELECT id, memory_type, content FROM workspace_memory_items WHERE workspace_id = ?", (workspace_id,)
+        ).fetchall()
+        content = next((row["content"] for row in rows if row["id"] == item_id), None)
+        if content is None:
+            return False
+        text = content.lower()
+        quote = text[:40]  # summaries cut long sentences short
+        for row in rows:
+            other = row["content"].lower()
+            if row["id"] != item_id and (other == text or (row["memory_type"] == "summary" and quote in other)):
+                conn.execute("DELETE FROM workspace_memory_items WHERE id = ?", (row["id"],))
+        return True
+
+    def update_workspace_memory_item(self, workspace_id: str, item_id: int, content: str, keywords: list[str]) -> bool:
+        with self._connect() as conn:
+            if not self._forget_repeats(conn, workspace_id, item_id):
+                return False
+            conn.execute(
+                "UPDATE workspace_memory_items SET content = ?, keywords_json = ?, updated_at = ? WHERE id = ?",
+                (content, json.dumps(keywords), utc_timestamp(), item_id),
+            )
+            return True
+
+    def delete_workspace_memory_item(self, workspace_id: str, item_id: int) -> bool:
+        with self._connect() as conn:
+            if not self._forget_repeats(conn, workspace_id, item_id):
+                return False
+            return conn.execute("DELETE FROM workspace_memory_items WHERE id = ?", (item_id,)).rowcount > 0
+
     def search_workspace_memory(self, workspace_id: str, query: str, limit: int = 6) -> list[dict]:
         rows = self.list_workspace_memory_items(workspace_id, limit=200)
         return _rank_text_rows(
@@ -1410,37 +1465,6 @@ class ChatStorage:
             ),
             top_k=limit,
         )
-
-    def get_workspace_summary(self, workspace_id: str) -> dict | None:
-        with self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT workspace_id, summary_text, last_conversation_id, updated_at
-                FROM workspace_memory_summaries
-                WHERE workspace_id = ?
-                """,
-                (workspace_id,),
-            ).fetchone()
-        return dict(row) if row else None
-
-    def upsert_workspace_summary(
-        self,
-        workspace_id: str,
-        summary_text: str,
-        last_conversation_id: str | None = None,
-    ) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO workspace_memory_summaries (workspace_id, summary_text, last_conversation_id)
-                VALUES (?, ?, ?)
-                ON CONFLICT(workspace_id) DO UPDATE SET
-                    summary_text = excluded.summary_text,
-                    last_conversation_id = excluded.last_conversation_id,
-                    updated_at = excluded.updated_at
-                """,
-                (workspace_id, (summary_text or "").strip()[:3000], last_conversation_id),
-            )
 
     def list_workspace_knowledge_files(self, workspace_id: str) -> list[dict]:
         with self._connect() as conn:

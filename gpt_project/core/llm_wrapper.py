@@ -306,8 +306,19 @@ class OllamaBackend:
 # ---------------------------------------------------------------------------------------------
 # OpenAI (hosted, opt-in only: LOCAL_ONLY=false and LLM_PROVIDER=openai)
 # ---------------------------------------------------------------------------------------------
-OPENAI_MODELS = ("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1")
+OPENAI_MODELS = ("gpt-6-luna", "gpt-4o", "gpt-4.1-mini", "gpt-4.1")
 IMAGE_MODEL = "gpt-image-1"
+
+
+def _openai_options(model: str, temperature: float, max_tokens: int) -> dict:
+    """The request options this model accepts. Reasoning models reject `max_tokens`, and `temperature` while they reason."""
+    options: dict = {"max_completion_tokens": max_tokens}
+    if model.startswith("gpt-4"):
+        options["temperature"] = temperature
+    elif model == "gpt-6-luna":
+        # Its default effort is medium: slower, and the thinking would use up the limit meant for the answer.
+        options["reasoning_effort"] = "none"
+    return options
 
 
 class OpenAIBackend:
@@ -344,7 +355,7 @@ class OpenAIBackend:
         for attempt in range(3):
             try:
                 response = self._client.chat.completions.create(
-                    model=model, messages=messages, temperature=temperature, max_tokens=max_tokens
+                    model=model, messages=messages, **_openai_options(model, temperature, max_tokens)
                 )
             except (o.APITimeoutError, o.APIConnectionError, o.RateLimitError) as exc:
                 if attempt < 2:
@@ -365,7 +376,7 @@ class OpenAIBackend:
         model = model or self._settings.model
         try:
             stream = self._client.chat.completions.create(
-                model=model, messages=messages, temperature=temperature, max_tokens=max_tokens, stream=True
+                model=model, messages=messages, stream=True, **_openai_options(model, temperature, max_tokens)
             )
             for chunk in stream:
                 if chunk.choices and chunk.choices[0].delta.content:
@@ -387,8 +398,7 @@ class OpenAIBackend:
                         ],
                     }
                 ],
-                temperature=0.2,
-                max_tokens=600,
+                **_openai_options(model, 0.2, 600),
             )
         except self._openai.OpenAIError as exc:
             raise self._map(exc) from exc

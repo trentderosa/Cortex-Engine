@@ -28,7 +28,7 @@ _DDL_RULES = [
         (r"\bDATETIME\b", 'TEXT COLLATE "C"'),
         # Postgres enforces foreign keys and SQLite (by default) does not. Project memory outlives the chat it came from.
         (
-            r"(FOREIGN KEY\((?:source|last)_conversation_id\) REFERENCES conversations\(id\))",
+            r"(FOREIGN KEY\(source_conversation_id\) REFERENCES conversations\(id\))",
             r"\1 ON DELETE SET NULL",
         ),
     )

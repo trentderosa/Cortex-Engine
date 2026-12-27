@@ -18,7 +18,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, Field, StringConstraints
 import stripe
 
 from .core.attachments import (
@@ -62,6 +64,7 @@ from .core.storage import ChatStorage
 from .core.workspace_memory import (
     build_file_memory_item,
     build_workspace_summary,
+    extract_keywords,
     extract_workspace_memory_items,
 )
 from .jobs.updater import run_once
@@ -789,13 +792,11 @@ def _build_user_memory_context(user_profile: dict) -> tuple[str, dict]:
 
 def _build_user_history_context(
     user_id: int,
-    question: str,
+    workspace_id: str | None,
     exclude_conversation_id: str | None = None,
 ) -> str:
-    """Load recent messages from past conversations for cross-session continuity.
-    Used when no workspace is active so the user's prior work is still in context.
-    """
-    recent_convos = storage.list_conversations(limit=5, user_id=user_id)
+    """The user's recent chats, for continuity: those of the same project, or in a general chat only other general ones."""
+    recent_convos = storage.list_conversations(limit=5, user_id=user_id, workspace_id=workspace_id, general_only=not workspace_id)
     lines: list[str] = []
     for convo in recent_convos:
         cid = convo["conversation_id"]
@@ -823,13 +824,13 @@ def _build_workspace_context_block(
     if not workspace:
         return "", {"summary": None, "memory_hits": []}
     workspace_id = str(workspace["id"])
-    summary_row = storage.get_workspace_summary(workspace_id)
+    summary = _workspace_summary(workspace)
     memory_hits = storage.search_workspace_memory(workspace_id, question, limit=6)
 
     lines = [f"Workspace context for '{workspace['name']}' (shared across chats in this workspace):"]
-    if summary_row and summary_row.get("summary_text"):
+    if summary:
         lines.append("Workspace summary:")
-        lines.append(summary_row["summary_text"])
+        lines.append(summary["summary_text"])
     if memory_hits:
         lines.append("Relevant workspace memory:")
         for hit in memory_hits[:5]:
@@ -837,7 +838,7 @@ def _build_workspace_context_block(
             label = " (opening excerpt only, not the whole file)" if hit["memory_type"] == "file" else ""
             lines.append(f"- [{hit['memory_type']}]{label} {hit['content']}")
     return "\n".join(lines) + "\n\n", {
-        "summary": summary_row,
+        "summary": summary,
         "memory_hits": memory_hits,
     }
 
@@ -878,7 +879,7 @@ def _load_memory_context_rings(
         if should_load_recent_history:
             recent_history_context = _build_user_history_context(
                 user_id=int(user["id"]),
-                question=question,
+                workspace_id=str(workspace["id"]) if workspace else None,
                 exclude_conversation_id=exclude_conversation_id,
             )
             if recent_history_context:
@@ -888,7 +889,8 @@ def _load_memory_context_rings(
     return "".join(sections), meta
 
 
-def _refresh_workspace_summary(workspace: dict, conversation_id: str | None) -> None:
+def _workspace_summary(workspace: dict) -> dict | None:
+    """Built from what the project remembers right now, so a changed or deleted memory or file is never in it."""
     workspace_id = str(workspace["id"])
     memory_items = storage.list_workspace_memory_items(workspace_id, limit=24)
     file_items = [build_file_memory_item(row["filename"], row["content"]) for row in storage.get_workspace_knowledge_content(workspace_id)[:3]]
@@ -896,8 +898,9 @@ def _refresh_workspace_summary(workspace: dict, conversation_id: str | None) -> 
         build_file_memory_item(row["filename"], row["extracted_text"])
         for row in storage.list_workspace_uploaded_files(workspace_id, limit=3)
     )
-    summary = build_workspace_summary(workspace["name"], memory_items, file_items[:4])
-    storage.upsert_workspace_summary(workspace_id, summary, last_conversation_id=conversation_id)
+    if not memory_items and not file_items:
+        return None
+    return {"summary_text": build_workspace_summary(workspace["name"], memory_items, file_items[:4])[:3000]}
 
 
 def _ingest_workspace_turn_memory(
@@ -924,7 +927,6 @@ def _ingest_workspace_turn_memory(
             keywords=item["keywords"],
             importance=item["importance"],
         )
-    _refresh_workspace_summary(workspace, conversation_id)
 
 
 def _ingest_workspace_file_memory(
@@ -948,7 +950,6 @@ def _ingest_workspace_file_memory(
         keywords=item["keywords"],
         importance=item["importance"],
     )
-    _refresh_workspace_summary(workspace, conversation_id)
 
 
 def _merge_profiles(primary: dict, secondary: dict) -> dict:
@@ -1829,9 +1830,16 @@ def _learn_from_turn(
 ) -> None:
     """Update memory and the chat's title. The turn is already saved, so a failure here must not cost the user the reply."""
     try:
-        storage.upsert_user_profile(conversation_id, profile)
-        if user:
-            storage.upsert_user_memory(int(user["id"]), profile)
+        if workspace:
+            # Other members can open this chat and the user has other chats, so facts stay in the project's own memory.
+            # Only a name is about the user everywhere.
+            account = storage.get_user_memory(int(user["id"])) if user else {}
+            if user and profile.get("name") and profile["name"] != account.get("name"):
+                storage.upsert_user_memory(int(user["id"]), {**account, "name": profile["name"]})
+        else:
+            storage.upsert_user_profile(conversation_id, profile)
+            if user:
+                storage.upsert_user_memory(int(user["id"]), profile)
         if workspace and user:
             _ingest_workspace_turn_memory(
                 workspace=workspace,
@@ -1922,7 +1930,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
     _record_prompt(user, active_model, sanitized_message)
 
     history = storage.get_messages(conversation_id)
-    conversation_profile = storage.get_user_profile(conversation_id)
+    conversation_profile = {} if workspace else storage.get_user_profile(conversation_id)  # project chats are shared
     user_profile = storage.get_user_memory(int(user["id"])) if user else {}
     merged_profile = _merge_profiles(conversation_profile, user_profile)
     memory_context, _memory_meta = _load_memory_context_rings(
@@ -2079,7 +2087,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             )
     _record_prompt(user, active_model, sanitized_message)
     history = storage.get_messages(conversation_id)
-    conversation_profile = storage.get_user_profile(conversation_id)
+    conversation_profile = {} if workspace else storage.get_user_profile(conversation_id)  # project chats are shared
     user_profile = storage.get_user_memory(int(user["id"])) if user else {}
     merged_profile = _merge_profiles(conversation_profile, user_profile)
     memory_context, _memory_meta = _load_memory_context_rings(
@@ -2233,6 +2241,10 @@ class CreateWorkspaceRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=80)
 
 
+class UpdateMemoryRequest(BaseModel):
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
 class InviteToWorkspaceRequest(BaseModel):
     email: str
 
@@ -2263,8 +2275,11 @@ def list_workspaces(request: Request) -> dict:
 def get_workspace_detail(workspace_id: str, request: Request) -> dict:
     user = _current_user(request)
     workspace = _workspace_access_check(workspace_id, user)
-    summary = storage.get_workspace_summary(workspace_id)
-    recent_memory = storage.list_workspace_memory_items(workspace_id, limit=8)
+    summary = _workspace_summary(workspace)
+    recent_memory = [
+        {**item, "can_change": _can_change_memory(workspace, user, item)}
+        for item in storage.list_workspace_memory_items(workspace_id, limit=50)
+    ]
     recent_chats = storage.list_conversations(limit=20, workspace_id=workspace_id)
     files = storage.list_workspace_knowledge_files(workspace_id)
     uploaded = storage.list_workspace_uploaded_files(workspace_id, limit=20)
@@ -2276,6 +2291,38 @@ def get_workspace_detail(workspace_id: str, request: Request) -> dict:
         "files": files,
         "uploaded_files": uploaded,
     }
+
+
+def _can_change_memory(workspace: dict, user: dict, item: dict) -> bool:
+    return workspace["role"] == "owner" or int(item["user_id"]) == int(user["id"])
+
+
+def _changeable_memory(workspace_id: str, item_id: int, request: Request) -> dict:
+    user = _current_user(request)
+    workspace = _workspace_access_check(workspace_id, user)
+    item = storage.get_workspace_memory_item(workspace_id, item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    if not _can_change_memory(workspace, user, item):
+        raise HTTPException(status_code=403, detail="Only the project owner or the person it came from can change this memory.")
+    return item
+
+
+@app.patch("/workspaces/{workspace_id}/memory/{item_id}")
+def update_workspace_memory(workspace_id: str, item_id: int, body: UpdateMemoryRequest, request: Request) -> dict:
+    if _changeable_memory(workspace_id, item_id, request)["memory_type"] == "file":
+        raise HTTPException(status_code=400, detail="This is an excerpt of a file. Delete it or replace the file instead.")
+    if not storage.update_workspace_memory_item(workspace_id, item_id, body.content, extract_keywords(body.content)):
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    return {"id": item_id, "content": body.content}
+
+
+@app.delete("/workspaces/{workspace_id}/memory/{item_id}")
+def delete_workspace_memory(workspace_id: str, item_id: int, request: Request) -> dict:
+    _changeable_memory(workspace_id, item_id, request)
+    if not storage.delete_workspace_memory_item(workspace_id, item_id):
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    return {"deleted": True}
 
 
 @app.get("/workspaces/{workspace_id}/knowledge")
