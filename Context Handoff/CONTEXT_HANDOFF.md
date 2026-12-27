@@ -295,8 +295,9 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   `requirements.txt`. They are today's latest versions, tested as a set.
 - `tests/test_requirements.py` now fails if an import is undeclared, a package has no exact version, or the installed versions
   differ from the lock. After pulling a dependency change, reinstall `requirements-dev.txt` (the Windows machine needs this now).
-- **Checks:** suite **534 passed** in a clean environment and in the usual one; ready-made Linux packages exist for Python 3.11 to
-  3.14, since Render's Python version is not set in the repo.
+- **Checks:** suite **535 passed** in a clean environment and in the usual one; ready-made Linux packages exist for Python 3.11 to 3.14.
+- `.python-version` (3.11) tells Render which Python to use, matching the Dockerfile and the tests. A `PYTHON_VERSION` variable in
+  Render would override it. The lock needs 3.11 or newer.
 - Security updates no longer arrive on their own: regenerate with `--upgrade` now and then.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
@@ -353,7 +354,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
-- **2026-12-26 (k)**: Dependencies pinned (`requirements.in` + locked `requirements.txt`). Suite 534 passed. See section 0.6.
+- **2026-12-26 (k)**: Dependencies pinned (`requirements.in` + locked `requirements.txt`). Suite 535 passed. See section 0.6.
 - **2026-12-26 (j)**: Fixed the Render startup failure: `httpx` and `pydantic` added to `requirements.txt`, with a test that
   checks imports against that file. Suite 532 passed. See section 0.5.
 - **2026-12-26 (i)**: PR #2 merged to `main` (squash). Auto-merge rule added to `CLAUDE.md` section 4. Creator-only admin
