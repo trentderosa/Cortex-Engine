@@ -361,11 +361,11 @@ class CompositeWebSearchTool(WebSearchTool):
             )
         except Exception as exc:
             logger.warning(
-                "web_search_provider_error provider=%s query=%r fresh=%s error=%s",
+                "web_search_provider_error provider=%s query_len=%d fresh=%s error=%s",
                 provider_name,
-                query[:100],
+                len(query),
                 fresh,
-                exc,
+                type(exc).__name__,
             )
             items = []
         self._last_trace.append(

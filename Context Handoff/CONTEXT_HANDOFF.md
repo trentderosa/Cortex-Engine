@@ -1,0 +1,476 @@
+# Cortex Engine — Coding Agent Handoff
+
+> **This is the single, continuously updated handoff** (see root `CLAUDE.md`). Read it at the
+> start of every session; update it after every completed task or commit. Sections 0 and 0.1
+> are verified against the checkout; sections 1–8 below came from earlier chat history and are
+> kept for context, with corrections noted in 0.1.
+
+## 0. Product direction (locked 2026-12-26)
+
+Cortex Engine is a **local-first, privacy-first AI project workspace**: Projects with
+persistent memory, uploaded documents, and clean citations, powered by local models through
+Ollama (default `qwen4:35b-a3b`), so sensitive data never leaves the machine unless the user
+explicitly enables an external API or web search.
+
+- Local-only mode is the default. No silent fallback to OpenAI or to web search
+  (Brave/Tavily/DDG/Wikipedia) when the local model fails: return a clear error.
+- Hosted LLMs and web search are explicit, visible, per-user opt-ins; each message records the
+  `provider`/`model` that produced it.
+- This **resolves the "privacy / local-only unspecified" question** in sections 5 and 8.
+- **Gap to close:** the current backend is built on the OpenAI SDK
+  (`gpt_project/core/llm_wrapper.py`), and `render.yaml` deploys to Render with
+  `OPENAI_API_KEY`. Nothing is wired to Ollama yet. Ollama's OpenAI-compatible endpoint
+  (`http://localhost:11434/v1`) is the likely low-churn path; to be designed before coding.
+- Coding team: Claude = Lead/Architect/final Reviewer; local Ollama `qwen4:35b-a3b` workers
+  via `scripts/local_team.py --role coder|tester|reviewer` (**live 2026-12-26**; invocation in
+  root `CLAUDE.md` section 3).
+
+## 0.2 Local team: `scripts/local_team.py` (live)
+
+```sh
+~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer \
+  --task "<brief>" --files gpt_project/core/llm_wrapper.py
+git diff | ~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer --task "<brief>" --diff
+```
+
+Read-only; talks only to `http://127.0.0.1:11434` (proxies ignored, no redirects); refuses
+Ollama cloud models (by name and via `/api/show` `remote_host`); refuses secret/database files
+including symlinks and diff hunks; refuses prompts that would overflow `--num-ctx`; temperature
+0.1. Tested by `tests/test_local_team.py` (80 tests, mocked transport, no network; full suite 92 passed). Reviewer
+subagent's first pass (REQUEST CHANGES: 6 blocking + 5 minor findings, then a diff-path-with-spaces hole on re-review) all fixed.
+
+**Smoke test (2026-12-26)**: `--role reviewer` on `gpt_project/core/llm_wrapper.py`, asked for
+every OpenAI-cloud assumption. Result: **41.0s elapsed, prompt 1,783 tok @ 409 tok/s, output
+2,253 tok @ 74 tok/s, model load 6.2s** (cold). Re-run after hardening (warm): **23.0s, prompt
+1,806 tok @ 2,471 tok/s, output 2,037 tok @ 91.5 tok/s**, same findings. Full output (run 1):
+`Context Handoff/local-team-runs/2026-12-26-reviewer-llm_wrapper.md`.
+
+Claude's verification of Qwen's findings:
+- **Correct:** hard `openai` import (l.6); `OPENAI_API_KEY` required or `ValueError` (l.14-16);
+  `OpenAI()` client with no `base_url` → api.openai.com (l.17); Chat Completions call shape and
+  OpenAI exception types in retries; OpenAI streaming chunk format; `gpt-image-1` image
+  generation has no Ollama equivalent; OpenAI `image_url` vision shape (Ollama native uses
+  `images: [base64]`); `load_dotenv(override=True)` at import.
+- **Wrong:** "qwen4 may not be a vision model". `/api/show` lists `vision` in its capabilities.
+- **Speculative:** its "callers that break" table was guessed (it saw only one file); e.g.
+  `conftest.py` does not construct `LLMWrapper`.
+- **Missed (found by Claude in callers):**
+  - `gpt_project/api.py:73` builds `LLMWrapper` at import, so the whole app fails to start
+    without `OPENAI_API_KEY`.
+  - `api.py:21` imports OpenAI exception types; `api.py:1478-1484`, `1724-1730`, `1770-1776`
+    catch them. `cli.py:3` likewise.
+  - `config.py:9` `DEFAULT_MODEL = "gpt-4o-mini"`; frontend `index.html:830-833` hard-codes
+    four GPT models in the model selector.
+  - **Privacy:** `config.py:21` `ALWAYS_WEB_SEARCH` defaults to **true** and
+    `WEB_SEARCH_PROVIDER` defaults to `multi` (Brave → Tavily → DDG → Wikipedia), so every user
+    question is currently sent to external search. `chat_service.py:952,963,990,1126` log the
+    query text.
+  - `llm_wrapper.chat()` returns a canned "I couldn't generate a full answer" string on empty
+    output, hiding failures from callers.
+
+## 0.3 Design: Ollama local-only backend (approved 2026-12-26; all 3 commits landed)
+
+1. **Config** (`config.py`): `LOCAL_ONLY=true` (default), `LLM_PROVIDER=ollama|openai`
+   (default `ollama`), `OLLAMA_BASE_URL=http://127.0.0.1:11434` (must be loopback when
+   `LOCAL_ONLY`), `OLLAMA_NUM_CTX`, `DEFAULT_MODEL=qwen4:35b-a3b`. `LOCAL_ONLY` + `openai` is a
+   startup error, never a silent switch. When `LOCAL_ONLY`, web search defaults to `disabled`
+   and `ALWAYS_WEB_SEARCH` to false.
+2. **`llm_wrapper.py`**: keep the public `LLMWrapper` methods (`chat`, `chat_stream`,
+   `analyze_image`, `generate_image`) so callers barely change; pick ONE backend at startup:
+   - `OllamaBackend`: httpx (`trust_env=False`) to native `/api/chat`; `stream:false` for
+     `chat`, NDJSON for `chat_stream`; `options.temperature`, `num_predict`=max_tokens,
+     `num_ctx`; `think:false`; vision via `images:[base64]`; `generate_image` raises
+     "not available in local-only mode".
+   - `OpenAIBackend`: today's code with a lazy `openai` import, only when
+     `LOCAL_ONLY=false` and `LLM_PROVIDER=openai`.
+   - No cross-backend fallback, no canned success text on empty output.
+   - Native API over the OpenAI-compatible `/v1` endpoint: per-request `num_ctx` control (the
+     RAG prompts are long) and no `openai` SDK dependency in local mode.
+3. **Errors**: `LLMError` → `LLMUnavailable` (Ollama down → 503 "Local model isn't running"),
+   `LLMTimeout` (504), `LLMModelMissing` (`ollama pull …`), `LLMUnsupported` (400). Replace the
+   OpenAI exception blocks in `api.py`/`cli.py`; the OpenAI backend maps its errors into these.
+4. **Models**: `/models` lists installed Ollama models (`/api/tags`); frontend selector is filled
+   from `/models` instead of the hard-coded GPT list.
+5. **Logging**: search/chat logs record lengths and IDs, not query or message text.
+6. **Tests** (local `tester` drafts, Claude reviews): app imports and `/chat` works with no
+   `OPENAI_API_KEY` (mocked Ollama transport); a socket guard proves zero non-loopback
+   connections in local-only mode, including for questions that would trigger search; Ollama
+   down → 503, OpenAI client never constructed, search never called; `generate_image` → clear
+   400; `LOCAL_ONLY`+`openai` → startup error; caplog shows no message text.
+7. **Commits**: (a) config + backends + errors + tests; (b) api/cli error handling + search
+   defaults + logging; (c) `/models` + frontend selector. Per-user opt-in toggles and per-message
+   `provider`/`model` columns follow with the DB-migration work.
+
+**Decisions (Trent, 2026-12-26):** native `/api/chat`; Render stays as opt-in hosted mode
+(`LOCAL_ONLY=false`, `LLM_PROVIDER=openai`) with `LOCAL_ONLY=true` + Ollama as the strict default;
+image generation disabled in local-only mode (400); thinking off by default (per-message toggle
+later). Workflow for all 3 commits: Qwen (`--role coder|tester`) drafts, Claude reviews/tightens/
+applies, pytest, then Qwen `--role reviewer` + the `reviewer` subagent check the final diff.
+
+### Commit 1 status: config + backends + errors + tests
+
+- `gpt_project/core/config.py`: `load_dotenv(override=False)` moved here (shell env wins; skipped
+  when `CORTEX_SKIP_DOTENV=1`, which `tests/conftest.py` sets). `LLMSettings` +
+  `resolve_llm_settings(env)` (pure): `LOCAL_ONLY` (default true), `LLM_PROVIDER` (default
+  ollama), `LLM_MODEL`, `OLLAMA_BASE_URL` (loopback-only in local mode; no credentials/path/
+  query), `OLLAMA_NUM_CTX` (32768), `OLLAMA_TIMEOUT` (180). `LOCAL_ONLY=true`+`openai` and Ollama
+  cloud models are startup errors. `DEFAULT_MODEL` now `qwen4:35b-a3b` by default.
+  **Web search is forced off in local-only mode** (`resolve_web_search_settings`): provider
+  disabled, Brave/Tavily keys ignored, `ALWAYS_WEB_SEARCH` false. Hosted mode unchanged.
+- `gpt_project/core/llm_wrapper.py`: `LLMError` hierarchy (status code + fixed user message;
+  upstream text only in `.detail`), `OllamaBackend` (native `/api/chat`, `/api/show` cloud guard
+  before any prompt, NDJSON streaming with cut-off / empty detection, vision via `images`,
+  `generate_image` → 400, context-full warning with counts only), `OpenAIBackend` (lazy import,
+  old retry behaviour, errors mapped), `LLMWrapper` facade with the same public methods. One
+  backend, no fallback.
+- **Pre-existing leak fixed** (found by the reviewer subagent): `chat_service.py` fetched news
+  (Google News RSS with the full question), market data (Yahoo/Stooq) and weather/geocoding
+  (open-meteo with the location) via its own `requests.get`, bypassing the search tool, even with
+  search disabled. Now `ChatService(local_only=...)` (default from config) blocks `_http_get`
+  (raises `ExternalFetchBlocked`; every caller already falls back to local data) and discards any
+  search tool in local-only mode. `tests/test_local_only_network.py` asserts zero outbound calls
+  for news/market/weather/sports questions through `ask` and `ask_stream`.
+- `gpt_project/jobs/updater.py` (stock symbols + RSS feeds) was still outbound after Commit 1.
+  **Resolved in Commit 2:** off by default in local-only mode.
+- `render.yaml` sets `LOCAL_ONLY=false`, `LLM_PROVIDER=openai`; `DEPLOYMENT.md` documents the
+  new variables.
+- Tests: `tests/test_llm_backend.py` (Qwen drafted ~100 tests; Claude fixed 3 wrong ones,
+  replaced 3 that didn't prove the show-guard, added ~70 more) + `tests/test_local_only_network.py`.
+  Suite: **286 passed** (also in reverse file order).
+  Mutation checks: no-op'ing `_ensure_model` fails 9 guard tests; re-enabling search under
+  local-only fails the privacy test.
+- Live check against real Ollama: `chat` 0.5s, streaming OK, vision answered "red" for a red
+  PNG, `generate_image` 400, cloud model refused, missing model → `ollama pull` hint. App imports
+  and builds the Ollama backend with **no `OPENAI_API_KEY`**.
+- Qwen timings this commit: coder + tester drafts in parallel, ~122s each (86–90 tok/s,
+  ~10k output tokens each); reviewer passes ~26s.
+
+### Commit 2 status: error handling, log privacy, zero outbound by default
+
+- **Live updates**: `LIVE_UPDATE_ENABLED` now defaults to off when `LOCAL_ONLY=true` and on in hosted
+  mode (`resolve_live_updates_enabled`). Setting it to `true` is the explicit opt-in. The API
+  scheduler, the standalone worker and `/health` all read the same value. An unparseable value stops
+  startup.
+- **Google Fonts removed** from `web/index.html`: opening the UI made the browser contact Google.
+  System fonts are the fallback, in hosted mode too. A test fails if the page references an external host.
+- **Errors**: `api.py`/`cli.py` no longer import `openai`. `/chat`, `/image`, `/upload` and
+  `/knowledge` map `LLMError` to its status code and `user_message`. Unexpected chat errors give a
+  generic 503 and log only the exception type.
+- **Streaming**: `/chat/stream` failures send `event: error` with `{detail, status, partial}`, no
+  `done`, and nothing is saved. The UI keeps partial text and shows the error under it. One
+  non-streaming retry happens only for an empty or generic failure before any token was shown.
+- **Logs**: `chat_service.py`/`search_tool.py` log lengths and exception types, not text; validation
+  errors log field locations and types only.
+- `/health` also reports `local_only`, `llm_provider`, `llm_model`, `live_updates_enabled`.
+- **Tests**: `tests/test_commit2_errors.py` (Qwen drafted, Claude fixed and extended); suite **350
+  passed**. Reintroducing each bug (question text in logs, raw validation errors, unmapped
+  `/knowledge`, scheduler ignoring the flag, external font link) makes a test fail.
+- **Live checks**: real Ollama stream OK; missing model gives a clean error in the UI; a browser page
+  load plus a failed chat made requests to `127.0.0.1` only.
+- **Reviews**: Qwen APPROVE; `reviewer` subagent REQUEST CHANGES (unmapped `/knowledge`, a
+  validation-log test that could not fail), then APPROVE after fixes. The font removal was reviewed
+  separately and approved.
+
+**Known gaps:**
+- Auth and account log lines include the user's email address. (Exception text in crash logs: fixed in
+  the wrap-up commit.)
+- If a follow-up regeneration fails after a full answer was streamed, that answer is not saved.
+- Rate limits (429) have no tests. FastAPI's `/docs` page loads its assets from a CDN when opened.
+- Stripe calls remain, only if billing is configured and the user starts checkout or billing.
+
+### Commit 3 status: local model menu, web search hidden, browser-verified chat
+
+**Run it locally:** see "Wrap-up commit status" below.
+
+- **`GET /models`** returns `{models, default, provider, local_only}`. Ollama: installed models from
+  `/api/tags`, minus cloud names, `remote_host`/`remote_model` entries and embedding-only models, each
+  then passed through `_ensure_model` (the guard used before chat). Ollama down → 503. Hosted: the
+  four GPT models plus a configured `LLM_MODEL`.
+- `SUPPORTED_MODELS` is gone. `_resolve_model` rejects cloud names (400) before a conversation is
+  created. Conversation titles use the chat's selected model, so a second model isn't loaded.
+- **UI**: the model menu comes from `/models`; old saved GPT choices are ignored; it retries on send
+  if loading failed. The web-search toggle starts hidden and shows only when `/health` reports hosted
+  mode with search on.
+- **Location** is no longer requested in local-only mode: browsers resolve it through an online service.
+- **Tests**: `tests/test_commit3_models.py` (Qwen drafted, Claude corrected); suite **395 passed**;
+  7 of 7 mutations caught.
+- **Browser check** with real `qwen4:35b-a3b`: answer, follow-up using context, and restore after
+  reload. All page requests went to `127.0.0.1:8000`; the server's connections, sampled every ~0.2s,
+  were all loopback.
+- **Reviews**: `reviewer` subagent APPROVE, its small fixes applied. Qwen REQUEST CHANGES: its main
+  finding (toggle stays on if `/models` fails) was wrong, since the toggle starts off and only
+  `/health` turns it on.
+
+**Known gaps:** no automated browser tests for the menu and toggle. The Weather/Stocks/AI News
+starter chips still show; without web access they answer that live data can't be confirmed.
+
+### Wrap-up commit status: creator access, unlimited local use, .pptx, safe crash logs, local defaults
+
+**Run it locally** (from the repo root, with Ollama running), then open http://127.0.0.1:8000:
+
+```sh
+~/.venvs/cortex-engine/bin/python run_api.py
+```
+
+- Local-only mode always binds `127.0.0.1` (`HOST` is ignored) and stores data in
+  `~/.cortex-engine/cortex.db`, outside the OneDrive-synced repo. `DB_PATH` overrides that. Data in the
+  repo's old `gpt_project.db` is not moved.
+- This loads `.env`. A `LOCAL_ONLY=false`, `DB_PATH` or `LIVE_UPDATE_ENABLED=true` line there changes
+  these defaults. `CORTEX_SKIP_DOTENV=1` ignores the file.
+
+**What changed**
+- **Creator access** already existed: `CREATOR_EMAIL` + `CREATOR_PASSWORD` (8+ characters), in `.env`
+  locally and in the Render dashboard (`render.yaml` has both as `sync: false`). Never commit the
+  values. Set both: with only the email, whoever registered it first gets creator and admin access.
+  New: if the stored password differs from `CREATOR_PASSWORD`, that account's sessions are ended.
+  Change the password through the env var, since the app reapplies it at startup.
+- **Local-only mode** has no hourly prompt or image cap, signed in or not. Billing buttons are hidden
+  and billing endpoints return 400. The 60-requests-per-minute limiter still applies.
+- **`.pptx`**: `core/pptx_text.py` (standard library) reads titles, body, groups, tables and speaker
+  notes in deck order, with size, slide-count and XML safety limits. Not read: charts, SmartArt and
+  text inside pictures. Old `.ppt` files get a "save as .pptx" message.
+- **Crash logs**: `core/safe_logging.py` replaces tracebacks with exception types and code locations on
+  the app, chat, search, `uvicorn.error` and `asyncio` loggers.
+
+**Checks**: suite **450 passed**. A deck made with `python-pptx` extracted correctly. A forced database
+error under real uvicorn logged no message text. Sidebar checked in a browser. The `reviewer` subagent
+found a denial-of-service in the slide parser (under 1 KB of nested XML used 37s of CPU) and an asyncio
+log leak; both fixed with tests. Qwen's drafts needed rewriting (its parser read no text from real
+decks), and its review findings did not hold up.
+
+### Attachment limit status: whole files reach the model, cuts are announced
+
+`gpt_project/core/attachments.py` (new) decides how much of each file goes in the prompt. Before, the model saw
+700 characters per file, silently.
+
+- **Per file:** 24,000 characters locally, 16,000 hosted; `ATTACHMENT_MAX_CHARS` overrides. All files share 48,000,
+  newest first, at most 8 files. With Ollama they also share the tokens left in `OLLAMA_NUM_CTX` after the system prompt,
+  history, notes, memory, profile facts (now capped at 200 characters each) and the notices themselves, because Ollama silently drops the start of a prompt that is too long. Number-heavy files
+  cost about 4 times as many tokens as prose, so they are cut sooner.
+- **Every cut is stated** with the exact number of characters omitted, before and after the text, plus a reminder to answer
+  "I can't tell from the part I was shown". Personal notes (2,000 characters each, newest 5) and workspace snippets (260)
+  carry notices too.
+- **Storage:** 100,000 characters per file are kept, and the full length is in the new `total_chars` column (added at
+  startup; NULL for older uploads). **Files uploaded before this were cut to 6,000 characters when stored: upload them again.**
+- PDF text is labelled `[Page N]`, including pages with no readable text. Regenerated answers now keep the attachments.
+- **Not done:** the model only sees the start of a long file; finding the relevant part needs retrieval (next priority 2).
+  Word tables are still not extracted. Workspace search ranks uploads on their first 6,000 characters.
+
+**Checks:** `~/.venvs/cortex-engine/bin/python -m pytest -q -p no:cacheprovider`: **475 passed** (`tests/test_attachments.py` is new).
+29 deliberate breakages, all caught. Live with Qwen4: a 6-slide deck and a 6-page PDF answered from their last slide
+and section; for a fact past the cut in a 158,519-character PDF it said it couldn't tell instead of "no".
+
+## 0.1 Verified checkout state (2026-12-26, macOS)
+
+- Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
+  ahead/behind. Latest commit `a179c1d Add pytest config and tests`, so **the pytest scaffold
+  (`pytest.ini`, `tests/conftest.py`, `tests/test_auth.py`,
+  `tests/test_conversation_isolation.py`) is committed and pushed**. Section 3/4 below calling it
+  uncommitted is out of date.
+- **The 10 "modified" files are line-ending changes only, not real work.**
+  `git diff --stat` shows 7,876 insertions / 7,876 deletions across:
+  `app.py/knowledge/GPTtextfile.txt`, `gpt_project/api.py`, `gpt_project/cli.py`,
+  `gpt_project/core/{chat_service,config,llm_wrapper,retriever,storage}.py`,
+  `gpt_project/web/index.html`, `openai_assistant.py`. With
+  `git diff --stat --ignore-cr-at-eol --ignore-all-space` the diff is **empty**. Spot check:
+  `api.py` has 1,939 CRLF lines in the working tree vs 0 in the index (same pattern in
+  `openai_assistant.py`). Cause: files were checked out on Windows (CRLF) and synced via
+  OneDrive. **Fixed:** added `.gitattributes` (`* text=auto eol=lf`, `*.ps1` CRLF, binaries
+  marked). All committed files were already LF (`git ls-files --eol`: every file `i/lf`), so no
+  renormalize commit was needed; git now reports those 10 files as unmodified. Working-tree
+  copies still contain CRLF on disk until next checkout; that's harmless.
+- `.venv/` is a **Windows** venv (`Scripts/`, `Lib/`, `pyvenv.cfg` → Windows Python 3.14.6 at
+  `C:\Users\Trent\...`). It cannot run on macOS and was left untouched for the Windows machine.
+  (Section 4 says it pointed at 3.11; the file on disk says 3.14.6.)
+- **Mac environment (working):** uv 0.14.0 installed at `~/.local/bin/uv` (shell profile not
+  modified, so it is not on PATH). Python 3.11.18 via `uv python install 3.11`. Venv at
+  `~/.venvs/cortex-engine` (outside OneDrive), deps from `requirements-dev.txt`;
+  `uv pip check` → "All installed packages are compatible" (41 packages). **No pydantic conflict
+  on 3.11**; the earlier conflict was most likely the Windows Python 3.14 environment.
+  Commands are in root `CLAUDE.md` section 5.
+- **pytest (2026-12-26):** `~/.venvs/cortex-engine/bin/python -m pytest -q -p no:cacheprovider`
+  → **12 passed**, 6 warnings (FastAPI `on_event` deprecation in `api.py` lines 977/1000).
+  First run was 10 passed / 2 failed: `test_auth.py::test_unauthenticated_me_returns_401` and
+  `test_conversation_isolation.py::test_anonymous_list_is_empty_not_an_error`. Both passed in
+  isolation: the session-scoped `TestClient` kept the cookie from earlier `/auth/register`
+  calls, so "anonymous" requests were authenticated. Fixed in `tests/conftest.py` (`client`
+  fixture clears cookies per test). Test-only fix, no app code changed.
+- Ollama installed at `/usr/local/bin/ollama` with `qwen4:35b-a3b` (36 GB) and
+  `llama3.2:latest`.
+- Answers to open questions in section 8: dependency manifests are `requirements.txt` +
+  `requirements-dev.txt`; backend is FastAPI (`gpt_project/api.py`) with SQLite
+  (`gpt_project/core/storage.py`); start command is `python run_api.py`; deployment is
+  `render.yaml` / `Dockerfile`.
+
+## Next priorities (current; supersedes section 7 items 1–2)
+
+1. Pin dependencies: `requirements.txt` is all `>=` ranges. Generate a lock
+   (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
+   resolve the same versions.
+2. Retrieval for long attachments: pick the passages relevant to the question instead of the first 24,000
+   characters. See "Attachment limit status". Also extract Word tables.
+3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
+4. Re-run and document the four project-memory validator scenarios (section 7 item 3).
+5. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
+
+## Changelog (newest first)
+
+- **2026-12-26 (h)**: Attachment limit raised from 700 to 24,000 characters (16,000 hosted), sized to the model's window, with
+  every cut announced. `.claude/settings.local.json` is ignored by git (personal permissions). Suite 475 passed.
+- **2026-12-26 (g)**: Wrap-up commit: unlimited local use without billing buttons, creator session fix,
+  `.pptx` text extraction, crash logs without exception text, `run_api.py` and the database local by
+  default. Suite 450 passed. See section 0.3 "Wrap-up commit status".
+
+- **2026-12-26 (f)**: Ollama backend **Commit 3**: `/models` from installed local models, UI model
+  menu, web search and location off in local-only, browser chat verified with Qwen4. Suite 395
+  passed. See section 0.3 "Commit 3 status".
+
+- **2026-12-26 (e)**: Ollama backend **Commit 2**: live updates off by default in local-only, Google
+  Fonts removed, `LLMError` handling in API/CLI, SSE error events, message text removed from chat
+  logs. Suite 350 passed. See section 0.3 "Commit 2 status".
+
+- **2026-12-26 (d)**: Ollama backend **Commit 1** (config + backends + errors + tests): local-only
+  default, no OpenAI key needed, web search forced off in local-only, Render pinned to hosted
+  mode, chat_service outbound fetches blocked in local-only. Suite 286 passed. See section 0.3 "Commit 1 status".
+
+- **2026-12-26 (c)**: Added `scripts/local_team.py` + `tests/test_local_team.py` (suite now
+  92 passed). Smoke-tested reviewer role on `llm_wrapper.py` (41s, 74 tok/s); verified its
+  findings; found `ALWAYS_WEB_SEARCH=true` privacy issue. Drafted Ollama backend design (0.3).
+  No app code changed.
+
+- **2026-12-26 (b)** — Added `.gitattributes` (CRLF noise gone). Installed uv + Python 3.11,
+  built Mac venv at `~/.venvs/cortex-engine`, `pip check` clean. Fixed cookie leak in
+  `tests/conftest.py`; pytest 12/12 passing. Committed on `feature/cortex-chat-upgrade`.
+
+- **2026-12-26** — Locked local-first product direction; added root `CLAUDE.md`; diagnosed the
+  10-file diff as CRLF-only; confirmed `.venv` is Windows-only. No app code or `.venv` touched.
+  Next: line-ending normalization + Mac venv (awaiting Trent's go-ahead).
+
+## 1. What Cortex Engine Is
+
+Cortex Engine is an AI chat application with projects that group related conversations, files, and memory. The project workflow is intended to work like Projects in ChatGPT or Claude. A user should be able to start a new chat in a project and continue from earlier decisions, preferences, tasks, and uploaded notes without restating them.
+
+The project also uses custom instructions, capabilities, and data to tailor ChatGPT to a narrower set of tasks. The chats do not establish how those capabilities are configured or invoked. The demonstrated use case is ongoing project work across multiple chats. A broader target audience or deployment model has not been established.
+
+The status below reflects work reported in prior chats. Verify the current checkout before treating those reports as current repository state, especially the branch, virtual environment, and test files.
+
+## 2. Tech Stack & Architecture
+
+| Layer | Confirmed from chats | Unknown |
+| --- | --- | --- |
+| Web frontend | HTML and JavaScript in `gpt_project/web/index.html`. The frontend tracks active projects and conversations and uses a shared `apiFetch(...)` helper. | Frontend build tooling, if any. |
+| Backend | Python. The development environment previously referenced Python 3.11. A dependency reinstall hit a `pydantic` / `pydantic-core` version conflict. | Backend framework, supported Python versions, dependency pins, server entry point, and startup command. |
+| Auth and conversation recovery | Cookie-based requests through `apiFetch(...)`. Login, registration, password reset, and logout use the shared helper. Login can bulk-claim anonymous conversations through `/conversations/claim_many`. | Session storage, cookie settings, claim ownership checks, and the complete route list. |
+| Project memory | Reported validation showed stored decisions, tasks, preferences, rolling summaries, and file-derived entries being recalled in later chats within the same project. | Storage engine, schema, model or API provider, extraction and retrieval implementation, and scope enforcement details. |
+| Testing | A pytest scaffold and a `validate_workspace_memory.py` validation script were reported. | Exact test setup, integration fixtures, benchmark commands, and CI configuration. |
+
+### Request and data flow
+
+1. On startup, the frontend loads authentication state before loading conversation history or project data. Auth and API requests go through `apiFetch(...)` so cookies travel with them.
+2. The frontend persists the current conversation through `setConversationId(...)` and keeps a browser-local recent-conversation list to help recover chats across sessions. After login, `/conversations/claim_many` can attach anonymous conversations to the account.
+3. Selecting a project calls `activateProject`, which calls `loadProjectDetail` once. Creating a project prepends it to `projects[]` and activates it once. Opening a chat from another project can update the active project, while opening an unassigned chat preserves the current project selection.
+4. During project chats, the reported validation observed stored decisions, preferences, tasks, and rolling summaries. It also observed a project file producing a file-derived memory item.
+5. A later chat in the same project retrieved relevant earlier memory and used it in its response. The implementation details between retrieval and model invocation were not documented in the chats.
+
+## 3. Repo & Folder Structure
+
+The supplied working directory is `/Users/trentderosa/Library/CloudStorage/OneDrive-Personal/Cortex Engine`.
+
+| Path or identifier | Role |
+| --- | --- |
+| `gpt_project/web/index.html` | Main web page and the confirmed location of the sidebar, project interaction, frontend auth bootstrap, and conversation recovery changes. |
+| `CORTEX_PROGRESS.md` | Architecture writeup and phased upgrade plan. Reported committed. |
+| `CODEX_HANDOFF.md` | Prior agent handoff with the recommended virtual environment recovery and test steps. Reported committed. |
+| `pytest.ini` | Pytest configuration. Reported scaffolded and uncommitted at the pause. |
+| `tests/conftest.py` | Shared pytest setup. Reported scaffolded and uncommitted at the pause. |
+| `tests/test_auth.py` | Auth test scaffold. Reported scaffolded and uncommitted at the pause. |
+| `tests/test_conversation_isolation.py` | Conversation isolation test scaffold. Reported scaffolded and uncommitted at the pause. |
+| `validate_workspace_memory.py` | Validation script updated to report what was stored and what later chats retrieved. Its repository-relative location was not captured in the chats. |
+| `.venv/` | Gitignored Python virtual environment. Reported partially rebuilt at the pause. |
+| `feature/cortex-chat-upgrade` | Upgrade branch created from the latest deployment-config commit available at the time. Reported ready to push and unpushed at the pause. |
+| `Context Handoff/CONTEXT_HANDOFF.md` | This handoff. |
+
+The chats do not identify the backend module paths, dependency manifest, database or migration files, or deployment configuration paths.
+
+## 4. Current Status
+
+### Reported working
+
+- The sidebar has a dedicated scrolling region so Past Conversations, My Notes, and the project list remain accessible at normal viewport heights. The project creator has a **New** toggle and opens automatically when there are no projects.
+- Project activation was changed to load project detail once. The previous activation path reentered the workspace refresh and fetched detail twice. Project creation now inserts the new item into `projects[]` and activates it once, replacing a path that fetched the list three times.
+- Opening a conversation with no `workspace_id` no longer clears the active project. Opening a conversation that belongs to a different project can update the active selection.
+- Startup ordering, shared cookie-aware requests, conversation ID persistence, browser-local conversation recovery, and bulk anonymous conversation claiming were implemented.
+- An end-to-end project memory run reported **four of four scenarios passing** and required no further backend fix during that run. The chats preserve details for two scenarios:
+  - **Continuity across chats in the same project.** A later chat recalled the Apollo dashboard launch date of May 1, the rollout-plan task, and the direct tone preference. No file context was retrieved in this scenario.
+  - **File recall across chats in the same project.** `apollo_notes.txt` contained an approved $50k budget and a preference for a direct, concise brand voice. Validation reported a file-derived memory item and subsequent retrieval of that project context.
+- The validation script was updated to show stored memory and retrieved context alongside the assistant answer.
+
+### Partial, broken, or unverified
+
+- At the recorded pause, `.venv` was likely unusable. It originally pointed to a stale Python 3.11 interpreter. A rebuild was interrupted after a `pydantic` / `pydantic-core` dependency conflict. A clean dependency reinstall was the next planned action.
+- The pytest configuration and auth and isolation test files had been scaffolded. The chats do not record a successful run of that new suite.
+- The names, inputs, and expected results for the other two project memory scenarios are missing from the chat record. The four passing scenarios alone are insufficient to determine whether the run covered cross-project or cross-account isolation.
+- The recorded branch and commit status may have changed. The chats do not establish whether the test files were subsequently committed or whether the branch was pushed or deployed.
+
+## 5. Key Decisions & Constraints
+
+- **Projects are the unit of continuity.** Chats, files, and remembered context belong to a project workflow. Project selection should survive opening a chat that has no project assignment.
+- **Project navigation should avoid redundant requests.** `activateProject` owns the single project-detail load. Project creation updates the existing client list before activation. These changes addressed duplicate detail fetches and repeated list refreshes.
+- **Authentication establishes the session before dependent data loads.** The shared `apiFetch(...)` helper keeps cookie handling consistent, and auth bootstrap runs before history and project loading to avoid startup races.
+- **Conversation recovery spans sessions.** Use `setConversationId(...)` for the current conversation, the browser-local recent list for recovery, and `/conversations/claim_many` to claim anonymous conversations after login.
+- **Validate memory at storage and retrieval.** The memory script reports what was stored, what was brought into a later chat, and what the assistant recalled. An answer that sounds right by itself does not demonstrate where its context came from.
+- **Superseded 2026-12-26: local-first / privacy-first is now locked (see section 0). Retention policy and budget limits are still unspecified.** Original note: The chats do not establish retention policy, whether app data can leave the machine, a model spending cap, or required providers. The $50k amount was scenario data. The local coding model is part of the proposed development team and does not establish an app runtime requirement.
+
+## 6. How to Run & Test
+
+The commands below inspect the checkout and run pytest when a working environment is available. The chats do not provide a confirmed dependency install command, application build or start command, or memory validator invocation. Read `CODEX_HANDOFF.md` and confirm those commands against the checkout before restoring `.venv`.
+
+### Inspect the checkout
+
+```sh
+cd '/Users/trentderosa/Library/CloudStorage/OneDrive-Personal/Cortex Engine'
+git branch --show-current
+git status --short --branch
+git log -5 --oneline
+cat CODEX_HANDOFF.md
+rg --files -g 'validate_workspace_memory.py' -g 'pytest.ini'
+```
+
+### Check the environment and run pytest
+
+After confirming the intended Python version and installing the repository's declared dependencies, use the environment's interpreter directly.
+
+```sh
+.venv/bin/python --version
+.venv/bin/python -m pip check
+.venv/bin/python -m pytest -q tests/test_auth.py tests/test_conversation_isolation.py
+.venv/bin/python -m pytest -q
+```
+
+A successful setup should run the interpreter, pass `pip check`, collect the expected tests, and complete the targeted and full pytest runs. Record skip counts and reasons alongside failures. These are standard pytest invocations for the reported paths. Their successful execution has not been established in the chats.
+
+### Run the project memory validation
+
+Locate `validate_workspace_memory.py`, then inspect its entry point and the handoff for the required invocation, server state, credentials, and data setup. Record each scenario's result along with the stored entries, retrieved context, any file context, and the assistant response. Use the Apollo decision and file-recall scenarios as reference cases.
+
+No automated performance benchmark, latency threshold, or benchmark result was documented.
+
+## 7. Next Priorities
+
+| Order | Task | Done when | Agent fit |
+| --- | --- | --- | --- |
+| 1 | Reconcile the checkout with the recorded handoff and restore `.venv`. | The active branch and worktree state are recorded, the intended Python version and dependency source are identified, `.venv` starts, and `pip check` passes. The install command is reproducible from the repository. | Tight, verifiable task for a local model loop. |
+| 2 | Run and stabilize the auth and conversation isolation tests. | The two reported test modules collect and run, expected behaviors are clear from the assertions, and the full suite result is recorded. Review coverage of anonymous claims and ownership boundaries and make any gaps explicit. | Tight, verifiable coding task for a local model loop. |
+| 3 | Re-run the project memory validator and identify all four scenarios. | Every scenario has a name, reproducible invocation, and outcome. Stored and retrieved context can be inspected for each case. Same-project recall and file recall are reproduced, and any isolation coverage is explicitly identified. | Tight, verifiable task for a local model loop once setup is known. |
+| 4 | Verify the project and conversation flows through the web UI. | A project activates with one detail load, a newly created project appears and opens without a list refetch, an unassigned chat preserves project selection, and startup loads auth before dependent data. Login recovery is checked against the expected conversation history. | Tight, verifiable task for a local model loop with browser access. |
+| 5 | Resolve the runtime and privacy decisions needed for broader deployment. | A maintainer confirms the supported runtime, model or API provider, data egress, storage and retention rules, ownership boundaries, and any budget limits. The decisions are recorded before related architecture changes are assigned. | Broader architecture task for Claude and the local model team. |
+
+## 8. Open Questions
+
+- Which Python version and dependency manifest should a clean checkout use? What caused the `pydantic` / `pydantic-core` conflict, and does it reproduce with the declared dependencies?
+- What are the exact application startup and deployment commands? Which database or storage services, environment variables, and migrations are required?
+- Which model or API provider handles chat and memory? How are memory entries extracted, stored, scoped, retrieved, and combined with instructions?
+- What did the other two project memory scenarios cover? Which checks verify isolation across projects and accounts, including files and anonymous conversation claims?
+- Is `workspace_id` still the canonical backend identifier for a project? Is it part of a persisted or public API contract that a future rename would need to preserve?
+- Which project files, prompts, and memory entries may leave the machine? What retention, deletion, local-only, and spending requirements apply?
+- Is `feature/cortex-chat-upgrade` still the correct branch to continue from, and what is its current relationship to the remote and deployed version?

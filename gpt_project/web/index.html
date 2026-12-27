@@ -4,9 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cortex Engine - Created by Trent DeRosa</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
   <style>
     :root {
       --bg-a: #eef6ff;
@@ -59,7 +56,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: "Manrope", sans-serif;
+      font-family: "Manrope", system-ui, sans-serif;
       color: var(--ink);
       background:
         radial-gradient(900px 600px at 12% 8%, var(--bg-c), transparent 60%),
@@ -135,7 +132,7 @@
       padding-right: 2px;
     }
     .logo {
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       font-size: 27px;
       letter-spacing: 0.2px;
       font-weight: 700;
@@ -224,7 +221,7 @@
       padding: 10px 12px;
       font-weight: 700;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .btn:hover { filter: brightness(1.03); }
     main {
@@ -255,10 +252,10 @@
       padding: 8px 10px;
       border-radius: 10px;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .title {
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       font-weight: 700;
       font-size: 18px;
     }
@@ -377,6 +374,8 @@
       padding: 2px 0 4px;
     }
     .error { color: var(--error); }
+    .stream-error { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--error); font-size: 0.9em; }
+    .stream-error.alone { margin-top: 0; padding-top: 0; border-top: 0; }
     form {
       border-top: 1px solid var(--line);
       padding: 12px;
@@ -422,7 +421,7 @@
       font-size: 12px;
       font-weight: 700;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .attachment-chip {
       display: inline-flex;
@@ -481,7 +480,7 @@
       font-weight: 700;
       cursor: pointer;
       min-width: 90px;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .attach-btn {
       border: 1px solid var(--line);
@@ -490,7 +489,7 @@
       font-weight: 700;
       min-width: 80px;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     button:disabled { opacity: 0.7; cursor: default; }
     .sidebar-backdrop {
@@ -696,7 +695,7 @@
       padding: 5px 10px;
       font-size: 11px;
       font-weight: 700;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .workspace-chip.muted {
       color: var(--muted);
@@ -757,7 +756,7 @@
       font-size: 12px;
       font-weight: 700;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       white-space: nowrap;
     }
     .model-select-wrap {
@@ -771,7 +770,7 @@
       font-size: 12px;
       padding: 6px 8px;
       border-radius: 9px;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       font-weight: 600;
       flex: 1;
     }
@@ -784,7 +783,7 @@
       font-size: 11px;
       font-weight: 700;
       cursor: pointer;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .bubble-copy-btn:hover, .bubble-retry-btn:hover { background: var(--brand-soft); color: var(--ink); }
     .web-source-badge {
@@ -798,7 +797,7 @@
       border: 1px solid #c3deff;
       border-radius: 8px;
       padding: 3px 8px;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       pointer-events: none;
       user-select: none;
     }
@@ -811,7 +810,7 @@
       border-radius: 5px;
       padding: 1px 5px;
       margin-left: 5px;
-      font-family: "Space Grotesk", sans-serif;
+      font-family: "Space Grotesk", system-ui, sans-serif;
       vertical-align: middle;
     }
   </style>
@@ -823,15 +822,10 @@
       <div class="logo">Cortex Engine</div>
       <div class="tag">Created by Trent DeRosa</div>
       <div class="controls">
-        <label class="toggle"><input id="webSearch" type="checkbox" checked> Web search</label>
+        <label id="webSearchToggle" class="toggle" style="display:none"><input id="webSearch" type="checkbox" disabled> Web search</label>
         <div class="model-select-wrap">
           <label for="modelSelect">Model</label>
-          <select id="modelSelect">
-            <option value="gpt-4o-mini">Cortex 1 (fast)</option>
-            <option value="gpt-4o">Cortex 2 (smart)</option>
-            <option value="gpt-4.1-mini">Cortex 3 (advanced)</option>
-            <option value="gpt-4.1">Cortex 4 (best)</option>
-          </select>
+          <select id="modelSelect" disabled><option value="">Loading models…</option></select>
         </div>
         <div style="display:flex;gap:8px;">
           <button id="newChat" class="btn" type="button" style="flex:1;">New Chat</button>
@@ -855,7 +849,7 @@
           <button id="manageBillingBtn" type="button">Manage Billing</button>
         </div>
         <button id="logoutBtn" type="button" class="btn" style="display:none;padding:8px 10px;">Logout</button>
-        <div id="authStatus" class="auth-user">Not logged in. Free mode may be limited.</div>
+        <div id="authStatus" class="auth-user">Not logged in.</div>
       </div>
       <div class="sidebar-scroll">
       <div class="history-wrap">
@@ -865,7 +859,7 @@
       <div id="knowledgeSection" class="knowledge-section" style="display:none;">
         <div class="knowledge-title">My Notes</div>
         <button id="uploadNoteBtn" class="auth-secondary" type="button">+ Upload Note</button>
-        <input id="noteFileInput" type="file" style="display:none" accept=".txt,.md,.pdf,.docx">
+        <input id="noteFileInput" type="file" style="display:none" accept=".txt,.md,.pdf,.docx,.pptx">
         <ul id="notesList" class="knowledge-list"></ul>
       </div>
       <div id="workspaceSection" class="workspace-section" style="display:none;">
@@ -892,7 +886,7 @@
           <div class="knowledge-title" style="margin-top:8px;">Project Files</div>
           <ul id="workspaceFilesList" class="knowledge-list"></ul>
           <button id="uploadWorkspaceNoteBtn" class="auth-secondary" type="button" style="margin-top:4px;">+ Upload to Project</button>
-          <input id="workspaceNoteFileInput" type="file" style="display:none" accept=".txt,.md,.pdf,.docx">
+          <input id="workspaceNoteFileInput" type="file" style="display:none" accept=".txt,.md,.pdf,.docx,.pptx">
           <div class="workspace-row" style="margin-top:8px;">
             <input id="inviteEmail" class="workspace-input" type="email" placeholder="Invite by email">
             <button id="inviteBtn" class="auth-secondary" type="button">Invite</button>
@@ -941,6 +935,8 @@
     const attachmentTrayEl = document.getElementById("attachmentTray");
     const newChatEl = document.getElementById("newChat");
     const webSearchEl = document.getElementById("webSearch");
+    const webSearchToggleEl = document.getElementById("webSearchToggle");
+    let webAvailable = false; // stays false until /health says this server may use the web
     const modelSelectEl = document.getElementById("modelSelect");
     const MODEL_DISPLAY = {
       "gpt-4o-mini": "Cortex 1 (fast)",
@@ -1111,16 +1107,44 @@
       applyDarkMode();
     });
 
-    // Restore saved model selection.
-    const savedModel = localStorage.getItem(MODEL_KEY);
-    if (savedModel && modelSelectEl) {
-      for (const opt of modelSelectEl.options) {
-        if (opt.value === savedModel) { opt.selected = true; break; }
+    // The model menu lists exactly what the server will accept (see GET /models).
+    let modelsLoaded = false;
+    function setModelPlaceholder(text) {
+      modelSelectEl.replaceChildren(new Option(text, ""));
+      modelSelectEl.disabled = true;
+    }
+    async function loadModels() {
+      try {
+        const res = await apiFetch("/models");
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Models unavailable");
+        if (!data.models.length) {
+          setModelPlaceholder("No local models installed");
+          return;
+        }
+        modelSelectEl.replaceChildren(...data.models.map(m => new Option(MODEL_DISPLAY[m] || m, m)));
+        const wanted = [localStorage.getItem(MODEL_KEY), data.default].find(m => data.models.includes(m));
+        modelSelectEl.value = wanted || data.models[0];
+        modelSelectEl.disabled = false;
+        modelSelectEl.title = "";
+        modelsLoaded = true;
+      } catch (err) {
+        setModelPlaceholder("Models unavailable");
+        modelSelectEl.title = err.message;
       }
     }
-    modelSelectEl?.addEventListener("change", () => {
+    modelSelectEl.addEventListener("change", () => {
       localStorage.setItem(MODEL_KEY, modelSelectEl.value);
     });
+
+    function applyWebAvailability(runtime) {
+      const available = !runtime.local_only && !["disabled", "off", "none"].includes(runtime.web_search_provider);
+      if (available === webAvailable) return; // keep the user's own checkbox choice on refresh
+      webAvailable = available;
+      webSearchToggleEl.style.display = available ? "" : "none";
+      webSearchEl.disabled = !available;
+      webSearchEl.checked = available;
+    }
 
     function applySidebarState() {
       if (isMobile()) {
@@ -1211,11 +1235,15 @@
       resetNewPasswordEl.style.display = !loggedIn && directResetEnabled ? "" : "none";
       resetPasswordBtnEl.style.display = !loggedIn && directResetEnabled ? "" : "none";
       logoutBtnEl.style.display = loggedIn ? "" : "none";
-      planActionsEl.style.display = loggedIn && !isCreator ? "" : "none";
+      // Billing exists only on the hosted service.
+      const billingAvailable = !!authRuntime && !authRuntime.local_only;
+      planActionsEl.style.display = loggedIn && !isCreator && billingAvailable ? "" : "none";
       knowledgeSectionEl.style.display = loggedIn ? "" : "none";
       workspaceSectionEl.style.display = loggedIn ? "" : "none";
       if (!loggedIn) {
-        authStatusEl.textContent = "Not logged in. Free mode may be limited.";
+        authStatusEl.textContent = authRuntime?.local_only
+          ? "Not logged in. Log in to keep your chat history."
+          : "Not logged in. Free mode may be limited.";
         if (notesListEl) notesListEl.innerHTML = "";
         activeProjectId = null;
         projects = [];
@@ -1238,6 +1266,10 @@
         const inputCap = limits.inputs_per_hour == null ? "unlimited" : `${limits.inputs_per_hour}/hour`;
         const imageCap = limits.images_per_hour == null ? "unlimited" : `${limits.images_per_hour}/hour`;
         const privilegeLabel = data.user.is_creator ? "creator admin" : data.user.plan;
+        if (authRuntime?.local_only) {
+          authStatusEl.textContent = `${data.user.email} | local mode: unlimited`;
+          return;
+        }
         authStatusEl.textContent = `${data.user.email} | ${privilegeLabel} | prompts: ${inputCap} | images: ${imageCap} | used: ${data.usage_last_hour}`;
       } catch (_) {
         setAuthState(null);
@@ -1249,6 +1281,7 @@
         const res = await apiFetch("/health");
         if (!res.ok) return;
         authRuntime = await res.json();
+        applyWebAvailability(authRuntime);
         const directResetEnabled = !!authRuntime.password_reset_dev_mode;
         resetNewPasswordEl.style.display = directResetEnabled && !currentUser ? "" : "none";
         resetPasswordBtnEl.style.display = directResetEnabled && !currentUser ? "" : "none";
@@ -1440,7 +1473,7 @@
     }
 
     function createBotBubble(initialText = "") {
-      const model = modelSelectEl?.value || "gpt-4o-mini";
+      const model = modelSelectEl.value || "default model";
       const div = document.createElement("div");
       div.className = "bubble bot";
       // Thinking indicator — visible until real content arrives
@@ -1486,7 +1519,7 @@
 
     function showThinking() {
       hideThinking();
-      const model = modelSelectEl?.value || "gpt-4o-mini";
+      const model = modelSelectEl.value || "default model";
       const div = document.createElement("div");
       div.className = "bubble bot";
       div.setAttribute("data-thinking", "true");
@@ -1504,8 +1537,9 @@
       thinkingEl = null;
     }
 
+    // Browsers resolve location through an online service (Google/Apple), so never ask in local-only mode.
     function initLocationHint() {
-      if (!navigator.geolocation) return;
+      if (!webAvailable || !navigator.geolocation) return;
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           const lat = pos.coords.latitude.toFixed(3);
@@ -1521,7 +1555,7 @@
 
     async function resolveUserLocationLabel() {
       if (userLocationLabel) return userLocationLabel;
-      if (!navigator.geolocation) return null;
+      if (!webAvailable || !navigator.geolocation) return null;
       return new Promise((resolve) => {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
@@ -1569,6 +1603,7 @@
           renderAttachmentTray();
         }
 
+        if (!modelsLoaded) await loadModels(); // e.g. Ollama was started after the page
         const res = await apiFetch("/chat/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1576,11 +1611,11 @@
             message,
             conversation_id: conversationId,
             workspace_id: activeProjectId || null,
-            use_web_search: webSearchEl.checked,
+            use_web_search: webAvailable && webSearchEl.checked,
             user_timezone: browserTimeZone,
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
-            model: modelSelectEl?.value || null,
+            model: modelSelectEl.value || null,
           })
         });
         if (!res.ok) {
@@ -1601,6 +1636,7 @@
         let buffer = "";
         let builtAnswer = "";
         let finalPayload = null;
+        let streamError = null;
 
         while (true) {
           const { value, done } = await reader.read();
@@ -1630,14 +1666,31 @@
               revealBubbleContent(bubble, builtAnswer);
               chatEl.scrollTop = chatEl.scrollHeight;
             } else if (eventName === "error") {
-              builtAnswer = parsed?.detail || "An error occurred. Please try again.";
-              revealBubbleContent(bubble, builtAnswer);
+              // Keep any partial answer visible and show the error under it (textContent: no HTML injection).
+              streamError = parsed?.detail || "An error occurred. Please try again.";
+              if (parsed?.partial && builtAnswer) {
+                revealBubbleContent(bubble, builtAnswer);
+              } else {
+                bubble.thinkDiv.style.display = "none";
+                bubble.content.style.display = "none";
+              }
+              const notice = document.createElement("div");
+              notice.className = (parsed?.partial && builtAnswer) ? "stream-error error" : "stream-error error alone";
+              notice.setAttribute("role", "alert");
+              notice.textContent = streamError;
+              bubble.div.insertBefore(notice, bubble.actions);
             } else if (eventName === "done") {
               finalPayload = parsed;
             }
           }
         }
 
+        if (streamError) {
+          // The failed turn was not saved server-side; leave the partial text + error as shown.
+          // A new conversation may still have been created, so keep the sidebar in step.
+          await refreshConversationList().catch(() => {});
+          return;
+        }
         if (finalPayload?.conversation_id) {
           setConversationId(finalPayload.conversation_id);
         }
@@ -2278,12 +2331,13 @@
       if (workspaceNoteFileInputEl) workspaceNoteFileInputEl.value = "";
     });
 
-    initLocationHint();
     applySidebarState();
     applyDarkMode();
     (async () => {
       await refreshAuthRuntime();
+      initLocationHint();
       await refreshMe();
+      loadModels(); // not awaited: a slow Ollama must not hold up the page
       await Promise.all([loadConversation(), refreshConversationList(), refreshNotes(), loadProjects()]);
     })().finally(() => {
       renderAttachmentTray();

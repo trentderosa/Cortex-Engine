@@ -94,9 +94,10 @@ def run_once(store: LiveDataStore) -> None:
 
 
 def run_worker() -> None:
-    enabled = os.getenv("LIVE_UPDATE_ENABLED", "true").strip().lower() == "true"
-    if not enabled:
-        logger.info("worker_disabled LIVE_UPDATE_ENABLED=false")
+    from ..core.config import LIVE_UPDATES_ENABLED  # off by default in local-only mode
+
+    if not LIVE_UPDATES_ENABLED:
+        logger.info("worker_disabled live_updates_enabled=false")
         return
 
     interval = int(os.getenv("LIVE_UPDATE_INTERVAL_SECONDS", "300"))

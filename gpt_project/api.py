@@ -18,23 +18,35 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
-from openai import APIConnectionError, AuthenticationError, BadRequestError, RateLimitError
 from pydantic import BaseModel, Field
 import stripe
 
-from .core.chat_service import ChatService
+from .core.attachments import (
+    MAX_FILES_SHOWN,
+    build_attachment_context,
+    estimate_tokens,
+    excerpt,
+    split_for_storage,
+)
+from .core.chat_service import MAX_FACT_CHARS, SYSTEM_PROMPT, ChatService
 from .core.config import (
+    ATTACHMENT_LIMITS,
     BRAVE_SEARCH_API_KEY,
     DEFAULT_MODEL,
+    is_cloud_model_name,
     KNOWLEDGE_DIR,
+    LIVE_UPDATES_ENABLED,
+    LLM_SETTINGS,
     TAVILY_API_KEY,
     WEB_DIR,
     WEB_SEARCH_PROVIDER,
     WEB_SEARCH_PROVIDER_PRIORITY,
 )
-from .core.llm_wrapper import LLMWrapper
+from .core.llm_wrapper import OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper
 from .core.live_data_store import LiveDataStore
+from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
+from .core.safe_logging import install_safe_exception_logging
 from .core.search_tool import (
     CompositeWebSearchTool,
     build_search_tool,
@@ -55,6 +67,7 @@ if not logger.handlers:
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
 logger.setLevel(logging.INFO)
+install_safe_exception_logging()
 
 allowed_origins_raw = (os.getenv("ALLOWED_ORIGINS") or "").strip()
 allowed_origins = [o.strip() for o in allowed_origins_raw.split(",") if o.strip()]
@@ -103,6 +116,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_TEXT_UPLOAD_BYTES = 2 * 1024 * 1024
 MAX_FILENAME_LEN = 180
+PPTX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 MAX_MESSAGE_CHARS = 6000
 BLOCKED_UPLOAD_EXTENSIONS = {
     ".exe",
@@ -141,6 +155,7 @@ PLAN_CONFIG = {
     "pro10": {"price_usd_month": 10, "inputs_per_hour": None, "images_per_hour": None, "unlimited": True},
     "creator": {"price_usd_month": 0, "inputs_per_hour": None, "images_per_hour": None, "unlimited": True},
 }
+UNLIMITED_LIMITS = {"price_usd_month": 0, "inputs_per_hour": None, "images_per_hour": None, "unlimited": True}
 STRIPE_SECRET_KEY = (os.getenv("STRIPE_SECRET_KEY") or "").strip()
 STRIPE_WEBHOOK_SECRET = (os.getenv("STRIPE_WEBHOOK_SECRET") or "").strip()
 APP_BASE_URL = (os.getenv("APP_BASE_URL") or "http://127.0.0.1:8000").strip().rstrip("/")
@@ -230,7 +245,7 @@ def _sanitize_extracted_text(text: str) -> str:
     cleaned = (text or "").replace("\x00", "").strip()
     if not cleaned:
         return "No readable text could be extracted from this file."
-    return cleaned[:6000]
+    return cleaned
 
 
 def _extract_image_prompt(raw_message: str) -> str | None:
@@ -311,7 +326,29 @@ class CreateConversationRequest(BaseModel):
     workspace_id: str | None = None
 
 
-SUPPORTED_MODELS = {"gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"}
+GENERIC_SERVER_ERROR = "Temporary server issue. Please try again."
+
+
+def _llm_http_error(exc: LLMError) -> HTTPException:
+    """Map a model-layer error to an HTTP error with its user-safe message."""
+    return HTTPException(status_code=exc.status_code, detail=exc.user_message)
+
+
+def _resolve_model(requested: str | None) -> str:
+    """Pick the model for a chat. Ollama's own guard still checks it is installed and local."""
+    name = (requested or "").strip()
+    if not name:
+        return DEFAULT_MODEL
+    if llm.provider == "openai":
+        if name not in OPENAI_MODELS and name != DEFAULT_MODEL:
+            raise HTTPException(status_code=400, detail=f"Unsupported model '{name}'.")
+    elif is_cloud_model_name(name):
+        raise _llm_http_error(LLMRemoteModelRefused(name))
+    return name
+
+
+def _sse_error(detail: str, status: int, partial: bool) -> str:
+    return f"event: error\ndata: {json.dumps({'detail': detail, 'status': status, 'partial': partial})}\n\n"
 
 
 class ChatRequest(BaseModel):
@@ -502,15 +539,23 @@ def _creator_runtime_ready() -> bool:
     return bool(CREATOR_EMAIL and CREATOR_PASSWORD)
 
 
-def _build_uploaded_file_context(uploaded_files: list[dict]) -> str:
-    if not uploaded_files:
-        return ""
-    lines = ["Uploaded file context (use this if relevant):"]
-    for file_row in uploaded_files[:8]:
-        lines.append(
-            f"- {file_row['filename']} [{file_row['media_type']}]: {file_row['extracted_text'][:700]}"
-        )
-    return "\n".join(lines) + "\n\n"
+def _build_files_context(
+    conversation_id: str, user: dict | None, history: list[dict], memory_context: str, question: str, profile: dict
+) -> str:
+    """Attached files plus the user's personal notes, sized to fit with the rest of the prompt."""
+    notes = _build_personal_knowledge_context(int(user["id"])) if user else ""
+    recent = chat_service._trim_history(history)
+    # ChatService adds this question's facts to the profile before it writes the prompt, so count it the same way.
+    merged = chat_service._merge_user_profile({**profile, "facts": list(profile.get("facts") or [])}, question, history)
+    profile_block = chat_service._profile_context_block(merged)
+    others = [SYSTEM_PROMPT, notes, memory_context, profile_block, question, *(message.get("content", "") for message in recent)]
+    attachments = build_attachment_context(
+        storage.get_uploaded_files(conversation_id, limit=MAX_FILES_SHOWN),
+        ATTACHMENT_LIMITS,
+        skipped=storage.list_uploaded_filenames(conversation_id)[MAX_FILES_SHOWN:],
+        other_tokens=sum(map(estimate_tokens, others)),
+    )
+    return f"{attachments}{notes}\n\n" if notes else attachments
 
 
 def _token_from_request(request: Request) -> str | None:
@@ -550,10 +595,14 @@ def _clear_session_cookie(response: Response) -> None:
 
 
 def _plan_limits(plan: str) -> dict:
+    if LLM_SETTINGS.local_only:
+        return UNLIMITED_LIMITS  # your own machine: no hourly caps or billing
     return PLAN_CONFIG.get(plan, PLAN_CONFIG["free"])
 
 
 def _require_stripe_config() -> None:
+    if LLM_SETTINGS.local_only:
+        raise HTTPException(status_code=400, detail="Billing is not available in local-only mode.")
     if not STRIPE_SECRET_KEY:
         raise HTTPException(status_code=503, detail="Billing is not configured.")
 
@@ -608,15 +657,18 @@ def _build_personal_knowledge_context(user_id: int) -> str:
     parts: list[str] = []
     personal = storage.get_user_knowledge_content(user_id)
     if personal:
-        snippets = ["[" + f["filename"] + "] " + f["content"][:2000] for f in personal[:5]]
+        snippets = ["[" + f["filename"] + "] " + excerpt(f["filename"], f["content"], 2000, f["total_chars"]) for f in personal[:5]]
         parts.append("User's personal notes: " + " | ".join(snippets))
+        hidden = storage.count_user_knowledge_files(user_id) - len(snippets)
+        if hidden > 0:
+            parts.append(f"[NOT SHOWN: {hidden} older note file(s) were left out entirely.]")
     return "\n\n".join(parts)
 
 
 def _build_user_memory_context(user_profile: dict) -> tuple[str, dict]:
     profile = dict(user_profile or {})
     lines = ["User memory (durable across sessions):"]
-    facts = [str(item).strip() for item in profile.get("facts", []) if str(item).strip()]
+    facts = [str(item).strip()[:MAX_FACT_CHARS] for item in profile.get("facts", []) if str(item).strip()]
     style = profile.get("style") if isinstance(profile.get("style"), dict) else {}
     has_content = False
     if profile.get("name"):
@@ -694,12 +746,15 @@ def _build_workspace_context_block(
     if memory_hits:
         lines.append("Relevant workspace memory:")
         for hit in memory_hits[:5]:
-            lines.append(f"- [{hit['memory_type']}] {hit['content']}")
+            # File memories hold only a sentence or two from the start of the file.
+            label = " (opening excerpt only, not the whole file)" if hit["memory_type"] == "file" else ""
+            lines.append(f"- [{hit['memory_type']}]{label} {hit['content']}")
     if file_hits:
         lines.append("Relevant workspace files:")
         for hit in file_hits[:4]:
-            snippet = str(hit.get("content") or hit.get("extracted_text") or "")[:260]
-            lines.append(f"- [{hit.get('filename', 'file')}] {snippet}")
+            name = hit.get("filename", "file")
+            text = str(hit.get("content") or hit.get("extracted_text") or "")
+            lines.append(f"- [{name}] {excerpt(name, text, 260, hit.get('total_chars'))}")
     return "\n".join(lines) + "\n\n", {
         "summary": summary_row,
         "memory_hits": memory_hits,
@@ -862,12 +917,12 @@ def _extract_uploaded_content(file: UploadFile, payload: bytes) -> str:
             return "PDF uploaded, but PDF parser dependency is missing."
         try:
             reader = PdfReader(BytesIO(payload))
-            page_text = []
-            for page in reader.pages:
-                page_text.append((page.extract_text() or "").strip())
-            text = "\n".join(t for t in page_text if t).strip()
-            if text:
-                return _sanitize_extracted_text(text)
+            pages = [(page.extract_text() or "").strip() for page in reader.pages]
+            if any(pages):
+                # Blank pages are named too: a scanned page has content the model can't see.
+                return _sanitize_extracted_text(
+                    "\n\n".join(f"[Page {n}]\n{t or '(no readable text on this page)'}" for n, t in enumerate(pages, 1))
+                )
             return "PDF uploaded, but no extractable text was found."
         except Exception:
             return "PDF uploaded, but text extraction failed."
@@ -888,6 +943,18 @@ def _extract_uploaded_content(file: UploadFile, payload: bytes) -> str:
             return "Word document uploaded, but no extractable text was found."
         except Exception:
             return "Word document uploaded, but text extraction failed."
+
+    extension = os.path.splitext((file.filename or "").lower())[1]
+    if extension == ".pptx" or media_type == PPTX_MEDIA_TYPE:
+        try:
+            text = extract_pptx_text(payload)
+        except PptxError:
+            return "PowerPoint uploaded, but text extraction failed."
+        if text:
+            return _sanitize_extracted_text(text)
+        return "PowerPoint uploaded, but no extractable text was found."
+    if extension == ".ppt" or media_type == "application/vnd.ms-powerpoint":
+        return "Old-format PowerPoint (.ppt) uploaded. Save it as .pptx to make its text readable."
 
     if media_type.startswith("image/"):
         if len(payload) > MAX_IMAGE_UPLOAD_BYTES:
@@ -939,7 +1006,9 @@ async def request_context_middleware(request: Request, call_next):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     request_id = getattr(request.state, "request_id", "n/a")
-    logger.warning("validation_error request_id=%s errors=%s", request_id, exc.errors())
+    # exc.errors() includes the submitted input (message text): log only field locations and types.
+    fields = [(".".join(str(p) for p in err.get("loc", ())), err.get("type")) for err in exc.errors()]
+    logger.warning("validation_error request_id=%s fields=%s", request_id, fields)
     return JSONResponse(
         status_code=422,
         content={"detail": "Invalid request payload.", "request_id": request_id},
@@ -977,9 +1046,8 @@ def startup_auth_state() -> None:
 @app.on_event("startup")
 def startup_live_updates() -> None:
     global embedded_scheduler
-    enabled = os.getenv("LIVE_UPDATE_ENABLED", "true").strip().lower() == "true"
     run_in_api = os.getenv("RUN_UPDATER_IN_API", "true").strip().lower() == "true"
-    if not (enabled and run_in_api):
+    if not (LIVE_UPDATES_ENABLED and run_in_api):
         return
 
     interval = int(os.getenv("LIVE_UPDATE_INTERVAL_SECONDS", "300"))
@@ -1007,10 +1075,13 @@ def shutdown_live_updates() -> None:
 
 @app.get("/health")
 def health() -> dict:
-    live_updates_enabled = os.getenv("LIVE_UPDATE_ENABLED", "true").strip().lower() == "true"
     run_updater_in_api = os.getenv("RUN_UPDATER_IN_API", "true").strip().lower() == "true"
     return {
         "status": "ok",
+        "local_only": LLM_SETTINGS.local_only,
+        "llm_provider": llm.provider,
+        "llm_model": llm.model,
+        "live_updates_enabled": LIVE_UPDATES_ENABLED,
         "knowledge_chunks": len(chunks),
         "web_search_provider": WEB_SEARCH_PROVIDER,
         "web_search_provider_priority": WEB_SEARCH_PROVIDER_PRIORITY,
@@ -1019,7 +1090,6 @@ def health() -> dict:
         "creator_password_configured": bool(CREATOR_PASSWORD),
         "creator_bootstrap_configured": bool(CREATOR_BOOTSTRAP_SECRET),
         "password_reset_dev_mode": PASSWORD_RESET_DEV_MODE,
-        "live_updates_enabled": live_updates_enabled,
         "run_updater_in_api": run_updater_in_api,
     }
 
@@ -1474,21 +1544,16 @@ async def upload_file(
         raise HTTPException(status_code=413, detail="File is too large. Max 10MB.")
 
     try:
-        extracted = _extract_uploaded_content(file, payload)
-    except AuthenticationError as exc:
-        raise HTTPException(status_code=401, detail="Invalid OpenAI API key.") from exc
-    except RateLimitError as exc:
-        raise HTTPException(status_code=429, detail="OpenAI quota/rate limit reached.") from exc
-    except APIConnectionError as exc:
-        raise HTTPException(status_code=503, detail="Could not reach OpenAI API.") from exc
-    except BadRequestError as exc:
-        raise HTTPException(status_code=400, detail=f"OpenAI file analysis error: {exc.message}") from exc
+        extracted, total_chars = split_for_storage(_extract_uploaded_content(file, payload))
+    except LLMError as exc:
+        raise _llm_http_error(exc) from exc
 
     file_id = storage.add_uploaded_file(
         conversation_id=conversation_id,
         filename=_safe_filename(file.filename),
         media_type=file.content_type or "application/octet-stream",
         extracted_text=extracted,
+        total_chars=total_chars,
     )
     if workspace and user:
         _ingest_workspace_file_memory(
@@ -1603,7 +1668,7 @@ def get_live_news(limit: int = 20) -> LiveDataResponse:
     return LiveDataResponse(items=live_store.get_latest("news", limit=limit))
 
 
-def _generate_title(user_msg: str, assistant_msg: str) -> str:
+def _generate_title(user_msg: str, assistant_msg: str, model: str | None = None) -> str:
     try:
         msgs = [
             {"role": "system", "content": "Generate a short 4-6 word title for this conversation. Reply with ONLY the title, no punctuation or quotes."},
@@ -1611,7 +1676,7 @@ def _generate_title(user_msg: str, assistant_msg: str) -> str:
             {"role": "assistant", "content": assistant_msg[:300]},
             {"role": "user", "content": "Title:"},
         ]
-        return llm.chat(messages=msgs, max_tokens=20).strip().strip('"').strip("'")[:80]
+        return llm.chat(messages=msgs, max_tokens=20, model=model).strip().strip('"').strip("'")[:80]
     except Exception:
         return ""
 
@@ -1638,7 +1703,19 @@ def _resolve_chat_scope(user: dict | None, conversation_id: str | None, workspac
 
 @app.get("/models")
 def list_models() -> dict:
-    return {"models": sorted(SUPPORTED_MODELS), "default": DEFAULT_MODEL}
+    try:
+        models = llm.list_models()
+    except LLMError as exc:
+        raise _llm_http_error(exc) from exc
+    default = DEFAULT_MODEL
+    if default not in models and f"{default}:latest" in models:
+        default = f"{default}:latest"  # Ollama lists untagged names as ":latest"
+    return {
+        "models": models,
+        "default": default,
+        "provider": llm.provider,
+        "local_only": LLM_SETTINGS.local_only,
+    }
 
 
 @app.post("/chat", response_model=ChatResponse)
@@ -1649,10 +1726,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         raise HTTPException(status_code=429, detail="Too many chat requests. Please wait a moment.")
 
     # Validate and resolve model selection.
-    requested_model = (chat_request.model or "").strip()
-    if requested_model and requested_model not in SUPPORTED_MODELS:
-        raise HTTPException(status_code=400, detail=f"Unsupported model '{requested_model}'. Valid options: {sorted(SUPPORTED_MODELS)}")
-    active_model = requested_model or DEFAULT_MODEL
+    active_model = _resolve_model(chat_request.model)
 
     sanitized_message = _sanitize_chat_message(chat_request.message)
     if not sanitized_message:
@@ -1672,7 +1746,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
             )
         storage.record_usage_event(int(user["id"]), event_type="chat_input")
     else:
-        if not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
+        if not LLM_SETTINGS.local_only and not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
             raise HTTPException(
                 status_code=402,
                 detail=f"free plan limit reached ({FREE_INPUTS_PER_HOUR} prompts/hour). Sign in or upgrade to continue.",
@@ -1682,12 +1756,6 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
     conversation_profile = storage.get_user_profile(conversation_id)
     user_profile = storage.get_user_memory(int(user["id"])) if user else {}
     merged_profile = _merge_profiles(conversation_profile, user_profile)
-    uploaded_files = storage.get_uploaded_files(conversation_id, limit=12)
-    uploaded_file_context = _build_uploaded_file_context(uploaded_files)
-    if user:
-        _kctx = _build_personal_knowledge_context(int(user["id"]))
-        if _kctx:
-            uploaded_file_context = (uploaded_file_context or "") + "\n\n" + _kctx
     memory_context, _memory_meta = _load_memory_context_rings(
         user=user,
         workspace=workspace,
@@ -1695,6 +1763,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         exclude_conversation_id=conversation_id,
         current_history_count=len(history),
     )
+    uploaded_file_context = _build_files_context(conversation_id, user, history, memory_context, sanitized_message, merged_profile)
 
     raw_message = sanitized_message
     image_prompt = _extract_image_prompt(raw_message)
@@ -1714,21 +1783,15 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
                     detail=f"{plan} plan image limit reached ({image_limit}/hour). Upgrade to continue.",
                 )
         else:
-            if not anon_image_hour_limiter.allow(f"images:{client_key}"):
+            if not LLM_SETTINGS.local_only and not anon_image_hour_limiter.allow(f"images:{client_key}"):
                 raise HTTPException(
                     status_code=402,
                     detail=f"free plan image limit reached ({FREE_IMAGES_PER_HOUR}/hour). Sign in or upgrade to continue.",
                 )
         try:
             image_data_url = llm.generate_image(prompt=prompt)
-        except AuthenticationError as exc:
-            raise HTTPException(status_code=401, detail="Invalid OpenAI API key.") from exc
-        except RateLimitError as exc:
-            raise HTTPException(status_code=429, detail="OpenAI quota/rate limit reached.") from exc
-        except APIConnectionError as exc:
-            raise HTTPException(status_code=503, detail="Could not reach OpenAI API.") from exc
-        except BadRequestError as exc:
-            raise HTTPException(status_code=400, detail=f"OpenAI image request error: {exc.message}") from exc
+        except LLMError as exc:
+            raise _llm_http_error(exc) from exc
 
         answer = f"Generated image for: {prompt}"
         if user:
@@ -1767,17 +1830,13 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
             workspace_context=memory_context,
             model=active_model,
         )
-    except AuthenticationError as exc:
-        raise HTTPException(status_code=401, detail="Invalid OpenAI API key.") from exc
-    except RateLimitError as exc:
-        raise HTTPException(status_code=429, detail="OpenAI quota/rate limit reached.") from exc
-    except APIConnectionError as exc:
-        raise HTTPException(status_code=503, detail="Could not reach OpenAI API.") from exc
-    except BadRequestError as exc:
-        raise HTTPException(status_code=400, detail=f"OpenAI request error: {exc.message}") from exc
+    except LLMError as exc:
+        logger.warning("chat_llm_error type=%s status=%s", type(exc).__name__, exc.status_code)
+        raise _llm_http_error(exc) from exc
     except Exception as exc:
-        logger.exception("chat_unexpected_failure error=%s", str(exc))
-        raise HTTPException(status_code=503, detail="Temporary server issue. Please try again.") from exc
+        # Type name only: exception messages can embed user text.
+        logger.error("chat_unexpected_failure type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail=GENERIC_SERVER_ERROR) from exc
 
     user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
     assistant_message_id = storage.add_message(conversation_id, "assistant", answer)
@@ -1796,7 +1855,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         )
     _msg_count = len(storage.get_messages(conversation_id, limit=3))
     if _msg_count == 2:
-        _title = _generate_title(sanitized_message, answer)
+        _title = _generate_title(sanitized_message, answer, model=active_model)
         if _title:
             storage.set_conversation_title(conversation_id, _title)
 
@@ -1825,10 +1884,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
     client_key = _client_key(request)
     if not chat_rate_limiter.allow(client_key):
         raise HTTPException(status_code=429, detail="Too many chat requests. Please wait a moment.")
-    requested_model = (chat_request.model or "").strip()
-    if requested_model and requested_model not in SUPPORTED_MODELS:
-        raise HTTPException(status_code=400, detail=f"Unsupported model '{requested_model}'.")
-    active_model = requested_model or DEFAULT_MODEL
+    active_model = _resolve_model(chat_request.model)
     sanitized_message = _sanitize_chat_message(chat_request.message)
     if not sanitized_message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
@@ -1845,7 +1901,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             )
         storage.record_usage_event(int(user["id"]), event_type="chat_input")
     else:
-        if not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
+        if not LLM_SETTINGS.local_only and not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
             raise HTTPException(
                 status_code=402,
                 detail=f"free plan limit reached ({FREE_INPUTS_PER_HOUR} prompts/hour). Sign in or upgrade to continue.",
@@ -1854,12 +1910,6 @@ def chat_stream(chat_request: ChatRequest, request: Request):
     conversation_profile = storage.get_user_profile(conversation_id)
     user_profile = storage.get_user_memory(int(user["id"])) if user else {}
     merged_profile = _merge_profiles(conversation_profile, user_profile)
-    uploaded_files = storage.get_uploaded_files(conversation_id, limit=12)
-    uploaded_file_context = _build_uploaded_file_context(uploaded_files)
-    if user:
-        _kctx = _build_personal_knowledge_context(int(user["id"]))
-        if _kctx:
-            uploaded_file_context = (uploaded_file_context or "") + "\n\n" + _kctx
     memory_context, _memory_meta = _load_memory_context_rings(
         user=user,
         workspace=workspace,
@@ -1867,6 +1917,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         exclude_conversation_id=conversation_id,
         current_history_count=len(history),
     )
+    uploaded_file_context = _build_files_context(conversation_id, user, history, memory_context, sanitized_message, merged_profile)
 
     chat_request.conversation_id = conversation_id
     chat_request.workspace_id = workspace["id"] if workspace else chat_request.workspace_id
@@ -1891,6 +1942,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         final_web_results = []
         final_profile = {}
         final_used_web = False
+        sent_content = False
         try:
             for event_type, event_data in chat_service.ask_stream(
                 question=sanitized_message,
@@ -1905,8 +1957,10 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 model=active_model,
             ):
                 if event_type == "token":
+                    sent_content = True
                     yield f"event: token\ndata: {json.dumps({'token': event_data})}\n\n"
                 elif event_type == "replace":
+                    sent_content = True
                     yield f"event: replace\ndata: {json.dumps({'answer': event_data})}\n\n"
                 elif event_type == "done":
                     final_answer = event_data["answer"]
@@ -1914,9 +1968,14 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                     final_web_results = event_data["web_results"]
                     final_profile = event_data["updated_profile"]
                     final_used_web = event_data.get("used_web_search", False)
+        except LLMError as exc:
+            # Nothing is persisted for a failed turn; the client keeps any partial text and shows the error.
+            logger.warning("chat_stream_llm_error type=%s status=%s partial=%s", type(exc).__name__, exc.status_code, sent_content)
+            yield _sse_error(exc.user_message, exc.status_code, sent_content)
+            return
         except Exception as exc:
-            logger.exception("chat_stream_failure error=%s", str(exc))
-            yield f"event: error\ndata: {json.dumps({'detail': 'Temporary server issue. Please try again.'})}\n\n"
+            logger.error("chat_stream_failure type=%s partial=%s", type(exc).__name__, sent_content)
+            yield _sse_error(GENERIC_SERVER_ERROR, 503, sent_content)
             return
         user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
         assistant_message_id = storage.add_message(conversation_id, "assistant", final_answer)
@@ -1935,7 +1994,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             )
         _msg_count = len(storage.get_messages(conversation_id, limit=3))
         if _msg_count == 2:
-            _title = _generate_title(sanitized_message, final_answer)
+            _title = _generate_title(sanitized_message, final_answer, model=active_model)
             if _title:
                 storage.set_conversation_title(conversation_id, _title)
         source_rows = [
@@ -1976,12 +2035,16 @@ async def upload_knowledge(
     if workspace_id:
         workspace = _workspace_access_check(workspace_id, user)
         resolved_workspace_id = workspace_id
-    extracted = _extract_uploaded_content(file, payload)
+    try:
+        extracted, total_chars = split_for_storage(_extract_uploaded_content(file, payload))
+    except LLMError as exc:
+        raise _llm_http_error(exc) from exc
     file_id = storage.add_user_knowledge_file(
         int(user["id"]),
         _safe_filename(file.filename),
         extracted,
         workspace_id=resolved_workspace_id,
+        total_chars=total_chars,
     )
     if workspace:
         _ingest_workspace_file_memory(

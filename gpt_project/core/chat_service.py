@@ -11,9 +11,10 @@ from io import StringIO
 
 logger = logging.getLogger("cortex.chat")
 
+from . import config as _config
 from .config import ALWAYS_WEB_SEARCH, MIN_SCORE, TOP_K
 from .live_data_store import LiveDataStore
-from .llm_wrapper import LLMWrapper
+from .llm_wrapper import LLMError, LLMEmptyResponse, LLMWrapper
 from .retriever import retrieve_context
 from .search_tool import CompositeWebSearchTool, DisabledWebSearchTool, WebSearchTool
 
@@ -83,6 +84,9 @@ TIME_QUERY_HINTS = {
     "current year",
     "current season",
 }
+
+# A "fact" is the rest of a line after "I like ...", which could otherwise be a whole pasted document.
+MAX_FACT_CHARS = 200
 
 NOTES_REFUSAL_HINTS = {
     "i don't know based on my notes",
@@ -303,21 +307,37 @@ _AUTHORITY_DOMAINS: dict[str, set[str]] = {
 }
 
 
+class ExternalFetchBlocked(RuntimeError):
+    """Raised instead of making an outbound HTTP request in local-only mode."""
+
+
 class ChatService:
     def __init__(
         self,
         llm: LLMWrapper,
         chunks: list[tuple[str, str]],
         web_search_tool: WebSearchTool | None = None,
+        local_only: bool | None = None,
     ):
         self.llm = llm
         self.chunks = chunks
         self.history: list[dict] = []
+        # Local-only (default): no outbound requests of any kind from this service. News, market
+        # and weather lookups would send the user's question or location off the machine.
+        self.local_only = _config.LLM_SETTINGS.local_only if local_only is None else local_only
+        if self.local_only:
+            if web_search_tool is not None:
+                logger.info("web_search_tool_discarded local_only=true")
+            web_search_tool = None
         self.web_search_tool = web_search_tool or DisabledWebSearchTool()
         self.live_store = LiveDataStore()
         self.last_web_search_meta: dict = {}
 
     def _http_get(self, url: str, params: dict | None = None, timeout: int = 8, attempts: int = 3):
+        if self.local_only:
+            # Every caller catches exceptions and falls back to local data / no live context.
+            logger.info("external_fetch_blocked local_only=true")
+            raise ExternalFetchBlocked("Outbound requests are disabled in local-only mode.")
         last_exc = None
         for attempt in range(max(attempts, 1)):
             try:
@@ -502,7 +522,7 @@ class ChatService:
         if category is None:
             category = self._classify_query(query)
 
-        logger.info("query_classified category=%s question=%r", category, query[:100])
+        logger.info("query_classified category=%s question_len=%d", category, len(query))
 
         # Build a stronger primary query for known factual patterns.
         primary = query
@@ -949,7 +969,7 @@ class ChatService:
         }
 
         if fresh:
-            logger.info("web_search_fresh_mode question=%r", question[:100])
+            logger.info("web_search_fresh_mode question_len=%d", len(question))
 
         def _search_provider(
             provider_name: str,
@@ -960,12 +980,12 @@ class ChatService:
             stage: str = "primary",
         ) -> list[dict]:
             logger.info(
-                "web_search_provider_attempt provider=%s stage=%s fresh=%s domains=%s query=%r",
+                "web_search_provider_attempt provider=%s stage=%s fresh=%s domains=%s query_len=%d",
                 provider_name,
                 stage,
                 use_fresh,
                 bool(domains),
-                query[:100],
+                len(query),
             )
             try:
                 if isinstance(self.web_search_tool, CompositeWebSearchTool):
@@ -987,12 +1007,12 @@ class ChatService:
                     )
             except Exception as exc:
                 logger.warning(
-                    "web_search_failed provider=%s query=%r fresh=%s stage=%s error=%s",
+                    "web_search_failed provider=%s query_len=%d fresh=%s stage=%s error=%s",
                     provider_name,
-                    query[:100],
+                    len(query),
                     use_fresh,
                     stage,
-                    exc,
+                    type(exc).__name__,
                 )
                 items = []
 
@@ -1123,7 +1143,7 @@ class ChatService:
         if not merged and provider_sequence:
             year = datetime.now().year
             fallback_q = f"latest {question.strip().rstrip('?!')} {year}"
-            logger.info("web_search_fallback_retry fallback=%r", fallback_q[:100])
+            logger.info("web_search_fallback_retry fallback_q_len=%d", len(fallback_q))
             for provider_name in provider_sequence:
                 _search_provider(provider_name, fallback_q, use_fresh=False, domains=None, stage="final_fallback")
                 quality_ok, _ = _provider_satisfied(provider_name)
@@ -1169,7 +1189,7 @@ class ChatService:
         for pattern in FACT_PATTERNS:
             match = pattern.search(clean)
             if match:
-                fact = match.group(0).strip(" .,!?:;")
+                fact = match.group(0)[:MAX_FACT_CHARS].strip(" .,!?:;")
                 if len(fact) >= 6:
                     facts.append(fact)
         return facts
@@ -1234,7 +1254,7 @@ class ChatService:
         if facts:
             lines.append("- Known user facts:")
             for fact in facts[-8:]:
-                lines.append(f"  - {fact}")
+                lines.append(f"  - {str(fact)[:MAX_FACT_CHARS]}")
         style = profile.get("style") or {}
         if style:
             lines.append(
@@ -1651,7 +1671,7 @@ class ChatService:
 
         rows = self.live_store.get_latest("stock", limit=10)
         if not rows:
-            logger.info("market_lookup_all_sources_failed question=%r", question[:100])
+            logger.info("market_lookup_all_sources_failed question_len=%d", len(question))
             return ""
         lines = ["Live market context (cached snapshot):"]
         for item in rows[:10]:
@@ -1822,7 +1842,7 @@ class ChatService:
 
         category = self._classify_query(question)
         is_fresh = self._is_freshness_sensitive(question, category=category)
-        logger.info("ask_start category=%s freshness_sensitive=%s question=%r", category, is_fresh, question[:100])
+        logger.info("ask_start category=%s freshness_sensitive=%s question_len=%d", category, is_fresh, len(question))
 
         hits = retrieve_context(question, self.chunks, top_k=TOP_K)
         has_strong_note_context = bool(hits and hits[0][0] >= MIN_SCORE)
@@ -1938,7 +1958,7 @@ class ChatService:
 
         # Universal refusal guard: if the model still produced a live-retrieval refusal, regenerate once.
         if self._looks_like_refusal_output(answer):
-            logger.info("refusal_output_detected question=%r — regenerating", question[:100])
+            logger.info("refusal_output_detected question_len=%d — regenerating", len(question))
             regen_msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
             regen_msgs.extend(self._trim_history(effective_history))
             regen_msgs.append(
@@ -1963,7 +1983,7 @@ class ChatService:
             answer = self.llm.chat(messages=regen_msgs, model=model)
 
         if is_fresh and self._looks_stale_current_answer(answer):
-            logger.info("stale_answer_detected question=%r — rerunning with web context", question[:100])
+            logger.info("stale_answer_detected question_len=%d — rerunning with web context", len(question))
             has_live_signal = bool(web_results) or bool(market_context.strip()) or bool(news_context.strip()) or bool(
                 weather_context.strip()
             )
@@ -1980,6 +2000,7 @@ class ChatService:
                                 f"{runtime_context}"
                                 f"{profile_context}"
                                 f"{workspace_context or ''}"
+                                f"{uploaded_file_context or ''}"
                                 f"{web_context}"
                                 f"Question: {question}\n\n"
                                 f"{self._live_only_instruction(is_fresh)}"
@@ -1997,6 +2018,7 @@ class ChatService:
                             f"{runtime_context}"
                             f"{profile_context}"
                             f"{workspace_context or ''}"
+                            f"{uploaded_file_context or ''}"
                             f"{weather_context}"
                             f"{market_context}"
                             f"{news_context}"
@@ -2038,7 +2060,7 @@ class ChatService:
             return
         s_category = self._classify_query(question)
         s_fresh = self._is_freshness_sensitive(question, category=s_category)
-        logger.info("ask_stream_start category=%s freshness_sensitive=%s question=%r", s_category, s_fresh, question[:100])
+        logger.info("ask_stream_start category=%s freshness_sensitive=%s question_len=%d", s_category, s_fresh, len(question))
         hits = retrieve_context(question, self.chunks, top_k=TOP_K)
         has_strong = bool(hits and hits[0][0] >= MIN_SCORE)
         context = ("\n\n".join(f"[source={src} score={sc:.3f}]\n{txt}" for sc, src, txt in hits) if has_strong else "")
@@ -2077,13 +2099,21 @@ class ChatService:
         ) if s_fresh and _effective_web and not live else ""
         # Prompt order: live web context closest to question for maximum grounding weight.
         messages.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+note_blk+weather_ctx+market_ctx+news_ctx+web_ctx+anti_r+anti_s+no_live_push_s+"User question:\n"+question})
-        streamed = []
+        streamed: list[str] = []
         try:
             for token in self.llm.chat_stream(messages=messages, model=model):
                 streamed.append(token)
                 yield ("token", token)
-            answer = "".join(streamed).strip() or "I could not generate a full answer. Please try again."
-        except Exception:
+            answer = "".join(streamed).strip()
+            if not answer:
+                # Some backends (hosted OpenAI) end an empty stream without raising.
+                raise LLMEmptyResponse()
+        except LLMError as exc:
+            # Retry ONCE (same backend, non-streaming) only for an empty or cut-off reply that showed
+            # the user nothing. Anything else, or a failure after tokens were shown, goes to the caller,
+            # which sends an SSE error event. Non-LLM exceptions propagate unchanged.
+            if streamed or type(exc) not in (LLMError, LLMEmptyResponse):
+                raise
             answer = self.llm.chat(messages=messages, model=model)
             yield ("replace", answer)
         if self._looks_like_notes_refusal(answer):
@@ -2095,27 +2125,27 @@ class ChatService:
 
         # Universal refusal guard: if the model produced a live-retrieval refusal, regenerate once.
         if self._looks_like_refusal_output(answer):
-            logger.info("refusal_output_detected_stream question=%r — regenerating", question[:100])
+            logger.info("refusal_output_detected_stream question_len=%d — regenerating", len(question))
             regen = [{"role": "system", "content": SYSTEM_PROMPT}]
             regen.extend(self._trim_history(eff_h))
             regen.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+weather_ctx+market_ctx+news_ctx+web_ctx+"Question: "+question+"\n\nGive a direct, concrete, useful answer. Do not say you cannot access real-time or live data. "+self._live_only_instruction(s_fresh)})
             answer = self.llm.chat(messages=regen, model=model)
             yield ("replace", answer)
         if s_fresh and self._looks_stale_current_answer(answer):
-            logger.info("stale_answer_detected_stream question=%r — rerunning with web context", question[:100])
+            logger.info("stale_answer_detected_stream question_len=%d — rerunning with web context", len(question))
             if not live:
                 if self._needs_market_context(question):
                     answer = self._market_answer_fallback(market_context=market_ctx, web_results=web_results, requested_symbols=self._extract_symbols_from_question(question))
                 else:
                     sf = [{"role": "system", "content": SYSTEM_PROMPT}]
                     sf.extend(self._trim_history(eff_h))
-                    sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+web_ctx+"Question: "+question+"\n\n"+self._live_only_instruction(s_fresh)})
+                    sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+web_ctx+"Question: "+question+"\n\n"+self._live_only_instruction(s_fresh)})
                     answer = self.llm.chat(messages=sf, model=model)
                 yield ("replace", answer)
             else:
                 sf = [{"role": "system", "content": SYSTEM_PROMPT}]
                 sf.extend(self._trim_history(eff_h))
-                sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+weather_ctx+market_ctx+news_ctx+web_ctx+"Question: "+question+"\n\nRewrite your answer using the LIVE WEB RESULTS above as the primary source. Do not use training memory for current facts. Do not mention training cutoff dates."})
+                sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+weather_ctx+market_ctx+news_ctx+web_ctx+"Question: "+question+"\n\nRewrite your answer using the LIVE WEB RESULTS above as the primary source. Do not use training memory for current facts. Do not mention training cutoff dates."})
                 answer = self.llm.chat(messages=sf, model=model)
                 yield ("replace", answer)
         if self._needs_market_context(question):
