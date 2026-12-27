@@ -1201,8 +1201,8 @@ def test_openai_image_request():
         return httpx.Response(200, json={"created": 1, "data": [{"b64_json": "QUJD"}]})
 
     assert _image_backend(handler).generate_image("a cat") == "data:image/png;base64,QUJD"
-    body = {"model": "gpt-image-2.6-flare", "prompt": "a cat", "size": "1024x1024", "quality": "medium"}
-    assert sent == [("/v1/images/generations", body, 90.0)]
+    body = {"model": "gpt-image-2.6-flare", "prompt": "a cat", "size": "1024x1024", "quality": "medium", "complexity": "medium"}
+    assert sent == [("/v1/images/generations", body, 150.0)]
 
 
 @pytest.mark.parametrize("failure, error, message", [

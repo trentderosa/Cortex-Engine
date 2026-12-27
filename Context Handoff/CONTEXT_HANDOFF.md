@@ -402,12 +402,13 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 ## 0.11 Retired OpenAI models replaced (2026-12-27, branch `fix/retired-openai-models`)
 
 - **Images:** OpenAI shut down `gpt-image-1` on 2026-10-23. `IMAGE_MODEL` is now `gpt-image-2.6-flare`, OpenAI's replacement for
-  interactive use, with the same size and quality. It gets 90 s and **one** attempt: before, a request had 45 s and was retried twice, so
+  interactive use, with the same size and quality. It plans at medium complexity (the default, high, is slower) and gets 150 s and **one** attempt: before, a request had 45 s and was retried twice, so
   a slow image could be paid for three times.
 - **Menu:** `gpt-4o`, `gpt-4.1` and `gpt-4.1-mini` retire on 2027-01-14 and are gone, so hosted mode offers `gpt-6-luna` (and `LLM_MODEL`
   if it is something else). A browser that saved an old choice falls back to the default. A tab left open must be reloaded.
 - A model the OpenAI account may not use is now reported as such. **Image models may need OpenAI's organization verification**
   (platform.openai.com > Settings > Organization > General).
+- `openai_assistant.py`, an unused old script, still names a model that was shut down.
 - Tested against a fake OpenAI server only. After a deploy, send one chat message and one `/image` on the live site.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)

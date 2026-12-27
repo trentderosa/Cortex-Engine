@@ -308,7 +308,7 @@ class OllamaBackend:
 # ---------------------------------------------------------------------------------------------
 OPENAI_MODELS = ("gpt-6-luna",)
 IMAGE_MODEL = "gpt-image-2.6-flare"
-IMAGE_TIMEOUT = 90.0  # seconds. Slower than chat, but Render ends a request after about 100
+IMAGE_TIMEOUT = 150.0  # seconds. OpenAI says a complex image can take 2 minutes
 
 
 def _openai_options(model: str, temperature: float, max_tokens: int) -> dict:
@@ -411,7 +411,9 @@ class OpenAIBackend:
         try:
             # One attempt only: a retry after a timeout pays for another image.
             client = self._client.with_options(timeout=IMAGE_TIMEOUT, max_retries=0)
-            response = client.images.generate(model=IMAGE_MODEL, prompt=prompt, size=size, quality=quality)
+            response = client.images.generate(
+                model=IMAGE_MODEL, prompt=prompt, size=size, quality=quality, complexity="medium"  # the default, high, is slower
+            )
         except self._openai.OpenAIError as exc:
             raise self._map(exc) from exc
         b64 = response.data[0].b64_json if response.data else None
