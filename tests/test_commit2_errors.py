@@ -122,7 +122,7 @@ class FakeImageLLM:
         (lambda: LLMTimeout(), 504, "Language model timed out"),
         (lambda: LLMModelMissing("qwen4:35b"), 503, "qwen4:35b"),
         (lambda: LLMUnsupported(), 400, "Unsupported operation"),
-        (lambda: LLMAuthError(), 401, "Authentication failed"),
+        (lambda: LLMAuthError(), 502, "Authentication failed"),
         (lambda: LLMRateLimited(), 429, "Rate limited"),
         (lambda: LLMBadRequest(), 400, "Bad request"),
         (lambda: LLMEmptyResponse(), 502, "Empty response"),

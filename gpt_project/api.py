@@ -42,6 +42,7 @@ from .core.config import (
     KNOWLEDGE_DIR,
     LIVE_UPDATES_ENABLED,
     LLM_SETTINGS,
+    database_warning,
     TAVILY_API_KEY,
     WEB_DIR,
     WEB_SEARCH_PROVIDER,
@@ -86,6 +87,9 @@ if allowed_origins:
         allow_headers=["Authorization", "Content-Type"],
     )
 
+_database_warning = database_warning(os.environ, LLM_SETTINGS.local_only)
+if _database_warning:
+    logger.warning("CORTEX_ENGINE_WARNING: %s", _database_warning)
 storage = ChatStorage()
 live_store = LiveDataStore()
 chunks = load_knowledge_chunks(KNOWLEDGE_DIR)
@@ -122,6 +126,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_TEXT_UPLOAD_BYTES = 2 * 1024 * 1024
 MAX_FILENAME_LEN = 180
+MAX_LIST_ITEMS = 200
 PPTX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 MAX_MESSAGE_CHARS = 6000
 BLOCKED_UPLOAD_EXTENSIONS = {
@@ -333,6 +338,7 @@ class CreateConversationRequest(BaseModel):
 
 
 GENERIC_SERVER_ERROR = "Temporary server issue. Please try again."
+SAVE_FAILED = "This answer could not be saved to your history. Please try again."
 
 
 def _llm_http_error(exc: LLMError) -> HTTPException:
@@ -649,10 +655,25 @@ def _token_from_request(request: Request) -> str | None:
 
 
 def _current_user(request: Request) -> dict | None:
+    """The signed-in user, or None for a guest who sent no session.
+
+    A session that has ended is a 401 and never a guest: the page still looks signed in, so the chat would be saved
+    without an owner and the history would come back empty with no explanation. The page says when it looks signed in,
+    because the cookie itself can be gone too, for example after signing out in another tab.
+    """
     token = _token_from_request(request)
-    if not token:
+    if not token and request.headers.get("X-Signed-In") != "1":
         return None
-    user = storage.get_user_by_token(token, max_age_days=SESSION_ABSOLUTE_MAX_DAYS)
+    user = storage.get_user_by_token(token, max_age_days=SESSION_ABSOLUTE_MAX_DAYS) if token else None
+    if not user:
+        # Forget the dead cookie, so the browser can go on as a guest or sign in again.
+        expired = Response()
+        _clear_session_cookie(expired)
+        raise HTTPException(
+            status_code=401,
+            detail="Your session has ended. Sign in again to see and save your chats.",
+            headers={"Set-Cookie": expired.headers["set-cookie"]},
+        )
     user = _sync_creator_user_record(user, context="session")
     if user and SESSION_SLIDING_RENEWAL:
         storage.touch_session(token, ttl_days=SESSION_TTL_DAYS)
@@ -867,7 +888,7 @@ def _load_memory_context_rings(
     return "".join(sections), meta
 
 
-def _refresh_workspace_summary(workspace: dict, conversation_id: str) -> None:
+def _refresh_workspace_summary(workspace: dict, conversation_id: str | None) -> None:
     workspace_id = str(workspace["id"])
     memory_items = storage.list_workspace_memory_items(workspace_id, limit=24)
     file_items = [build_file_memory_item(row["filename"], row["content"]) for row in storage.get_workspace_knowledge_content(workspace_id)[:3]]
@@ -927,7 +948,7 @@ def _ingest_workspace_file_memory(
         keywords=item["keywords"],
         importance=item["importance"],
     )
-    _refresh_workspace_summary(workspace, conversation_id or "")
+    _refresh_workspace_summary(workspace, conversation_id)
 
 
 def _merge_profiles(primary: dict, secondary: dict) -> dict:
@@ -1158,6 +1179,7 @@ def health() -> dict:
         "local_only": LLM_SETTINGS.local_only,
         "llm_provider": llm.provider,
         "llm_model": llm.model,
+        "database": "postgres" if storage.db.is_postgres else "sqlite",
         "live_updates_enabled": LIVE_UPDATES_ENABLED,
         "knowledge_chunks": len(chunks),
         "web_search_provider": WEB_SEARCH_PROVIDER,
@@ -1727,6 +1749,7 @@ def list_conversations(
     include_ids: str | None = None,
 ) -> ConversationListResponse:
     user = _current_user(request)
+    limit = min(max(limit, 1), MAX_LIST_ITEMS)
     if user is None:
         return ConversationListResponse(conversations=[])
     resolved_workspace_id = (workspace_id or "").strip() or None
@@ -1773,12 +1796,12 @@ def claim_conversations(body: ClaimConversationsRequest, request: Request) -> di
 
 @app.get("/live/stocks", response_model=LiveDataResponse)
 def get_live_stocks(limit: int = 20) -> LiveDataResponse:
-    return LiveDataResponse(items=live_store.get_latest("stock", limit=limit))
+    return LiveDataResponse(items=live_store.get_latest("stock", limit=min(max(limit, 1), MAX_LIST_ITEMS)))
 
 
 @app.get("/live/news", response_model=LiveDataResponse)
 def get_live_news(limit: int = 20) -> LiveDataResponse:
-    return LiveDataResponse(items=live_store.get_latest("news", limit=limit))
+    return LiveDataResponse(items=live_store.get_latest("news", limit=min(max(limit, 1), MAX_LIST_ITEMS)))
 
 
 def _generate_title(user_msg: str, assistant_msg: str, model: str | None = None) -> str:
@@ -1792,6 +1815,39 @@ def _generate_title(user_msg: str, assistant_msg: str, model: str | None = None)
         return llm.chat(messages=msgs, max_tokens=20, model=model).strip().strip('"').strip("'")[:80]
     except Exception:
         return ""
+
+
+def _learn_from_turn(
+    conversation_id: str,
+    user: dict | None,
+    workspace: dict | None,
+    message_ids: tuple[int, int],
+    question: str,
+    answer: str,
+    profile: dict,
+    model: str,
+) -> None:
+    """Update memory and the chat's title. The turn is already saved, so a failure here must not cost the user the reply."""
+    try:
+        storage.upsert_user_profile(conversation_id, profile)
+        if user:
+            storage.upsert_user_memory(int(user["id"]), profile)
+        if workspace and user:
+            _ingest_workspace_turn_memory(
+                workspace=workspace,
+                user_id=int(user["id"]),
+                conversation_id=conversation_id,
+                user_message_id=message_ids[0],
+                assistant_message_id=message_ids[1],
+                question=question,
+                answer=answer,
+            )
+        if len(storage.get_messages(conversation_id, limit=3)) == 2:
+            title = _generate_title(question, answer, model=model)
+            if title:
+                storage.set_conversation_title(conversation_id, title)
+    except Exception:
+        logger.exception("chat_memory_failure")  # for example, the chat was deleted meanwhile
 
 
 def _resolve_chat_scope(user: dict | None, conversation_id: str | None, workspace_id: str | None) -> tuple[str, dict | None]:
@@ -1909,8 +1965,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         answer = f"Generated image for: {prompt}"
         if user:
             storage.record_usage_event(int(user["id"]), event_type="image_generation")
-        user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
-        assistant_message_id = storage.add_message(conversation_id, "assistant", answer)
+        user_message_id, assistant_message_id = storage.add_turn(conversation_id, sanitized_message, answer)
         if workspace and user:
             _ingest_workspace_turn_memory(
                 workspace=workspace,
@@ -1952,26 +2007,12 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         raise HTTPException(status_code=503, detail=GENERIC_SERVER_ERROR) from exc
 
     citations = find_citations(answer, files.passages)
-    user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
-    assistant_message_id = storage.add_message(conversation_id, "assistant", answer, citations)
-    storage.upsert_user_profile(conversation_id, updated_profile)
-    if user:
-        storage.upsert_user_memory(int(user["id"]), updated_profile)
-    if workspace and user:
-        _ingest_workspace_turn_memory(
-            workspace=workspace,
-            user_id=int(user["id"]),
-            conversation_id=conversation_id,
-            user_message_id=user_message_id,
-            assistant_message_id=assistant_message_id,
-            question=sanitized_message,
-            answer=answer,
-        )
-    _msg_count = len(storage.get_messages(conversation_id, limit=3))
-    if _msg_count == 2:
-        _title = _generate_title(sanitized_message, answer, model=active_model)
-        if _title:
-            storage.set_conversation_title(conversation_id, _title)
+    try:
+        turn = storage.add_turn(conversation_id, sanitized_message, answer, citations)
+    except Exception as exc:
+        logger.exception("chat_save_failure")  # the log formatter drops the exception's text
+        raise HTTPException(status_code=503, detail=SAVE_FAILED) from exc
+    _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, answer, updated_profile, active_model)
 
     source_rows = [
         {"source": source, "score": round(score, 3), "preview": text[:180]}
@@ -1984,7 +2025,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         retrieved_sources=source_rows,
         web_results=web_results,
         generated_images=[],
-        message_id=assistant_message_id,
+        message_id=turn[1],
         citations=_public_citations(citations),
     )
 
@@ -2004,6 +2045,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             yield f"event: meta\ndata: {json.dumps({'conversation_id': result.conversation_id})}\n\n"
             payload = {
                 "conversation_id": result.conversation_id,
+                "workspace_id": result.workspace_id,
                 "answer": result.answer,
                 "retrieved_sources": result.retrieved_sources,
                 "web_results": result.web_results,
@@ -2093,27 +2135,14 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             logger.error("chat_stream_failure type=%s partial=%s", type(exc).__name__, sent_content)
             yield _sse_error(GENERIC_SERVER_ERROR, 503, sent_content)
             return
-        user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
         citations = find_citations(final_answer, files.passages)
-        assistant_message_id = storage.add_message(conversation_id, "assistant", final_answer, citations)
-        storage.upsert_user_profile(conversation_id, final_profile)
-        if user:
-            storage.upsert_user_memory(int(user["id"]), final_profile)
-        if workspace and user:
-            _ingest_workspace_turn_memory(
-                workspace=workspace,
-                user_id=int(user["id"]),
-                conversation_id=conversation_id,
-                user_message_id=user_message_id,
-                assistant_message_id=assistant_message_id,
-                question=sanitized_message,
-                answer=final_answer,
-            )
-        _msg_count = len(storage.get_messages(conversation_id, limit=3))
-        if _msg_count == 2:
-            _title = _generate_title(sanitized_message, final_answer, model=active_model)
-            if _title:
-                storage.set_conversation_title(conversation_id, _title)
+        try:
+            turn = storage.add_turn(conversation_id, sanitized_message, final_answer, citations)
+        except Exception:
+            logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
+            yield _sse_error(SAVE_FAILED, 503, sent_content)
+            return
+        _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, final_answer, final_profile, active_model)
         source_rows = [
             {"source": source, "score": round(score, 3), "preview": text[:180]}
             for score, source, text in final_hits
@@ -2127,7 +2156,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             "generated_images": [],
             "used_web_search": final_used_web,
             "source_count": len(final_web_results),
-            "message_id": assistant_message_id,
+            "message_id": turn[1],
             "citations": _public_citations(citations),
         }
         yield f"event: done\ndata: {json.dumps(payload)}\n\n"

@@ -326,6 +326,37 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   something not in the file said it couldn't tell. Browser: buttons open the right passage, survive a reload, and hostile file names
   show as text.
 
+## 0.8 Chat history that shows and lasts (2026-12-27, branch `fix/history-sync-and-postgres`)
+
+- **Cause of "No saved conversations yet.":** Render Free erases the SQLite file on every deploy and spin-down, sessions included.
+  An unknown session was treated as a guest, so `/chat/stream` saved the chat without an owner and `GET /conversations` answered
+  `200 []`, while the page still looked signed in. Reproduced locally; the live site also answered `200 []` to an unknown session.
+- **Sessions** (`_current_user` in `api.py`): no session means guest; a session that is no longer valid is a **401** that also
+  deletes the cookie, on every route. The page sends `X-Signed-In: 1` while it looks signed in, so a missing cookie (signed out in
+  another tab) is also a 401. A question and its answer are saved together (`add_turn`), and a failure is reported to the user.
+- **Page** (`index.html`): after every turn `refreshAfterTurn()` reloads `/auth/me` (the `used` counter), the history and the open
+  project's chats. A 401 from any request signs the page out (`apiFetch`), says so and keeps the typed message, so 401 is
+  reserved for sessions: a rejected OpenAI key is now a 502. Other failures show "Could not load your
+  conversations" with a Retry button. The active project now follows the open chat (`followChatProject`): before, a project
+  restored at sign-in could hide the chat you were in.
+- **`DATABASE_URL`** (`core/database.py`, new): in hosted mode everything `ChatStorage` and `LiveDataStore` keep goes to Postgres
+  (psycopg 3, one pool per process). **Ignored when `LOCAL_ONLY=true`**: SQLite only, and the driver is never imported. On Render
+  without it the app logs a warning at startup. `/health` shows which database is in use.
+- **Writing queries:** one set of SQL, in SQLite's dialect, translated for Postgres (`?` placeholders, column types). Avoid
+  functions only one of them has: pass times from `utc_timestamp()`, get new ids with `_insert`, add columns to the list in
+  `_init_db`. Postgres enforces foreign keys and SQLite does not.
+- **Tests:** `test_database.py` runs every public `ChatStorage` method on SQLite and on a real Postgres and compares the results; a
+  new method that is not in `use_everything` fails it. `test_history_persistence.py` covers sign in, chat, history and restart on
+  both, plus two separate hosted processes with an empty disk each. `test_page_history.py` runs the page's own script in Node
+  against a running server (skipped without Node). Postgres comes from `requirements-dev.txt`, so **reinstall it** on Windows.
+- **Reviews:** Qwen drafted the adapter (its version shared one connection between threads, so it was rewritten); its review findings
+  were false, and its tester led to the isolation tests on Postgres. The Claude reviewer and tester found what the first tests
+  missed: project file uploads failed on Postgres, a history click could still hide an ended session, and a hidden NUL character
+  could make one email match another. All are fixed and tested. Known and left: while Postgres is down, requests wait 15 s and
+  then fail with a 500; the app recovers by itself.
+- **Trent still has to** create a Postgres database and set `DATABASE_URL` in Render (steps in `DEPLOYMENT.md`). Until then hosted
+  chats are still erased. Data from the old SQLite file is not copied.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -375,11 +406,14 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 2. ~~Retrieval for long attachments, Word tables~~ done, see section 0.7. Possible next step: local embeddings through Ollama, for
    questions that use different words than the file.
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
-4. Re-run and document the four project-memory validator scenarios (section 7 item 3).
-5. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
+4. **Set `DATABASE_URL` on Render** (Trent, section 0.8), then check `/health` says `postgres` and that a chat survives a redeploy.
+5. Re-run and document the four project-memory validator scenarios (section 7 item 3).
+6. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-27 (m)**: New chats show at once, ended sessions are reported, and hosted data can live in Postgres (`DATABASE_URL`).
+  Suite **724 passed**. See section 0.8.
 - **2026-12-26 (l)**: Whole-document retrieval and clickable citations. Suite 618 passed. See section 0.7. `privacy.html` updated.
 - **2026-12-26 (k)**: Dependencies pinned (`requirements.in` + locked `requirements.txt`). Suite 535 passed. See section 0.6.
 - **2026-12-26 (j)**: Fixed the Render startup failure: `httpx` and `pydantic` added to `requirements.txt`, with a test that

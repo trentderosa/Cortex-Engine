@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -179,6 +180,45 @@ def resolve_db_path(env: Mapping[str, str], local_only: bool) -> Path:
 
 
 DB_PATH = resolve_db_path(os.environ, LLM_SETTINGS.local_only)
+
+
+def resolve_database_url(env: Mapping[str, str], local_only: bool) -> str | None:
+    """The Postgres database of the hosted app, or None for the SQLite file at DB_PATH. When set, it wins over DB_PATH.
+
+    Always None in local-only mode: accounts, chats and files must not leave the machine, whatever the environment says.
+    """
+    url = (env.get("DATABASE_URL") or "").strip()
+    if local_only or not url:
+        return None
+    if not url.startswith(("postgres://", "postgresql://")):
+        # Never include the value: it contains the password.
+        raise LLMConfigError("DATABASE_URL must start with postgres:// or postgresql://.")
+    # Unescaped, these split the URL inside the password, and connection errors would then log pieces of it.
+    try:
+        parts = urlparse(url)
+        parts.port  # noqa: B018  (raises ValueError on a malformed port)
+        valid = url.count("@") == parts.netloc.count("@") <= 1 and not parts.fragment and not re.search(r"\s", url)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise LLMConfigError("DATABASE_URL is malformed. Percent-encode special characters in the password, e.g. %23 for #.") from None
+    return url
+
+
+def database_warning(env: Mapping[str, str], local_only: bool) -> str | None:
+    """What the operator should know about where data is stored, or None if all is well."""
+    has_url = bool((env.get("DATABASE_URL") or "").strip())
+    if local_only:
+        return "DATABASE_URL is ignored because LOCAL_ONLY=true. Data stays in the local SQLite file." if has_url else None
+    if has_url or (env.get("RENDER") or "").strip().lower() != "true":
+        return None
+    return (
+        "DATABASE_URL is not set, so accounts, sessions and chats are in a SQLite file on this Render server. Without a "
+        "persistent disk they are ERASED on every deploy, restart and spin-down. Set DATABASE_URL to a Postgres database."
+    )
+
+
+DATABASE_URL = resolve_database_url(os.environ, LLM_SETTINGS.local_only)
 
 
 # ---------------------------------------------------------------------------------------------

@@ -389,10 +389,10 @@ def test_crash_while_saving_a_message_logs_no_text(make_user, monkeypatch, caplo
     monkeypatch.setattr(api.llm._backend, "chat", lambda *a: "ok")
     monkeypatch.setattr(api.llm._backend, "chat_stream", lambda *a: iter(["ok"]))
 
-    def explode(conversation_id, role, content):
-        raise RuntimeError(f"database rejected: {content}")
+    def explode(conversation_id, question, *_):
+        raise RuntimeError(f"database rejected: {question}")
 
-    monkeypatch.setattr(api.storage, "add_message", explode)
+    monkeypatch.setattr(api.storage, "add_turn", explode)
     # Not used as a context manager: that would rerun app startup and shutdown.
     crashing = TestClient(api.app, raise_server_exceptions=False)
     with caplog.at_level(logging.DEBUG):

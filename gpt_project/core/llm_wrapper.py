@@ -67,7 +67,7 @@ class LLMUnsupported(LLMError):
 
 
 class LLMAuthError(LLMError):
-    status_code = 401
+    status_code = 502  # the server's key is wrong. A 401 would tell the page that the user's session ended
     default_message = "Invalid API key for the hosted model provider."
 
 

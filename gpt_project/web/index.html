@@ -1003,6 +1003,8 @@
     const PROJECT_KEY = "cortex_active_workspace_id";
 
     let conversationId = localStorage.getItem(KEY) || null;
+    let openChatProjectId; // project of the open chat: null = none, undefined = no chat open or not known yet
+    let historyRequest = 0;
     let currentUser = null;
     const MAX_RENDERED_ITEMS = 220;
     const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
@@ -1064,6 +1066,7 @@
 
     function setConversationId(id, options = {}) {
       const normalized = String(id || "").trim();
+      if (normalized !== conversationId) openChatProjectId = undefined;
       conversationId = normalized || null;
       if (!conversationId) {
         localStorage.removeItem(KEY);
@@ -1240,7 +1243,19 @@
       const opts = { ...options };
       opts.headers = { ...(opts.headers || {}) };
       opts.credentials = "include";
-      return fetch(url, opts);
+      const signedIn = !!currentUser;
+      if (signedIn) opts.headers["X-Signed-In"] = "1"; // without a valid session the server then answers 401
+      const res = await fetch(url, opts);
+      if (res.status === 401 && signedIn) await endSession();
+      return res;
+    }
+
+    // The server no longer knows this session, whichever request found out.
+    async function endSession() {
+      if (!currentUser) return;
+      setAuthState(null);
+      addMeta("Your session has ended. Sign in again to see and save your chats.");
+      await refreshConversationList();
     }
 
     function isConversationAccessError(status, detail) {
@@ -1304,7 +1319,30 @@
         }
         authStatusEl.textContent = `${data.user.email} | ${privilegeLabel} | prompts: ${inputCap} | images: ${imageCap} | used: ${data.usage_last_hour}`;
       } catch (_) {
-        setAuthState(null);
+        // A server or network problem does not mean the user signed out.
+        if (!currentUser) setAuthState(null);
+      }
+    }
+
+    // After every turn: the prompt counter, the sidebar and the open project's chat list.
+    async function refreshAfterTurn() {
+      await refreshMe();
+      await refreshConversationList();
+      if (activeProjectId) await loadProjectDetail(activeProjectId);
+    }
+
+    // The sidebar lists the active project's chats, so it must be the project of the open chat.
+    function followChatProject(projectId) {
+      openChatProjectId = projectId || null;
+      if (openChatProjectId === activeProjectId) return;
+      if (!openChatProjectId) {
+        leaveProject({ announce: false, resetConversation: false, clearChat: false });
+      } else if (projects.find(p => p.id === openChatProjectId)) {
+        activeProjectId = openChatProjectId;
+        localStorage.setItem(PROJECT_KEY, activeProjectId);
+        renderProjectsList();
+        renderWorkspaceIndicators();
+        loadProjectDetail(activeProjectId);
       }
     }
 
@@ -1686,6 +1724,7 @@
     }
 
     async function sendMessage(message, retryOnConversationError = true) {
+      const signedIn = !!currentUser;
       sendEl.disabled = true;
       attachBtnEl.disabled = true;
       const chips = starterPromptsEl?.querySelectorAll(".starter-chip") || [];
@@ -1803,11 +1842,12 @@
         if (streamError) {
           // The failed turn was not saved server-side; leave the partial text + error as shown.
           // A new conversation may still have been created, so keep the sidebar in step.
-          await refreshConversationList().catch(() => {});
+          await refreshAfterTurn();
           return;
         }
         if (finalPayload?.conversation_id) {
           setConversationId(finalPayload.conversation_id);
+          followChatProject(finalPayload.workspace_id);
         }
         const finalAnswer = finalPayload?.answer || builtAnswer || "No response generated.";
         revealBubbleContent(bubble, finalAnswer);
@@ -1823,10 +1863,16 @@
             addImage(src, "AI generated image");
           }
         }
-        await refreshConversationList();
+        await refreshAfterTurn();
       } catch (err) {
         hideThinking();
-        addBubble("Error: " + err.message, "bot", "error");
+        if (signedIn && !currentUser) {
+          // The session ended, and the page has said so. Keep the text so it can be sent again.
+          if (!promptEl.value) promptEl.value = message;
+        } else {
+          addBubble("Error: " + err.message, "bot", "error");
+        }
+        await refreshAfterTurn();
       } finally {
         hideThinking();
         sendEl.disabled = false;
@@ -1848,15 +1894,7 @@
           return;
         }
         const data = await res.json();
-        // Sync project state to match the loaded conversation without triggering any cascade.
-        if (data.workspace_id && data.workspace_id !== activeProjectId) {
-          const match = projects.find(p => p.id === data.workspace_id);
-          if (match) {
-            activeProjectId = data.workspace_id;
-            localStorage.setItem(PROJECT_KEY, activeProjectId);
-            renderWorkspaceIndicators();
-          }
-        }
+        followChatProject(data.workspace_id);
         chatEl.innerHTML = "";
         for (const msg of data.messages.slice(-60)) {
           const content = addBubble(msg.content, msg.role === "user" ? "user" : "bot");
@@ -1897,18 +1935,42 @@
       }
     }
 
+    function showHistoryNote(text, onRetry) {
+      const note = document.createElement("li");
+      note.className = "history-note";
+      note.style.cssText = "font-size:11px;color:var(--muted);padding:4px 0;";
+      note.textContent = text;
+      if (onRetry) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "bubble-retry-btn";
+        retry.textContent = "Retry";
+        retry.addEventListener("click", onRetry);
+        note.appendChild(retry);
+      }
+      historyListEl.prepend(note);
+    }
+
     async function refreshConversationList() {
+      const request = ++historyRequest; // a slow, older answer must not replace a newer one
+      const failed = (reason) => {
+        if (request !== historyRequest) return;
+        console.warn("History refresh failed:", reason);
+        historyListEl.querySelectorAll(".history-note").forEach(note => note.remove());
+        showHistoryNote("Could not load your conversations. ", refreshConversationList); // keep what is already listed
+      };
       try {
         const includeIds = !activeProjectId ? loadRecentConversationIds().join(",") : "";
         const query = activeProjectId
           ? `/conversations?limit=50&workspace_id=${encodeURIComponent(activeProjectId)}`
           : `/conversations?limit=50${includeIds ? `&include_ids=${encodeURIComponent(includeIds)}` : ""}`;
         const res = await apiFetch(query);
-        if (!res.ok) return;
+        if (!res.ok) return failed(res.status);
         const data = await res.json();
+        if (request !== historyRequest) return;
         historyListEl.innerHTML = "";
         if (!(data.conversations || []).length) {
-          historyListEl.innerHTML = "<li style='font-size:11px;color:var(--muted);padding:4px 0;'>No saved conversations yet.</li>";
+          showHistoryNote(currentUser ? "No saved conversations yet." : "Sign in to keep your chat history.");
           return;
         }
         for (const convo of data.conversations || []) {
@@ -1937,8 +1999,8 @@
           li.appendChild(delBtn);
           historyListEl.appendChild(li);
         }
-      } catch (_) {
-        // ignore history refresh errors
+      } catch (err) {
+        failed(err.message);
       }
     }
 
@@ -2299,9 +2361,9 @@
         const data = await res.json();
         projects = data.workspaces || [];
 
-        // Restore saved project from localStorage if not already set.
+        // Restore the open chat's project, or with no chat open the one used last.
         if (!activeProjectId) {
-          const saved = localStorage.getItem(PROJECT_KEY);
+          const saved = openChatProjectId === undefined ? localStorage.getItem(PROJECT_KEY) : openChatProjectId;
           if (saved && projects.find(p => p.id === saved)) {
             activeProjectId = saved;
           }
@@ -2455,7 +2517,9 @@
       initLocationHint();
       await refreshMe();
       loadModels(); // not awaited: a slow Ollama must not hold up the page
-      await Promise.all([loadConversation(), refreshConversationList(), refreshNotes(), loadProjects()]);
+      await loadConversation(); // first: it decides which project is active
+      await Promise.all([refreshNotes(), loadProjects()]);
+      await refreshConversationList();
     })().finally(() => {
       renderAttachmentTray();
       if (!chatEl.children.length) {
