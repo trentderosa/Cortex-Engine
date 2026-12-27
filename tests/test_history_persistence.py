@@ -112,10 +112,64 @@ def test_an_answer_that_cannot_be_saved_is_an_error(client, store, monkeypatch):
     def fail(*_):
         raise RuntimeError("database is locked")
 
-    monkeypatch.setattr(store, "add_message", fail)
+    monkeypatch.setattr(store, "add_turn", fail)
     text = client.post("/chat/stream", json={"message": "hi"}).text
     assert "event: error" in text and "could not be saved" in text
     assert "event: done" not in text and "locked" not in text
+
+
+def test_a_turn_is_saved_whole_or_not_at_all(store, monkeypatch):
+    chat = store.create_conversation()
+    with pytest.raises(TypeError):
+        store.add_turn(chat, "question", "answer", [{"not": {"json"}}])
+    assert store.get_messages(chat) == []
+
+
+def test_a_page_that_looks_signed_in_but_has_no_cookie_is_told(client, store):
+    """For example after signing out in another tab."""
+    response = client.post("/chat/stream", json={"message": "hi"}, headers={"X-Signed-In": "1"})
+    assert response.status_code == 401
+    assert store.list_conversations() == []
+    assert client.post("/chat/stream", json={"message": "hi"}).status_code == 200  # a guest
+
+
+def test_other_accounts_and_projects_stay_private(client, store):
+    sign_in(client)
+    projects = [client.post("/workspaces", json={"name": name}).json()["id"] for name in "AB"]
+    chat, project_chat = stream(client)["conversation_id"], stream(client, workspace_id=projects[0])["conversation_id"]
+    assert history(client, workspace_id=projects[1]) == []
+    client.cookies.clear()
+    sign_in(client)
+    assert history(client) == history(client, include_ids=f"{chat},{project_chat}") == []
+    for conversation in (chat, project_chat):
+        assert client.get(f"/conversations/{conversation}").status_code == 403
+        assert client.delete(f"/conversations/{conversation}").status_code == 403
+        assert client.post("/chat/stream", json={"message": "hi", "conversation_id": conversation}).status_code == 403
+    assert client.get("/conversations", params={"workspace_id": projects[0]}).status_code == 403
+
+
+def test_files_can_be_added_to_a_project(client, store):
+    sign_in(client)
+    project = client.post("/workspaces", json={"name": "Launch"}).json()["id"]
+    file = {"file": ("plan.txt", b"The launch is in May.", "text/plain")}
+    assert client.post("/knowledge", files=file, data={"workspace_id": project}).status_code == 200
+    detail = client.get(f"/workspaces/{project}").json()
+    assert [f["filename"] for f in detail["files"]] == ["plan.txt"]
+    assert detail["summary"]["summary_text"]
+
+
+def test_an_email_with_a_hidden_character_is_not_someone_elses(client, store):
+    account = sign_in(client)
+    for email in (account["email"].replace("@", "\x00@"), account["email"] + "\x00"):
+        assert client.post("/auth/login", json={**account, "email": email}).status_code == 401
+        assert store.create_password_reset_token(email) is None
+
+
+@pytest.mark.parametrize("limit", [-1, 0, 10**30])
+def test_odd_list_limits_are_harmless(client, store, limit):
+    sign_in(client)
+    stream(client)
+    assert len(history(client, limit=limit)) == 1
 
 
 HOSTED_RUN = """

@@ -59,7 +59,7 @@ def test_connect_commits_and_rolls_back(postgres_url):
         conn.execute("INSERT INTO t VALUES ('lost')")
         raise RuntimeError
     with db.connect() as conn:
-        assert [row["v"] for row in conn.execute("SELECT v FROM t").fetchall()] == ["kept"]
+        assert [row["v"] for row in conn.execute("SELECT v FROM t").fetchall()] == ["kept\ufffd"]
 
 
 def test_requests_at_the_same_time_never_share_a_connection(postgres_url):
@@ -171,6 +171,7 @@ def use_everything(s):
     chat, guest, empty = s.create_conversation(ada), s.create_conversation(), s.create_conversation(ada)
     s.add_message(chat, "user", "50% of 'what'? \u2603")
     answer = s.add_message(chat, "assistant", "Half", [{"label": "a.txt", "ordinal": 0}])
+    s.add_turn(chat, "Why?", "Because", [{"label": "b.txt", "ordinal": 1}])
     s.add_message(guest, "user", "hello")
     s.get_messages(chat), s.get_messages(chat, limit=1), s.get_cited_messages(chat)
     s.get_message_citations(chat), s.get_message_citations(chat, answer), s.get_message_citations(chat, 999)
@@ -296,9 +297,23 @@ def test_database_url_is_only_used_in_hosted_mode():
     assert resolve_database_url({"DATABASE_URL": URL}, local_only=True) is None
     assert resolve_database_url({"DATABASE_URL": f" {URL} "}, local_only=False) == URL
     assert resolve_database_url({"DATABASE_URL": " "}, local_only=False) is None
+    assert resolve_database_url({"DATABASE_URL": "postgres://u:a%23b@db:5432/x?sslmode=require"}, local_only=False)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["mysql://user:s3cret@db/x", *(f"postgresql://user:s3cret{c}more@db/x" for c in "/#?@ [")],
+)
+def test_a_malformed_database_url_is_refused_without_quoting_it(url):
     with pytest.raises(LLMConfigError) as error:
-        resolve_database_url({"DATABASE_URL": "mysql://user:s3cret@db/x"}, local_only=False)
-    assert "s3cret" not in str(error.value)
+        resolve_database_url({"DATABASE_URL": url}, local_only=False)
+    assert not re.search("s3cret|more", str(error.value)) and error.value.__suppress_context__ | (error.value.__context__ is None)
+
+
+def test_an_unreadable_database_url_is_refused_without_quoting_it():
+    with pytest.raises(ValueError) as error:
+        database.PostgresDatabase("postgresql://user:s3cret%zz@db/x")
+    assert "s3cret" not in str(error.value) and error.value.__suppress_context__
 
 
 @pytest.mark.parametrize(

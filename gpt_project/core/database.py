@@ -72,8 +72,8 @@ def _row_factory(cursor):
 
 
 def _clean(params) -> tuple:
-    # Postgres text cannot hold NUL characters; SQLite's can.
-    return tuple(p.replace("\x00", "") if isinstance(p, str) else p for p in params)
+    # Postgres text cannot hold NUL characters; SQLite's can. Replaced and not removed, so that "bo\0ss" never matches "boss".
+    return tuple(p.replace("\x00", "\ufffd") if isinstance(p, str) else p for p in params)
 
 
 class PostgresConnection:
@@ -94,8 +94,14 @@ class PostgresDatabase:
     is_postgres = True
 
     def __init__(self, url: str):
+        from psycopg import ProgrammingError
+        from psycopg.conninfo import conninfo_to_dict
         from psycopg_pool import ConnectionPool
 
+        try:
+            conninfo_to_dict(url)
+        except ProgrammingError:
+            raise ValueError("DATABASE_URL is not a valid Postgres URL.") from None  # the original quotes parts of it
         self._pool = ConnectionPool(
             url,
             min_size=1,

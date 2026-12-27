@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -192,6 +193,15 @@ def resolve_database_url(env: Mapping[str, str], local_only: bool) -> str | None
     if not url.startswith(("postgres://", "postgresql://")):
         # Never include the value: it contains the password.
         raise LLMConfigError("DATABASE_URL must start with postgres:// or postgresql://.")
+    # Unescaped, these split the URL inside the password, and connection errors would then log pieces of it.
+    try:
+        parts = urlparse(url)
+        parts.port  # noqa: B018  (raises ValueError on a malformed port)
+        valid = url.count("@") == parts.netloc.count("@") <= 1 and not parts.fragment and not re.search(r"\s", url)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise LLMConfigError("DATABASE_URL is malformed. Percent-encode special characters in the password, e.g. %23 for #.") from None
     return url
 
 

@@ -344,12 +344,25 @@ class ChatStorage:
             return None
         return row.get("workspace_id")
 
+    def _add_message(self, conn, conversation_id: str, role: str, content: str, citations: list[dict] | None = None) -> int:
+        return self._insert(
+            conn,
+            "INSERT INTO messages (conversation_id, role, content, citations) VALUES (?, ?, ?, ?)",
+            (conversation_id, role, content, json.dumps(citations) if citations else None),
+        )
+
     def add_message(self, conversation_id: str, role: str, content: str, citations: list[dict] | None = None) -> int:
         with self._connect() as conn:
-            return self._insert(
-                conn,
-                "INSERT INTO messages (conversation_id, role, content, citations) VALUES (?, ?, ?, ?)",
-                (conversation_id, role, content, json.dumps(citations) if citations else None),
+            return self._add_message(conn, conversation_id, role, content, citations)
+
+    def add_turn(
+        self, conversation_id: str, question: str, answer: str, citations: list[dict] | None = None
+    ) -> tuple[int, int]:
+        """Save a question and its answer together, or neither. Returns both message ids."""
+        with self._connect() as conn:
+            return (
+                self._add_message(conn, conversation_id, "user", question),
+                self._add_message(conn, conversation_id, "assistant", answer, citations),
             )
 
     def get_cited_messages(self, conversation_id: str) -> list[dict]:

@@ -148,6 +148,35 @@ def test_an_ended_session_is_noticed_when_the_history_reloads(page):
     assert page.history == ["Sign in to keep your chat history."]
 
 
+@pytest.mark.parametrize(
+    "first",
+    ["loadConversation()", "historyListEl.querySelector('.history-item-btn').click()", "loadProjects()", "refreshNotes()", "deleteConversation(conversationId)"],
+)
+def test_any_request_can_be_the_one_that_finds_the_session_ended(page, first):
+    page.send()
+    end_sessions()
+    page.run(first)
+    assert "Not logged in" in page.status
+    assert "Your session has ended" in page.chat
+    assert page.history == ["Sign in to keep your chat history."]
+
+
+def test_signing_out_in_another_tab_is_noticed_before_a_chat_is_saved(page):
+    page.run("cookies.clear()")
+    page.send("Do not lose me")
+    assert "Not logged in" in page.status
+    assert page.run("promptEl.value") == "Do not lose me"
+    assert api.storage.list_conversations() == []
+
+
+def test_a_message_with_a_file_is_kept_when_the_session_has_ended(page):
+    end_sessions()
+    page.run("void (pendingFiles = [new File(['text'], 'a.txt', { type: 'text/plain' })])")
+    page.send("Read this")
+    assert page.run("promptEl.value") == "Read this"
+    assert page.run("pendingFiles.length") == 1
+
+
 def test_a_failed_history_request_is_shown_and_can_be_retried(page):
     page.send()
     page.run("network.fail = (url) => url.startsWith('/conversations?') ? 500 : null")

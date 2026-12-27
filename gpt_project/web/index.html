@@ -1243,7 +1243,19 @@
       const opts = { ...options };
       opts.headers = { ...(opts.headers || {}) };
       opts.credentials = "include";
-      return fetch(url, opts);
+      const signedIn = !!currentUser;
+      if (signedIn) opts.headers["X-Signed-In"] = "1"; // without a valid session the server then answers 401
+      const res = await fetch(url, opts);
+      if (res.status === 401 && signedIn) await endSession();
+      return res;
+    }
+
+    // The server no longer knows this session, whichever request found out.
+    async function endSession() {
+      if (!currentUser) return;
+      setAuthState(null);
+      addMeta("Your session has ended. Sign in again to see and save your chats.");
+      await refreshConversationList();
     }
 
     function isConversationAccessError(status, detail) {
@@ -1294,11 +1306,6 @@
     async function refreshMe() {
       try {
         const res = await apiFetch("/auth/me");
-        if (res.status === 401 && currentUser) {
-          setAuthState(null);
-          addMeta("Your session has ended. Sign in again to see and save your chats.");
-          return;
-        }
         if (!res.ok) throw new Error("auth");
         const data = await res.json();
         setAuthState(data.user);
@@ -1717,6 +1724,7 @@
     }
 
     async function sendMessage(message, retryOnConversationError = true) {
+      const signedIn = !!currentUser;
       sendEl.disabled = true;
       attachBtnEl.disabled = true;
       const chips = starterPromptsEl?.querySelectorAll(".starter-chip") || [];
@@ -1770,11 +1778,6 @@
             resetConversationState();
             hideThinking();
             return await sendMessage(message, false);
-          }
-          if (res.status === 401) {
-            // Nothing was sent. Keep the text so it can be sent again.
-            setAuthState(null);
-            if (!promptEl.value) promptEl.value = message;
           }
           throw new Error(data.detail || "Request failed");
         }
@@ -1863,7 +1866,12 @@
         await refreshAfterTurn();
       } catch (err) {
         hideThinking();
-        addBubble("Error: " + err.message, "bot", "error");
+        if (signedIn && !currentUser) {
+          // The session ended, and the page has said so. Keep the text so it can be sent again.
+          if (!promptEl.value) promptEl.value = message;
+        } else {
+          addBubble("Error: " + err.message, "bot", "error");
+        }
         await refreshAfterTurn();
       } finally {
         hideThinking();
@@ -1957,10 +1965,6 @@
           ? `/conversations?limit=50&workspace_id=${encodeURIComponent(activeProjectId)}`
           : `/conversations?limit=50${includeIds ? `&include_ids=${encodeURIComponent(includeIds)}` : ""}`;
         const res = await apiFetch(query);
-        if (res.status === 401 && currentUser) {
-          await refreshMe(); // signs the page out and says so
-          if (!currentUser) return await refreshConversationList();
-        }
         if (!res.ok) return failed(res.status);
         const data = await res.json();
         if (request !== historyRequest) return;

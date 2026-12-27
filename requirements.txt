@@ -3,7 +3,6 @@
 #   uv pip compile requirements.in --universal --python-version 3.11 --no-annotate --no-header -o requirements.txt
 # That command drops this comment, so put it back. Run the full test suite before merging.
 annotated-doc==0.0.7
-annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
 apscheduler==3.11.4

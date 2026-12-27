@@ -126,6 +126,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_TEXT_UPLOAD_BYTES = 2 * 1024 * 1024
 MAX_FILENAME_LEN = 180
+MAX_LIST_ITEMS = 200
 PPTX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 MAX_MESSAGE_CHARS = 6000
 BLOCKED_UPLOAD_EXTENSIONS = {
@@ -656,12 +657,13 @@ def _current_user(request: Request) -> dict | None:
     """The signed-in user, or None for a guest who sent no session.
 
     A session that has ended is a 401 and never a guest: the page still looks signed in, so the chat would be saved
-    without an owner and the history would come back empty with no explanation.
+    without an owner and the history would come back empty with no explanation. The page says when it looks signed in,
+    because the cookie itself can be gone too, for example after signing out in another tab.
     """
     token = _token_from_request(request)
-    if not token:
+    if not token and request.headers.get("X-Signed-In") != "1":
         return None
-    user = storage.get_user_by_token(token, max_age_days=SESSION_ABSOLUTE_MAX_DAYS)
+    user = storage.get_user_by_token(token, max_age_days=SESSION_ABSOLUTE_MAX_DAYS) if token else None
     if not user:
         # Forget the dead cookie, so the browser can go on as a guest or sign in again.
         expired = Response()
@@ -885,7 +887,7 @@ def _load_memory_context_rings(
     return "".join(sections), meta
 
 
-def _refresh_workspace_summary(workspace: dict, conversation_id: str) -> None:
+def _refresh_workspace_summary(workspace: dict, conversation_id: str | None) -> None:
     workspace_id = str(workspace["id"])
     memory_items = storage.list_workspace_memory_items(workspace_id, limit=24)
     file_items = [build_file_memory_item(row["filename"], row["content"]) for row in storage.get_workspace_knowledge_content(workspace_id)[:3]]
@@ -945,7 +947,7 @@ def _ingest_workspace_file_memory(
         keywords=item["keywords"],
         importance=item["importance"],
     )
-    _refresh_workspace_summary(workspace, conversation_id or "")
+    _refresh_workspace_summary(workspace, conversation_id)
 
 
 def _merge_profiles(primary: dict, secondary: dict) -> dict:
@@ -1746,6 +1748,7 @@ def list_conversations(
     include_ids: str | None = None,
 ) -> ConversationListResponse:
     user = _current_user(request)
+    limit = min(max(limit, 1), MAX_LIST_ITEMS)
     if user is None:
         return ConversationListResponse(conversations=[])
     resolved_workspace_id = (workspace_id or "").strip() or None
@@ -1792,12 +1795,12 @@ def claim_conversations(body: ClaimConversationsRequest, request: Request) -> di
 
 @app.get("/live/stocks", response_model=LiveDataResponse)
 def get_live_stocks(limit: int = 20) -> LiveDataResponse:
-    return LiveDataResponse(items=live_store.get_latest("stock", limit=limit))
+    return LiveDataResponse(items=live_store.get_latest("stock", limit=min(max(limit, 1), MAX_LIST_ITEMS)))
 
 
 @app.get("/live/news", response_model=LiveDataResponse)
 def get_live_news(limit: int = 20) -> LiveDataResponse:
-    return LiveDataResponse(items=live_store.get_latest("news", limit=limit))
+    return LiveDataResponse(items=live_store.get_latest("news", limit=min(max(limit, 1), MAX_LIST_ITEMS)))
 
 
 def _generate_title(user_msg: str, assistant_msg: str, model: str | None = None) -> str:
@@ -1928,8 +1931,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         answer = f"Generated image for: {prompt}"
         if user:
             storage.record_usage_event(int(user["id"]), event_type="image_generation")
-        user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
-        assistant_message_id = storage.add_message(conversation_id, "assistant", answer)
+        user_message_id, assistant_message_id = storage.add_turn(conversation_id, sanitized_message, answer)
         if workspace and user:
             _ingest_workspace_turn_memory(
                 workspace=workspace,
@@ -1971,8 +1973,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         raise HTTPException(status_code=503, detail=GENERIC_SERVER_ERROR) from exc
 
     citations = find_citations(answer, files.passages)
-    user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
-    assistant_message_id = storage.add_message(conversation_id, "assistant", answer, citations)
+    user_message_id, assistant_message_id = storage.add_turn(conversation_id, sanitized_message, answer, citations)
     storage.upsert_user_profile(conversation_id, updated_profile)
     if user:
         storage.upsert_user_memory(int(user["id"]), updated_profile)
@@ -2115,8 +2116,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             return
         citations = find_citations(final_answer, files.passages)
         try:
-            user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
-            assistant_message_id = storage.add_message(conversation_id, "assistant", final_answer, citations)
+            user_message_id, assistant_message_id = storage.add_turn(conversation_id, sanitized_message, final_answer, citations)
         except Exception:
             logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
             yield _sse_error("This answer could not be saved to your history. Please try again.", 503, sent_content)
