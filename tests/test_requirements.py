@@ -1,12 +1,12 @@
-"""Everything the app imports must be in requirements.txt, the only file Render and Docker install.
+"""Everything the app imports must be declared in requirements.in and pinned in requirements.txt.
 
-The test environment also has requirements-dev.txt, so a missing runtime package does not show up as an
+requirements.txt is the only file Render and Docker install. The test environment also has requirements-dev.txt, so a missing runtime package does not show up as an
 ImportError here. That is how `httpx` once passed every test and then stopped the deploy at startup.
 """
 import ast
 import re
 import sys
-from importlib.metadata import packages_distributions
+from importlib.metadata import PackageNotFoundError, packages_distributions, version
 
 from gpt_project.core.config import BASE_DIR
 
@@ -45,13 +45,39 @@ def _undeclared(modules: set[str], declared: set[str]) -> set[str]:
     }
 
 
-def test_every_runtime_import_is_in_requirements_txt():
+def _read(name: str) -> str:
+    return (BASE_DIR / name).read_text(encoding="utf-8")
+
+
+def test_every_runtime_import_is_declared():
     files = [*(BASE_DIR / "gpt_project").rglob("*.py"), *BASE_DIR.glob("run_*.py"), BASE_DIR / "openai_assistant.py"]
     modules = set().union(*(_imported_modules(path.read_text(encoding="utf-8")) for path in files))
     assert {"fastapi", "httpx", "openai", "docx"} <= modules  # the scan really found our imports
-    declared = _declared((BASE_DIR / "requirements.txt").read_text(encoding="utf-8"))
-    assert not _undeclared(modules, declared), "add these to requirements.txt"
+    declared = _declared(_read("requirements.in"))
+    assert not _undeclared(modules, declared), "add these to requirements.in and regenerate requirements.txt"
     assert IMPLICIT <= declared
+
+
+def test_every_package_render_installs_has_an_exact_version():
+    lines = [line for line in _read("requirements.txt").splitlines() if line and not line.startswith("#")]
+    assert [line for line in lines if not re.match(r"[A-Za-z0-9._-]+==[0-9][A-Za-z0-9.+!]*( ;|$)", line)] == []
+    assert _declared(_read("requirements.in")) <= _declared(_read("requirements.txt")), "regenerate requirements.txt"
+
+
+def test_the_tests_run_on_the_pinned_versions():
+    """Passing tests only say something about the deploy if they ran on the versions Render installs."""
+    wrong = {}
+    for line in _read("requirements.txt").splitlines():
+        if not line or line.startswith("#") or ";" in line:  # platform-specific packages may not be installed here
+            continue
+        name, pinned = line.split("==")
+        try:
+            installed = version(name)
+        except PackageNotFoundError:
+            installed = None
+        if installed != pinned:
+            wrong[name] = f"{installed} installed, {pinned} pinned"
+    assert not wrong, "run: uv pip install -r requirements-dev.txt"
 
 
 def test_the_check_notices_a_missing_package():
