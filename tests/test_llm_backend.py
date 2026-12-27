@@ -1176,6 +1176,7 @@ def test_openai_other_methods_map_errors(monkeypatch, method):
     backend = OpenAIBackend(_openai_settings(), api_key="sk-test")
     exc = openai.AuthenticationError("bad key", response=httpx.Response(401, request=_REQ), body=None)
     monkeypatch.setattr(backend._client.chat.completions, "create", MagicMock(side_effect=exc))
+    monkeypatch.setattr(backend._client, "with_options", lambda **_: backend._client)
     monkeypatch.setattr(backend._client.images, "generate", MagicMock(side_effect=exc))
     calls = {
         "chat_stream": lambda: list(backend.chat_stream(_MSGS)),
@@ -1184,6 +1185,44 @@ def test_openai_other_methods_map_errors(monkeypatch, method):
     }
     with pytest.raises(LLMAuthError):
         calls[method]()
+
+
+def _image_backend(handler):
+    backend = OpenAIBackend(_openai_settings(), api_key="sk-test")
+    backend._client = openai.OpenAI(api_key="sk-test", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    return backend
+
+
+def test_openai_image_request():
+    sent = []
+
+    def handler(request):
+        sent.append((request.url.path, json.loads(request.content), request.extensions["timeout"]["read"]))
+        return httpx.Response(200, json={"created": 1, "data": [{"b64_json": "QUJD"}]})
+
+    assert _image_backend(handler).generate_image("a cat") == "data:image/png;base64,QUJD"
+    body = {"model": "gpt-image-2.6-flare", "prompt": "a cat", "size": "1024x1024", "quality": "medium"}
+    assert sent == [("/v1/images/generations", body, 90.0)]
+
+
+@pytest.mark.parametrize("failure, error, message", [
+    ("timeout", LLMTimeout, "too long"),
+    (500, LLMError, "failed"),
+    (403, LLMError, "cannot use this model"),  # for example, OpenAI has not verified the organization
+    (404, LLMError, "cannot use this model"),  # for example, the model was retired
+])
+def test_a_failed_image_is_never_bought_twice(failure, error, message):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(failure, json={"error": {"message": PROMPT}})
+
+    with pytest.raises(error, match=message) as info:
+        _image_backend(handler).generate_image("a cat")
+    assert len(calls) == 1 and PROMPT not in str(info.value)
 
 
 # --- context window warning: counts only ---------------------------------------------------

@@ -306,8 +306,9 @@ class OllamaBackend:
 # ---------------------------------------------------------------------------------------------
 # OpenAI (hosted, opt-in only: LOCAL_ONLY=false and LLM_PROVIDER=openai)
 # ---------------------------------------------------------------------------------------------
-OPENAI_MODELS = ("gpt-6-luna", "gpt-4o", "gpt-4.1-mini", "gpt-4.1")
-IMAGE_MODEL = "gpt-image-1"
+OPENAI_MODELS = ("gpt-6-luna",)
+IMAGE_MODEL = "gpt-image-2.6-flare"
+IMAGE_TIMEOUT = 90.0  # seconds. Slower than chat, but Render ends a request after about 100
 
 
 def _openai_options(model: str, temperature: float, max_tokens: int) -> dict:
@@ -347,6 +348,8 @@ class OpenAIBackend:
             return LLMRateLimited()
         if isinstance(exc, o.BadRequestError):
             return LLMBadRequest("The hosted model rejected the request.", detail=str(getattr(exc, "message", "")))
+        if isinstance(exc, (o.PermissionDeniedError, o.NotFoundError)):
+            return LLMError("The server's OpenAI account cannot use this model.", detail=str(getattr(exc, "message", "")))
         return LLMError()
 
     def chat(self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None) -> str:
@@ -406,7 +409,9 @@ class OpenAIBackend:
 
     def generate_image(self, prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
         try:
-            response = self._client.images.generate(model=IMAGE_MODEL, prompt=prompt, size=size, quality=quality)
+            # One attempt only: a retry after a timeout pays for another image.
+            client = self._client.with_options(timeout=IMAGE_TIMEOUT, max_retries=0)
+            response = client.images.generate(model=IMAGE_MODEL, prompt=prompt, size=size, quality=quality)
         except self._openai.OpenAIError as exc:
             raise self._map(exc) from exc
         b64 = response.data[0].b64_json
@@ -415,7 +420,7 @@ class OpenAIBackend:
         return f"data:image/png;base64,{b64}"
 
     def list_models(self) -> list[str]:
-        # Menu order, plus a configured LLM_MODEL that isn't one of the usual four.
+        # Menu order, plus a configured LLM_MODEL that isn't in it.
         return list(dict.fromkeys((*OPENAI_MODELS, self._settings.model)))
 
 

@@ -264,6 +264,14 @@ def test_project_memory_is_listed_and_can_be_forgotten(page):
     assert "Zephyr" not in page.run(f"{memory}.textContent") + page.run("activeWorkspaceSummaryEl.textContent")
 
 
+def test_a_saved_choice_of_a_retired_model_falls_back_to_the_default(page):
+    page.run("localStorage.setItem(MODEL_KEY, 'gpt-4o')")
+    page.run("loadModels()")
+    assert page.run("modelSelectEl.value") == api.DEFAULT_MODEL
+    page.send()
+    assert page.history[0].startswith("Weather chat")
+
+
 def test_a_guest_is_told_to_sign_in(open_page):
     page = open_page()
     page.send()
