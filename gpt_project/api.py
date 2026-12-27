@@ -22,10 +22,14 @@ from pydantic import BaseModel, Field
 import stripe
 
 from .core.attachments import (
-    MAX_FILES_SHOWN,
-    build_attachment_context,
+    MAX_ATTACHED_FILES,
+    MAX_LIBRARY_CHARS,
+    MAX_LIBRARY_FILES,
+    Document,
+    DocumentContext,
+    build_document_context,
     estimate_tokens,
-    excerpt,
+    find_citations,
     split_for_storage,
 )
 from .core.chat_service import MAX_FACT_CHARS, SYSTEM_PROMPT, ChatService
@@ -43,6 +47,7 @@ from .core.config import (
     WEB_SEARCH_PROVIDER_PRIORITY,
 )
 from .core.llm_wrapper import IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper
+from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
 from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
@@ -369,6 +374,8 @@ class ChatResponse(BaseModel):
     retrieved_sources: list[dict]
     web_results: list[dict]
     generated_images: list[str] = Field(default_factory=list)
+    message_id: int | None = None
+    citations: list[dict] = Field(default_factory=list)
 
 
 class ConversationResponse(BaseModel):
@@ -571,22 +578,64 @@ def _record_prompt(user: dict | None, model: str, message: str) -> None:
 
 
 def _build_files_context(
-    conversation_id: str, user: dict | None, history: list[dict], memory_context: str, question: str, profile: dict
-) -> str:
-    """Attached files plus the user's personal notes, sized to fit with the rest of the prompt."""
-    notes = _build_personal_knowledge_context(int(user["id"])) if user else ""
+    conversation_id: str,
+    user: dict | None,
+    workspace: dict | None,
+    history: list[dict],
+    memory_context: str,
+    question: str,
+    profile: dict,
+) -> DocumentContext:
+    """The chat's files, project files and personal notes, sized to fit with the rest of the prompt."""
+
+    def documents(rows: list[dict], heading: str) -> list[Document]:
+        return [
+            Document(
+                source=row["source"],
+                file_id=row["id"],
+                filename=row["filename"],
+                heading=heading,
+                stored_chars=row["stored_chars"],
+                total_chars=row["total_chars"],
+                chunks=storage.get_document_chunks(row["source"], row["id"]),
+            )
+            for row in rows
+        ]
+
+    library: list[tuple[dict, str]] = []
+    if workspace:
+        rows = storage.list_project_documents(str(workspace["id"]), conversation_id, MAX_LIBRARY_FILES)
+        library += [(row, "Project file") for row in rows]
+    if user:
+        library += [(row, "Personal note") for row in storage.list_personal_documents(int(user["id"]), MAX_LIBRARY_FILES)]
+    searched, chars_left = [], MAX_LIBRARY_CHARS
+    for row, heading in library:
+        chars_left -= row["stored_chars"]
+        if chars_left >= 0:
+            searched += documents([row], heading)
+
     recent = chat_service._trim_history(history)
     # ChatService adds this question's facts to the profile before it writes the prompt, so count it the same way.
     merged = chat_service._merge_user_profile({**profile, "facts": list(profile.get("facts") or [])}, question, history)
     profile_block = chat_service._profile_context_block(merged)
-    others = [SYSTEM_PROMPT, notes, memory_context, profile_block, question, *(message.get("content", "") for message in recent)]
-    attachments = build_attachment_context(
-        storage.get_uploaded_files(conversation_id, limit=MAX_FILES_SHOWN),
+    others = [SYSTEM_PROMPT, memory_context, profile_block, question, *(message.get("content", "") for message in recent)]
+    attached = storage.list_attached_documents(conversation_id)
+    return build_document_context(
+        documents(attached[:MAX_ATTACHED_FILES], "Attached file"),
+        searched,
+        question,
         ATTACHMENT_LIMITS,
-        skipped=storage.list_uploaded_filenames(conversation_id)[MAX_FILES_SHOWN:],
+        load=lambda document: storage.get_document_text(document.source, document.file_id) or "",
+        previous_question=next((m["content"] for m in reversed(history) if m["role"] == "user"), ""),
+        cited={(c["source"], c["file_id"], c["ordinal"]) for c in storage.get_message_citations(conversation_id)},
+        older_files=[row["filename"] for row in attached[MAX_ATTACHED_FILES:]],
         other_tokens=sum(map(estimate_tokens, others)),
     )
-    return f"{attachments}{notes}\n\n" if notes else attachments
+
+
+def _public_citations(citations: list[dict]) -> list[dict]:
+    """What the browser needs. File ids stay on the server; passages are fetched through the message that cites them."""
+    return [{"index": i, "group": c["group"], "text": c["text"], "label": c["label"]} for i, c in enumerate(citations)]
 
 
 def _token_from_request(request: Request) -> str | None:
@@ -684,18 +733,6 @@ def _workspace_access_check(workspace_id: str, user: dict | None) -> dict:
     return enriched
 
 
-def _build_personal_knowledge_context(user_id: int) -> str:
-    parts: list[str] = []
-    personal = storage.get_user_knowledge_content(user_id)
-    if personal:
-        snippets = ["[" + f["filename"] + "] " + excerpt(f["filename"], f["content"], 2000, f["total_chars"]) for f in personal[:5]]
-        parts.append("User's personal notes: " + " | ".join(snippets))
-        hidden = storage.count_user_knowledge_files(user_id) - len(snippets)
-        if hidden > 0:
-            parts.append(f"[NOT SHOWN: {hidden} older note file(s) were left out entirely.]")
-    return "\n\n".join(parts)
-
-
 def _build_user_memory_context(user_profile: dict) -> tuple[str, dict]:
     profile = dict(user_profile or {})
     lines = ["User memory (durable across sessions):"]
@@ -762,13 +799,10 @@ def _build_workspace_context_block(
     exclude_conversation_id: str | None = None,
 ) -> tuple[str, dict]:
     if not workspace:
-        return "", {"summary": None, "memory_hits": [], "file_hits": []}
+        return "", {"summary": None, "memory_hits": []}
     workspace_id = str(workspace["id"])
     summary_row = storage.get_workspace_summary(workspace_id)
     memory_hits = storage.search_workspace_memory(workspace_id, question, limit=6)
-    knowledge_hits = storage.search_workspace_knowledge_content(workspace_id, question, limit=3)
-    upload_hits = storage.search_workspace_uploaded_files(workspace_id, question, limit=3)
-    file_hits = knowledge_hits + [row for row in upload_hits if row.get("filename") not in {hit.get("filename") for hit in knowledge_hits}]
 
     lines = [f"Workspace context for '{workspace['name']}' (shared across chats in this workspace):"]
     if summary_row and summary_row.get("summary_text"):
@@ -780,16 +814,9 @@ def _build_workspace_context_block(
             # File memories hold only a sentence or two from the start of the file.
             label = " (opening excerpt only, not the whole file)" if hit["memory_type"] == "file" else ""
             lines.append(f"- [{hit['memory_type']}]{label} {hit['content']}")
-    if file_hits:
-        lines.append("Relevant workspace files:")
-        for hit in file_hits[:4]:
-            name = hit.get("filename", "file")
-            text = str(hit.get("content") or hit.get("extracted_text") or "")
-            lines.append(f"- [{name}] {excerpt(name, text, 260, hit.get('total_chars'))}")
     return "\n".join(lines) + "\n\n", {
         "summary": summary_row,
         "memory_hits": memory_hits,
-        "file_hits": file_hits,
     }
 
 
@@ -803,7 +830,7 @@ def _load_memory_context_rings(
 ) -> tuple[str, dict]:
     sections: list[str] = []
     meta: dict[str, object] = {
-        "workspace": {"summary": None, "memory_hits": [], "file_hits": []},
+        "workspace": {"summary": None, "memory_hits": []},
         "user": {"name": None, "facts": [], "style": {}},
         "recent_history_loaded": False,
     }
@@ -919,6 +946,24 @@ def _merge_profiles(primary: dict, secondary: dict) -> dict:
     return out
 
 
+def _docx_text(doc) -> str:
+    """Paragraphs and tables in reading order, with headings marked so passages can start at them."""
+    lines = []
+    for block in doc.iter_inner_content():
+        if hasattr(block, "rows"):
+            for row in block.rows:
+                cells = []
+                for cell in row.cells:
+                    if not cells or cell._tc is not cells[-1]._tc:  # a merged cell is listed once per column
+                        cells.append(cell)
+                lines.append(" | ".join(" ".join(cell.text.split()) for cell in cells))
+        else:
+            text = (block.text or "").strip()
+            level = re.fullmatch(r"Heading ([1-6])", (block.style.name if block.style else "") or "")
+            lines.append(f"{'#' * int(level[1])} {text}" if level and text else text)
+    return "\n".join(lines).strip()
+
+
 def _extract_uploaded_content(file: UploadFile, payload: bytes) -> str:
     detected_type = file.content_type or ""
     if (not detected_type) or detected_type == "application/octet-stream":
@@ -951,9 +996,9 @@ def _extract_uploaded_content(file: UploadFile, payload: bytes) -> str:
             pages = [(page.extract_text() or "").strip() for page in reader.pages]
             if any(pages):
                 # Blank pages are named too: a scanned page has content the model can't see.
-                return _sanitize_extracted_text(
-                    "\n\n".join(f"[Page {n}]\n{t or '(no readable text on this page)'}" for n, t in enumerate(pages, 1))
-                )
+                # A line that only looks like one of our page markers must not change where a passage is cited.
+                pages = [re.sub(r"^\[(Page \d+)\]$", r"(\1)", t, flags=re.MULTILINE) for t in pages]
+                return _sanitize_extracted_text("\n\n".join(f"[Page {n}]\n{t or UNREADABLE_PAGE}" for n, t in enumerate(pages, 1)))
             return "PDF uploaded, but no extractable text was found."
         except Exception:
             return "PDF uploaded, but text extraction failed."
@@ -968,7 +1013,7 @@ def _extract_uploaded_content(file: UploadFile, payload: bytes) -> str:
             return "Word document uploaded, but DOCX parser dependency is missing."
         try:
             doc = Document(BytesIO(payload))
-            text = "\n".join((p.text or "").strip() for p in doc.paragraphs).strip()
+            text = _docx_text(doc)
             if text:
                 return _sanitize_extracted_text(text)
             return "Word document uploaded, but no extractable text was found."
@@ -1623,13 +1668,34 @@ async def upload_file(
 def get_conversation(conversation_id: str, request: Request) -> ConversationResponse:
     user = _current_user(request)
     _conversation_access_check(conversation_id, user)
-    messages = storage.get_messages(conversation_id)
+    messages = [{**m, "citations": _public_citations(m["citations"])} for m in storage.get_cited_messages(conversation_id)]
     conversation = storage.get_conversation_record(conversation_id) or {}
     return ConversationResponse(
         conversation_id=conversation_id,
         workspace_id=conversation.get("workspace_id"),
         messages=messages,
     )
+
+
+@app.get("/conversations/{conversation_id}/messages/{message_id}/citations/{index}")
+def get_cited_passage(conversation_id: str, message_id: int, index: int, request: Request) -> dict:
+    """The exact passage behind a citation. Only passages cited in a chat the caller can open are reachable."""
+    user = _current_user(request)
+    _conversation_access_check(conversation_id, user)
+    citations = storage.get_message_citations(conversation_id, message_id)
+    if not 0 <= index < len(citations):
+        raise HTTPException(status_code=404, detail="Citation not found.")
+    citation = citations[index]
+    source, file_id = citation["source"], citation["file_id"]
+    text = storage.get_document_text(source, file_id)
+    if text is None:
+        raise HTTPException(status_code=404, detail="This file has been deleted.")
+    if not storage.can_read_document(source, file_id, conversation_id, int(user["id"]) if user else None):
+        raise HTTPException(status_code=403, detail="This passage is from a private note of the person who asked.")
+    chunk = next((c for c in storage.get_document_chunks(source, file_id) if c.ordinal == citation["ordinal"]), None)
+    if chunk is None:
+        raise HTTPException(status_code=404, detail="Passage not found.")
+    return {"label": citation["label"], "text": text[chunk.start : chunk.end], "mark": citation.get("mark")}
 
 
 @app.delete("/conversations/{conversation_id}")
@@ -1809,7 +1875,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         exclude_conversation_id=conversation_id,
         current_history_count=len(history),
     )
-    uploaded_file_context = _build_files_context(conversation_id, user, history, memory_context, sanitized_message, merged_profile)
+    files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, merged_profile)
 
     raw_message = sanitized_message
     image_prompt = _extract_image_prompt(raw_message)
@@ -1872,7 +1938,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
             user_utc_offset_minutes=chat_request.user_utc_offset_minutes,
             user_location_label=chat_request.user_location_label,
             user_profile=merged_profile,
-            uploaded_file_context=uploaded_file_context,
+            uploaded_file_context=files.text,
             workspace_context=memory_context,
             model=active_model,
         )
@@ -1884,8 +1950,9 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         logger.error("chat_unexpected_failure type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail=GENERIC_SERVER_ERROR) from exc
 
+    citations = find_citations(answer, files.passages)
     user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
-    assistant_message_id = storage.add_message(conversation_id, "assistant", answer)
+    assistant_message_id = storage.add_message(conversation_id, "assistant", answer, citations)
     storage.upsert_user_profile(conversation_id, updated_profile)
     if user:
         storage.upsert_user_memory(int(user["id"]), updated_profile)
@@ -1916,6 +1983,8 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         retrieved_sources=source_rows,
         web_results=web_results,
         generated_images=[],
+        message_id=assistant_message_id,
+        citations=_public_citations(citations),
     )
 
 
@@ -1977,7 +2046,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         exclude_conversation_id=conversation_id,
         current_history_count=len(history),
     )
-    uploaded_file_context = _build_files_context(conversation_id, user, history, memory_context, sanitized_message, merged_profile)
+    files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, merged_profile)
 
     chat_request.conversation_id = conversation_id
     chat_request.workspace_id = workspace["id"] if workspace else chat_request.workspace_id
@@ -1998,7 +2067,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 user_utc_offset_minutes=chat_request.user_utc_offset_minutes,
                 user_location_label=chat_request.user_location_label,
                 user_profile=merged_profile,
-                uploaded_file_context=uploaded_file_context,
+                uploaded_file_context=files.text,
                 workspace_context=memory_context,
                 model=active_model,
             ):
@@ -2024,7 +2093,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             yield _sse_error(GENERIC_SERVER_ERROR, 503, sent_content)
             return
         user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
-        assistant_message_id = storage.add_message(conversation_id, "assistant", final_answer)
+        citations = find_citations(final_answer, files.passages)
+        assistant_message_id = storage.add_message(conversation_id, "assistant", final_answer, citations)
         storage.upsert_user_profile(conversation_id, final_profile)
         if user:
             storage.upsert_user_memory(int(user["id"]), final_profile)
@@ -2056,6 +2126,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             "generated_images": [],
             "used_web_search": final_used_web,
             "source_count": len(final_web_results),
+            "message_id": assistant_message_id,
+            "citations": _public_citations(citations),
         }
         yield f"event: done\ndata: {json.dumps(payload)}\n\n"
     return StreamingResponse(event_gen(), media_type="text/event-stream")

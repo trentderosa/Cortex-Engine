@@ -12,12 +12,15 @@ from io import StringIO
 logger = logging.getLogger("cortex.chat")
 
 from . import config as _config
+from .attachments import CITATION
 from .config import ALWAYS_WEB_SEARCH, MIN_SCORE, TOP_K
 from .live_data_store import LiveDataStore
 from .llm_wrapper import LLMError, LLMEmptyResponse, LLMWrapper
 from .retriever import retrieve_context
 from .search_tool import CompositeWebSearchTool, DisabledWebSearchTool, WebSearchTool
 
+
+_FILE_NAME = r"[\w-]+\.(?:pdf|pptx|docx|md|txt|csv|json|html|py|js)\b"
 
 SYSTEM_PROMPT = """You are Cortex Engine, created by Trent DeRosa.
 When asked who created you, say Trent DeRosa.
@@ -1317,8 +1320,9 @@ class ChatService:
         )
         cleaned = html.unescape(cleaned)
 
-        # Protect fenced code blocks from punctuation/capitalization rewrites.
-        code_blocks = re.findall(r"```[\s\S]*?```", cleaned)
+        # Protect fenced code blocks, citations and file names from punctuation/capitalization rewrites
+        # ("[Plan.pdf, p. 6]" would become "[Plan. pdf, p. 6]" and no longer match its file).
+        code_blocks = re.findall(rf"```[\s\S]*?```|{CITATION.pattern}|{_FILE_NAME}", cleaned, flags=re.IGNORECASE)
         for i, block in enumerate(code_blocks):
             token = f"__CODE_BLOCK_{i}__"
             cleaned = cleaned.replace(block, token, 1)

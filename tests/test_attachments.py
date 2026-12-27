@@ -5,8 +5,9 @@ import pytest
 
 from gpt_project import api
 from gpt_project.core import attachments
-from gpt_project.core.attachments import build_attachment_context, excerpt, split_for_storage
+from gpt_project.core.attachments import Document, build_document_context, find_citations, split_for_storage
 from gpt_project.core.config import AttachmentLimits, LLMConfigError, resolve_attachment_limits, resolve_llm_settings
+from gpt_project.core.documents import chunk_document
 from gpt_project.core.storage import ChatStorage
 from tests.test_wrapup import make_pptx, para, shape
 
@@ -63,7 +64,7 @@ def ask(api_client, monkeypatch):
     monkeypatch.setattr(api.llm, "chat", fake_chat)
     monkeypatch.setattr(api.llm, "chat_stream", fake_stream)
 
-    def run(*files, endpoint="/chat"):
+    def run(*files, endpoint="/chat", question="What is on the last one?"):
         conversation_id = None
         for name, payload, media_type in files:
             data = {"conversation_id": conversation_id} if conversation_id else {}
@@ -71,7 +72,7 @@ def ask(api_client, monkeypatch):
             assert response.status_code == 200, response.text
             conversation_id = response.json()["conversation_id"]
         prompts.clear()
-        response = api_client.post(endpoint, json={"message": "What is on the last one?", "conversation_id": conversation_id})
+        response = api_client.post(endpoint, json={"message": question, "conversation_id": conversation_id})
         assert response.status_code == 200, response.text
         return next(p for p in prompts if "User question:" in p)
 
@@ -91,7 +92,7 @@ def test_whole_file_reaches_the_model_when_it_fits(ask, endpoint, name, payload,
     prompt = ask((name, payload, media_type), endpoint=endpoint)
     assert all(f"FACT-{n}." in prompt for n in range(1, 13))
     assert last in prompt
-    assert "[TRUNCATED" not in prompt and "[Reminder" not in prompt
+    assert "[ONLY PART SHOWN" not in prompt and "[TRUNCATED" not in prompt and "[Reminder" not in prompt
 
 
 @pytest.mark.parametrize(
@@ -102,55 +103,61 @@ def test_whole_file_reaches_the_model_when_it_fits(ask, endpoint, name, payload,
     ],
     ids=["pptx", "pdf"],
 )
-def test_long_file_is_cut_with_the_exact_count(ask, name, payload, media_type):
-    prompt = ask((name, payload, media_type))
+def test_long_file_gives_the_passages_that_answer_the_question(ask, name, payload, media_type):
     upload = type("Upload", (), {"filename": name, "content_type": media_type})()
-    total = len(api._extract_uploaded_content(upload, payload))
-    assert total > LOCAL_LIMIT
-    notice = (
-        f"[TRUNCATED: only the first 24,000 of {total:,} characters of {name} are shown. "
-        f"{total - LOCAL_LIMIT:,} characters after this point were omitted.]"
-    )
-    before, shown, after = prompt.split(notice)
-    assert len(shown.strip("\n")) == pytest.approx(LOCAL_LIMIT, abs=2)
-    assert "Never say that a cut file lacks" in before
-    assert "[Reminder: at least one file above was cut." in after
-    assert "FACT-10." in shown
-    assert "NOTE-LAST" not in prompt and "FACT-60." not in prompt
+    assert len(api._extract_uploaded_content(upload, payload)) > LOCAL_LIMIT
+    where = "Slide {}" if name.endswith("pptx") else "p. {}"
+    for number in (39, 25, 1):
+        prompt = ask((name, payload, media_type), question=f"What does FACT-{number} say?")
+        assert f"[{name}, {where.format(number)}]\n" in prompt and f"FACT-{number}." in prompt
+        shown = prompt.split(f"=== Attached file: {name} ===")[1].split(f"=== End of {name} ===")[0]
+        assert "[ONLY PART SHOWN" in shown and len(shown) < LOCAL_LIMIT * 1.1
+        assert "Never say that such a file lacks" in prompt and "[Reminder: at least one file" in prompt
 
 
 def test_pdf_pages_are_numbered_and_unreadable_ones_named(ask):
     prompt = ask(("scan.pdf", make_pdf([["First"], [], ["Third"]]), "application/pdf"))
-    assert "[Page 1]\nFirst" in prompt
-    assert "[Page 2]\n(no readable text on this page)" in prompt
-    assert "[Page 3]\nThird" in prompt
+    assert "[scan.pdf, p. 1]\nFirst" in prompt
+    assert "[scan.pdf, p. 2]\n(no readable text on this page)" in prompt
+    assert "[scan.pdf, p. 3]\nThird" in prompt
 
 
-def test_count_is_exact_beyond_the_stored_part(ask):
-    prompt = ask(("big.txt", b"a" * 150_000, "text/plain"))
-    assert "first 24,000 of 150,000 characters of big.txt" in prompt
-    assert "126,000 characters after this point were omitted" in prompt
+def test_end_of_a_very_long_file_is_searched(ask):
+    text = "filler words go here. " * 20_000 + "The vault code is 7741."
+    prompt = ask(("big.txt", text.encode(), "text/plain"), question="What is the vault code?")
+    assert "The vault code is 7741." in prompt
 
 
-def test_files_share_a_total_budget_and_every_cut_is_announced(ask):
-    prompt = ask(*[(f"f{n}.txt", "abcd"[n - 1].encode() * 20_000, "text/plain") for n in range(1, 5)])
-    assert "a" * 100 not in prompt and "first 0 of 20,000 characters of f1.txt" in prompt
-    assert "first 8,000 of 20,000 characters of f2.txt" in prompt
-    assert "c" * 20_000 in prompt and "d" * 20_000 in prompt
+def test_text_beyond_what_is_stored_is_announced(ask, monkeypatch):
+    monkeypatch.setattr(attachments, "MAX_STORED_CHARS", 1_000)
+    prompt = ask(("big.txt", b"a" * 1_500, "text/plain"))
+    assert "[TRUNCATED: the last 500 of 1,500 characters of big.txt" in prompt
 
 
-def row(name, text, total="same"):
-    return {"filename": name, "media_type": "text/plain", "extracted_text": text, "total_chars": len(text) if total == "same" else total}
+def test_files_share_a_total_budget(ask):
+    files = [(f"f{n}.txt", (f"only{n} " * 3_000).encode(), "text/plain") for n in range(1, 5)]
+    prompt = ask(*files, question="Compare these")
+    assert all(f"=== Attached file: f{n}.txt ===" in prompt and f"only{n} only{n}" in prompt for n in range(1, 5))
+    assert len(prompt) < 60_000
 
 
-@pytest.mark.parametrize("char, shown", [("7", 3_000), ("字", 3_000), ("😀", 1_000), ("A", 5_000), ("a", 9_990)])
-def test_token_heavy_text_is_cut_sooner(char, shown):
-    files = [row("f.txt", char * 9_990)]
-    overhead = attachments.estimate_tokens(attachments._render(files, AttachmentLimits(24_000, 48_000), [], 0))
-    limits = AttachmentLimits(24_000, 48_000, context_tokens=attachments.RESERVED_TOKENS + overhead + 4_000)
-    context = build_attachment_context(files, limits, other_tokens=1_000)
-    assert char * shown in context and char * (shown + 1) not in context
-    assert ("[TRUNCATED" in context) == (shown < 9_990)
+def doc(name, text, total="same", source="upload", file_id=1):
+    chunks = chunk_document(name, "", text)
+    document = Document(source, file_id, name, "Attached file", len(text), len(text) if total == "same" else total, chunks)
+    document.body = text
+    return document
+
+
+def build(attached, question="", library=(), limits=AttachmentLimits(24_000, 48_000), **options):
+    return build_document_context(list(attached), list(library), question, limits, lambda d: d.body, **options)
+
+
+@pytest.mark.parametrize("char", ["7", "字", "😀", "A", "a"])
+def test_token_heavy_text_stays_inside_the_window(char):
+    limits = AttachmentLimits(24_000, 48_000, context_tokens=attachments.RESERVED_TOKENS + 6_000)
+    context = build([doc("f.txt", char * 9_990)], limits=limits, other_tokens=1_000)
+    assert char * 900 in context.text
+    assert attachments.estimate_tokens(context.text) <= 5_000
 
 
 @pytest.mark.parametrize("endpoint", ["/chat", "/chat/stream"])
@@ -162,7 +169,7 @@ def test_prompt_never_overflows_the_window(api_client, monkeypatch, endpoint):
     conversation = api.storage.create_conversation()
     for n in range(38):
         name = f"{n} " + "quarterly numbers 2026 " * 7 + ".csv"
-        api.storage.add_uploaded_file(conversation, name, "text/csv", "1234567890" * 3_000, 30_000)
+        api.storage.add_uploaded_file(conversation, name, "text/csv", "1234567890 " * 2_700, 29_700)
     for n in range(8):
         api.storage.add_message(conversation, "user", f"{n}" + "h" * 1_400)
     api.storage.upsert_user_profile(conversation, {"facts": [f"I like {n} " + "4821, " * 1_000 for n in range(8)]})
@@ -171,13 +178,14 @@ def test_prompt_never_overflows_the_window(api_client, monkeypatch, endpoint):
     assert response.status_code == 200, response.text
     messages = next(m for m in sent if "User question:" in m[-1]["content"])
     total = sum(attachments.estimate_tokens(m["content"]) for m in messages)
-    assert 25_000 < total < 32_768 - 2_048 - 1_500
-    assert "[TRUNCATED" in messages[-1]["content"] and "[NOT SHOWN: 30 older" in messages[-1]["content"]
+    assert 22_000 < total < 32_768 - 2_048 - 1_500
+    assert "[ONLY PART SHOWN" in messages[-1]["content"] and "[NOT SHOWN: " in messages[-1]["content"]
 
 
-def test_skipped_files_are_counted_and_named(ask):
-    prompt = ask(*[(f"f{n}.txt", b"x", "text/plain") for n in range(1, 16)])
-    assert "[NOT SHOWN: 7 older attached file(s) were left out entirely: f7.txt, f6.txt, f5.txt, f4.txt, f3.txt, f2.txt, f1.txt]" in prompt
+def test_files_past_the_limit_are_counted_and_named(ask, monkeypatch):
+    monkeypatch.setattr(api, "MAX_ATTACHED_FILES", 2)
+    prompt = ask(*[(f"f{n}.txt", b"x", "text/plain") for n in range(1, 5)])
+    assert "[NOT SHOWN: 2 attached file(s) were left out entirely: f2.txt, f1.txt]" in prompt
 
 
 @pytest.mark.parametrize("endpoint", ["/chat", "/chat/stream"])
@@ -199,18 +207,77 @@ def test_regenerated_answers_still_see_the_file(api_client, monkeypatch, endpoin
 
 
 def test_old_upload_cut_at_6000_says_the_rest_is_unknown():
-    limits = AttachmentLimits(24_000, 48_000)
-    old = build_attachment_context([row("old.pdf", "x" * 6000, None)], limits)
-    assert "the number omitted is unknown" in old
-    assert "[TRUNCATED" not in build_attachment_context([row("short.pdf", "x" * 5999, None)], limits)
-    assert "[TRUNCATED" not in build_attachment_context([row("new.pdf", "x" * 6000)], limits)
+    assert "how much is missing is unknown" in build([doc("old.pdf", "x" * 6000, None)]).text
+    assert "[TRUNCATED" not in build([doc("short.pdf", "x" * 5999, None)]).text
+    assert "[TRUNCATED" not in build([doc("new.pdf", "x" * 6000)]).text
 
 
-def test_excerpt_and_storage_split():
-    assert excerpt("n.txt", "abc", 5, 3) == "abc"
-    assert "first 2 of 3 characters of n.txt" in excerpt("n.txt", "abc", 2, 3)
+def test_storage_split():
     stored, total = split_for_storage("x" * (attachments.MAX_STORED_CHARS + 5))
     assert (len(stored), total) == (attachments.MAX_STORED_CHARS, attachments.MAX_STORED_CHARS + 5)
+
+
+LONG = "\n\n".join(f"[Page {n}]\nTopic{n} is described here. " + "common filler words. " * 60 for n in range(1, 81))
+
+
+def pages(context):
+    return {p.chunk.number for p in context.passages}
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("What is topic77?", {77}), ("Summarize page 41", {41}), ("compare pages 60-62", {60, 61, 62}), ("what does the last page say", {80}),
+])
+def test_right_pages_are_picked(question, expected):
+    assert expected <= pages(build([doc("long.pdf", LONG)], question))
+
+
+def test_vague_question_samples_the_whole_file():
+    shown = pages(build([doc("long.pdf", LONG)], "Summarize this please"))
+    assert {1, 80} <= shown and all(shown & set(range(n, n + 20)) for n in (1, 21, 41, 61))
+
+
+def test_follow_up_keeps_what_the_last_answer_cited():
+    document = doc("long.pdf", LONG)
+    cited = next(c for c in document.chunks if c.number == 53)
+    small = AttachmentLimits(3_000, 3_000)
+    assert 53 not in pages(build([document], "And who wrote that?", limits=small))
+    assert 53 in pages(build([document], "And who wrote that?", limits=small, cited={("upload", 1, cited.ordinal)}))
+    assert 71 in pages(build([document], "And who wrote that?", previous_question="What is topic71?"))
+
+
+def test_library_files_appear_only_when_they_match():
+    note = doc("note.txt", "The gate code is 9.", source="knowledge")
+    assert "gate code is 9" in build([], "gate code?", [note]).text
+    missed = build([], "weather today?", [doc("long.txt", "budget numbers " * 3_000, source="knowledge")]).text
+    assert "budget numbers" not in missed and "had no passage that matches this question: long.txt]" in missed
+
+
+def test_same_names_get_different_tags():
+    files = [doc("a.txt", "first", file_id=1), doc("a.txt", "second", file_id=2)]
+    context = build(files, "x")
+    assert "[a.txt, part 1]\nfirst" in context.text and "[a (2).txt, part 1]\nsecond" in context.text
+    assert [c["file_id"] for c in find_citations("[a (2).txt, part 1] [a.txt, part 1]", context.passages)] == [2, 1]
+
+
+@pytest.mark.parametrize("tag, labels", [
+    ("[long.pdf, p. 3]", [3]), ("[long.pdf, page 3]", [3]), ("[Long.PDF, pp. 3-5]", [3, 4, 5]), ("[long.pdf, p. 3, 5]", [3, 5]),
+    ("[long.pdf, p. 3; long.pdf, p. 4]", [3, 4]), ("[long.pdf, p. 3; p. 4]", [3, 4]),
+    ("[long.pdf, p. 99]", []), ("[other.pdf, p. 3]", []), ("[long.pdf, Slide 3]", []), ("[1]", []), ("[see page 3]", []),
+])
+def test_only_passages_the_model_saw_become_citations(tag, labels):
+    text = "\n\n".join(f"[Page {n}]\nText {n}." for n in range(1, 7))
+    found = find_citations(f"A fact {tag}.", build([doc("long.pdf", text)]).passages)
+    assert [c["label"] for c in found] == [f"long.pdf, p. {n}" for n in labels]
+    assert all(c["text"] == tag for c in found)
+
+
+def test_citation_points_to_the_matching_passage_of_a_long_page():
+    text = "[Page 1]\n" + "Unrelated opening text. " * 60 + "\n\nThe launch budget is 88,400 dollars.\n\n" + "Closing remarks. " * 60
+    context = build([doc("p.pdf", text)])
+    (citation,) = find_citations("The launch budget is $88,400 [p.pdf, p. 1].", context.passages)
+    passage = next(p for p in context.passages if p.chunk.ordinal == citation["ordinal"])
+    start, end = citation["mark"]
+    assert passage.text[start:end] == "The launch budget is 88,400 dollars."
 
 
 def limits_for(env):
@@ -229,28 +296,6 @@ def test_limits_by_mode():
         limits_for({"ATTACHMENT_MAX_CHARS": "0"})
 
 
-def test_personal_and_workspace_notes_announce_cuts(tmp_path, monkeypatch):
-    store = ChatStorage(tmp_path / "notes.db")
-    monkeypatch.setattr(api, "storage", store)
-    user = store.create_user("notes@example.com", "password123")
-    user_id = int(user["id"]) if isinstance(user, dict) else int(user)
-    workspace = store.create_workspace("Heron", user_id)
-    store.add_user_knowledge_file(user_id, "mine.txt", "budget " * 500, total_chars=3500)
-    notes = api._build_personal_knowledge_context(user_id)
-    assert "first 2,000 of 3,500 characters of mine.txt" in notes and "NOT SHOWN" not in notes
-
-    conversation = store.create_conversation(user_id=user_id, workspace_id=workspace["id"])
-    store.add_uploaded_file(conversation, "plan.pdf", "application/pdf", "budget " * 1500, total_chars=20_000)
-    context, _ = api._build_workspace_context_block(workspace, "budget")
-    assert "first 260 of 20,000 characters of plan.pdf" in context
-    api._ingest_workspace_file_memory(workspace, user_id, conversation, "plan.pdf", "Budget is set. Then much more.")
-    context, _ = api._build_workspace_context_block(workspace, "budget")
-    assert "- [file] (opening excerpt only, not the whole file) plan.pdf: Budget is set." in context
-    for n in range(6):
-        store.add_user_knowledge_file(user_id, f"n{n}.txt", "x", total_chars=1)
-    assert "[NOT SHOWN: 2 older note file(s) were left out entirely.]" in api._build_personal_knowledge_context(user_id)
-
-
 def test_existing_database_gains_the_column_without_losing_files(tmp_path):
     path = tmp_path / "old.db"
     store = ChatStorage(path)
@@ -260,8 +305,8 @@ def test_existing_database_gains_the_column_without_losing_files(tmp_path):
         conn.execute("ALTER TABLE uploaded_files DROP COLUMN total_chars")
         conn.execute("ALTER TABLE user_knowledge_files DROP COLUMN total_chars")
     for _ in range(2):
-        rows = ChatStorage(path).get_uploaded_files(conversation)
-    assert (rows[0]["extracted_text"], rows[0]["total_chars"]) == ("hello", None)
+        rows = ChatStorage(path).list_attached_documents(conversation)
+    assert (rows[0]["stored_chars"], rows[0]["total_chars"]) == (5, None)
 
 
 def test_two_processes_starting_together_both_succeed(tmp_path):
@@ -279,4 +324,4 @@ def test_two_processes_starting_together_both_succeed(tmp_path):
 
     ChatStorage(tmp_path / "race.db")
     store = Racing(tmp_path / "race.db")
-    assert store.get_uploaded_files(store.create_conversation()) == []
+    assert store.list_attached_documents(store.create_conversation()) == []

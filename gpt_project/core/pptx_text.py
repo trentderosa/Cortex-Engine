@@ -81,7 +81,8 @@ def _paragraphs(element: ET.Element) -> list[str]:
                 pieces.append(node.text or "")
             elif kind == "br":
                 pieces.append(" ")
-        text = "".join(pieces).strip()
+        # One line per paragraph: a blank line marks the start of the next slide.
+        text = " ".join("".join(pieces).splitlines()).strip()
         if text:
             lines.append(text)
     return lines

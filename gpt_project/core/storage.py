@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from collections import Counter
 
 from .config import DB_PATH
+from .documents import Chunk, chunk_document
 
 
 def _tokenize_rank_text(text: str) -> list[str]:
@@ -266,6 +267,28 @@ class ChatStorage:
                 conn.execute("ALTER TABLE users ADD COLUMN stripe_customer_id TEXT")
             if "stripe_subscription_id" not in user_columns:
                 conn.execute("ALTER TABLE users ADD COLUMN stripe_subscription_id TEXT")
+            # Passages of uploaded files. The text itself stays in the file's own row.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS document_chunks (
+                    source TEXT NOT NULL, -- 'upload' = uploaded_files, 'knowledge' = user_knowledge_files
+                    file_id INTEGER NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    number INTEGER NOT NULL,
+                    start_char INTEGER NOT NULL,
+                    end_char INTEGER NOT NULL,
+                    terms TEXT NOT NULL,
+                    PRIMARY KEY (source, file_id, ordinal)
+                )
+                """
+            )
+            if "citations" not in {row["name"] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}:
+                try:
+                    conn.execute("ALTER TABLE messages ADD COLUMN citations TEXT")
+                except sqlite3.OperationalError as exc:  # the API and worker can start at the same moment
+                    if "duplicate column" not in str(exc):
+                        raise
             # Which model answered each prompt (NULL = recorded before this was tracked).
             for column in ("provider", "model"):
                 if column not in {row["name"] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()}:
@@ -329,13 +352,31 @@ class ChatStorage:
             return None
         return row.get("workspace_id")
 
-    def add_message(self, conversation_id: str, role: str, content: str) -> int:
+    def add_message(self, conversation_id: str, role: str, content: str, citations: list[dict] | None = None) -> int:
         with self._connect() as conn:
             cursor = conn.execute(
-                "INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)",
-                (conversation_id, role, content),
+                "INSERT INTO messages (conversation_id, role, content, citations) VALUES (?, ?, ?, ?)",
+                (conversation_id, role, content, json.dumps(citations) if citations else None),
             )
             return int(cursor.lastrowid)
+
+    def get_cited_messages(self, conversation_id: str) -> list[dict]:
+        """Messages for display, with ids and citations. get_messages() is what goes to the model."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, role, content, citations FROM messages WHERE conversation_id = ? ORDER BY id", (conversation_id,)
+            ).fetchall()
+        return [{**dict(row), "citations": json.loads(row["citations"] or "[]")} for row in rows]
+
+    def get_message_citations(self, conversation_id: str, message_id: int | None = None) -> list[dict]:
+        """Citations of one message, or of the latest answer when no id is given."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT citations FROM messages WHERE conversation_id = ? AND role = 'assistant' AND id = COALESCE(?, id)"
+                " ORDER BY id DESC LIMIT 1",
+                (conversation_id, message_id),
+            ).fetchone()
+        return json.loads(row["citations"] or "[]") if row else []
 
     def get_messages(self, conversation_id: str, limit: int | None = None) -> list[dict]:
         query = """
@@ -520,43 +561,100 @@ class ChatStorage:
                 """,
                 (conversation_id, filename, media_type, extracted_text, total_chars),
             )
+            self._index_document(conn, "upload", int(cursor.lastrowid), filename, media_type, extracted_text)
             return int(cursor.lastrowid)
 
-    def get_uploaded_files(self, conversation_id: str, limit: int = 12) -> list[dict]:
+    _FILE_TABLES = {"upload": ("uploaded_files", "extracted_text"), "knowledge": ("user_knowledge_files", "content")}
+
+    def _index_document(
+        self, conn: sqlite3.Connection, source: str, file_id: int, filename: str, media_type: str, text: str
+    ) -> list[Chunk]:
+        chunks = chunk_document(filename, media_type, text)
+        # OR IGNORE: two questions can index the same older file at once.
+        conn.executemany(
+            "INSERT OR IGNORE INTO document_chunks (source, file_id, ordinal, kind, number, start_char, end_char, terms)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(source, file_id, c.ordinal, c.kind, c.number, c.start, c.end, c.terms) for c in chunks],
+        )
+        return chunks
+
+    def get_document_text(self, source: str, file_id: int) -> str | None:
+        table, column = self._FILE_TABLES[source]
+        with self._connect() as conn:
+            row = conn.execute(f"SELECT {column} FROM {table} WHERE id = ?", (file_id,)).fetchone()
+        return row[0] if row else None
+
+    def get_document_chunks(self, source: str, file_id: int) -> list[Chunk]:
+        """The file's passages. Files uploaded before passages existed are indexed the first time they are needed."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT ordinal, kind, number, start_char, end_char, terms FROM document_chunks"
+                " WHERE source = ? AND file_id = ? ORDER BY ordinal",
+                (source, file_id),
+            ).fetchall()
+            if rows:
+                return [Chunk(*row) for row in rows]
+            table, column = self._FILE_TABLES[source]
+            media_type = "media_type" if source == "upload" else "''"
+            row = conn.execute(f"SELECT filename, {media_type}, {column} FROM {table} WHERE id = ?", (file_id,)).fetchone()
+            return self._index_document(conn, source, file_id, *row) if row else []
+
+    def list_attached_documents(self, conversation_id: str) -> list[dict]:
+        """Every file of a chat, newest first, without its text."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, filename, length(extracted_text) AS stored_chars, total_chars FROM uploaded_files"
+                " WHERE conversation_id = ? ORDER BY id DESC",
+                (conversation_id,),
+            ).fetchall()
+        return [{"source": "upload", **dict(row)} for row in rows]
+
+    def list_project_documents(self, workspace_id: str, exclude_conversation_id: str, limit: int) -> list[dict]:
+        """A project's files and the attachments of its other chats, newest first, without their text."""
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, filename, media_type, extracted_text, created_at, total_chars
-                FROM uploaded_files
-                WHERE conversation_id = ?
-                ORDER BY id DESC
-                LIMIT ?
+                SELECT 'knowledge' AS source, id, filename, length(content) AS stored_chars, total_chars, created_at
+                FROM user_knowledge_files WHERE workspace_id = ?
+                UNION ALL
+                SELECT 'upload', f.id, f.filename, length(f.extracted_text), f.total_chars, f.created_at
+                FROM uploaded_files f JOIN conversations c ON c.id = f.conversation_id
+                WHERE c.workspace_id = ? AND c.id != ?
+                ORDER BY created_at DESC, id DESC LIMIT ?
                 """,
-                (conversation_id, limit),
+                (workspace_id, workspace_id, exclude_conversation_id, limit),
             ).fetchall()
-        return [
-            {
-                "id": row["id"],
-                "filename": row["filename"],
-                "media_type": row["media_type"],
-                "extracted_text": row["extracted_text"],
-                "created_at": row["created_at"],
-                "total_chars": row["total_chars"],
-            }
-            for row in rows
-        ]
+        return [dict(row) for row in rows]
 
-    def list_uploaded_filenames(self, conversation_id: str) -> list[str]:
-        """Newest first, like get_uploaded_files."""
+    def list_personal_documents(self, user_id: int, limit: int) -> list[dict]:
+        """A user's own notes (not project files), newest first, without their text."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT filename FROM uploaded_files WHERE conversation_id = ? ORDER BY id DESC", (conversation_id,)
+                "SELECT id, filename, length(content) AS stored_chars, total_chars FROM user_knowledge_files"
+                " WHERE user_id = ? AND workspace_id IS NULL ORDER BY id DESC LIMIT ?",
+                (user_id, limit),
             ).fetchall()
-        return [row["filename"] for row in rows]
+        return [{"source": "knowledge", **dict(row)} for row in rows]
 
-    def count_user_knowledge_files(self, user_id: int) -> int:
+    def can_read_document(self, source: str, file_id: int, conversation_id: str, user_id: int | None) -> bool:
+        """Whether someone who may open this chat may also open this file."""
         with self._connect() as conn:
-            return conn.execute("SELECT COUNT(*) FROM user_knowledge_files WHERE user_id = ?", (user_id,)).fetchone()[0]
+            chat = conn.execute("SELECT workspace_id FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+            if not chat:
+                return False
+            if source == "upload":
+                row = conn.execute(
+                    "SELECT c.id AS chat, c.workspace_id FROM uploaded_files f JOIN conversations c ON c.id = f.conversation_id"
+                    " WHERE f.id = ?",
+                    (file_id,),
+                ).fetchone()
+                if row and row["chat"] == conversation_id:
+                    return True
+            else:
+                row = conn.execute("SELECT user_id, workspace_id FROM user_knowledge_files WHERE id = ?", (file_id,)).fetchone()
+                if row and row["workspace_id"] is None:
+                    return user_id is not None and row["user_id"] == user_id  # a personal note, even if cited in a shared chat
+        return bool(row and row["workspace_id"] and row["workspace_id"] == chat["workspace_id"])
 
     def _hash_password(self, password: str, salt: str | None = None) -> str:
         chosen_salt = salt or secrets.token_hex(16)
@@ -1085,6 +1183,11 @@ class ChatStorage:
                     return False
             conn.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
             conn.execute("DELETE FROM user_profiles WHERE conversation_id = ?", (conversation_id,))
+            conn.execute(
+                "DELETE FROM document_chunks WHERE source = 'upload'"
+                " AND file_id IN (SELECT id FROM uploaded_files WHERE conversation_id = ?)",
+                (conversation_id,),
+            )
             conn.execute("DELETE FROM uploaded_files WHERE conversation_id = ?", (conversation_id,))
             result = conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
             return result.rowcount > 0
@@ -1102,6 +1205,7 @@ class ChatStorage:
                 "INSERT INTO user_knowledge_files (user_id, filename, content, workspace_id, total_chars) VALUES (?, ?, ?, ?, ?)",
                 (user_id, filename, content, workspace_id, total_chars),
             )
+            self._index_document(conn, "knowledge", int(cursor.lastrowid), filename, "", content)
             return int(cursor.lastrowid)
 
     def list_user_knowledge_files(self, user_id: int) -> list[dict]:
@@ -1120,20 +1224,14 @@ class ChatStorage:
             for row in rows
         ]
 
-    def get_user_knowledge_content(self, user_id: int) -> list[dict]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT id, filename, content, total_chars FROM user_knowledge_files WHERE user_id = ? ORDER BY id DESC LIMIT 10",
-                (user_id,),
-            ).fetchall()
-        return [{"id": row["id"], "filename": row["filename"], "content": row["content"], "total_chars": row["total_chars"]} for row in rows]
-
     def delete_user_knowledge_file(self, file_id: int, user_id: int) -> bool:
         with self._connect() as conn:
             cur = conn.execute(
                 "DELETE FROM user_knowledge_files WHERE id = ? AND user_id = ?",
                 (file_id, user_id),
             )
+            if cur.rowcount:
+                conn.execute("DELETE FROM document_chunks WHERE source = 'knowledge' AND file_id = ?", (file_id,))
             return cur.rowcount > 0
 
     # ------------------------------------------------------------------
@@ -1360,15 +1458,6 @@ class ChatStorage:
             ).fetchall()
         return [{"id": row["id"], "filename": row["filename"], "content": row["content"], "total_chars": row["total_chars"]} for row in rows]
 
-    def search_workspace_knowledge_content(self, workspace_id: str, query: str, limit: int = 4) -> list[dict]:
-        rows = self.get_workspace_knowledge_content(workspace_id)
-        return _rank_text_rows(
-            query,
-            rows,
-            lambda row: f"{row.get('filename', '')} {row.get('content', '')}",
-            top_k=limit,
-        )
-
     def list_workspace_uploaded_files(self, workspace_id: str, limit: int = 30) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -1386,12 +1475,3 @@ class ChatStorage:
                 (workspace_id, limit),
             ).fetchall()
         return [dict(row) for row in rows]
-
-    def search_workspace_uploaded_files(self, workspace_id: str, query: str, limit: int = 4) -> list[dict]:
-        rows = self.list_workspace_uploaded_files(workspace_id, limit=200)
-        return _rank_text_rows(
-            query,
-            rows,
-            lambda row: f"{row.get('filename', '')} {row.get('extracted_text', '')}",
-            top_k=limit,
-        )

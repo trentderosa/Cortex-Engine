@@ -786,6 +786,35 @@
       font-family: "Space Grotesk", system-ui, sans-serif;
     }
     .bubble-copy-btn:hover, .bubble-retry-btn:hover { background: var(--brand-soft); color: var(--ink); }
+    .cite-chip {
+      display: inline-block;
+      max-width: 100%;
+      margin: 0 2px;
+      padding: 0 8px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--brand-soft);
+      color: var(--ink);
+      font: inherit;
+      font-size: 12px;
+      line-height: 1.6;
+      text-align: left;
+      cursor: pointer;
+    }
+    .cite-chip:hover, .cite-chip[aria-expanded="true"] { border-color: var(--brand); }
+    .cite-chip:focus-visible, .cite-close:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+    .cite-panel {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--brand);
+      border-radius: 8px;
+      background: var(--pre-bg);
+    }
+    .cite-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+    .cite-close { border: none; background: none; color: var(--muted); font: inherit; cursor: pointer; padding: 0 4px; }
+    .cite-text mark { background: var(--brand-soft); color: inherit; border-radius: 3px; box-shadow: 0 0 0 2px var(--brand-soft); }
+    .cite-text { margin-top: 6px; max-height: 260px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
     .web-source-badge {
       display: inline-flex;
       align-items: center;
@@ -1293,6 +1322,88 @@
       }
     }
 
+    // Turn the source tags the server confirmed into buttons. Anything else in [brackets] stays plain text.
+    // File names and passages come from uploaded files, so they are only ever set with textContent.
+    function addCitations(content, chatId, messageId, citations) {
+      if (!chatId || !messageId || !citations?.length) return;
+      const groups = new Map();
+      for (const c of citations) groups.set(c.group, [...(groups.get(c.group) || []), c]);
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, {
+        acceptNode: (n) => (n.parentElement.closest("pre, code, a") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      });
+      const waiting = [...groups.values()];
+      let node = walker.nextNode();
+      while (node && waiting.length) {
+        // The earliest tag in this piece of text; ties go to the citation that comes first in the answer.
+        let at = -1, pick = -1;
+        waiting.forEach((group, i) => {
+          const found = node.data.indexOf(group[0].text);
+          if (found >= 0 && (at < 0 || found < at)) { at = found; pick = i; }
+        });
+        if (pick < 0) { node = walker.nextNode(); continue; }
+        const [group] = waiting.splice(pick, 1);
+        const tag = node.splitText(at);
+        const rest = tag.splitText(group[0].text.length);
+        const chips = document.createDocumentFragment();
+        for (const c of group) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "cite-chip";
+          chip.textContent = c.label;
+          chip.title = "Show the passage from the file";
+          chip.setAttribute("aria-expanded", "false");
+          chip.addEventListener("click", () => toggleCitation(content, chip, chatId, messageId, c));
+          chips.appendChild(chip);
+        }
+        walker.currentNode = rest;
+        tag.replaceWith(chips);
+        node = rest;
+      }
+    }
+
+    async function toggleCitation(content, chip, chatId, messageId, citation) {
+      const wasOpen = chip.getAttribute("aria-expanded") === "true";
+      const bubble = content.parentElement;
+      bubble.querySelector(".cite-panel")?.remove();
+      content.querySelectorAll('.cite-chip[aria-expanded="true"]').forEach((c) => c.setAttribute("aria-expanded", "false"));
+      if (wasOpen) return;
+      chip.setAttribute("aria-expanded", "true");
+      const panel = document.createElement("div");
+      panel.className = "cite-panel";
+      panel.setAttribute("role", "region");
+      panel.setAttribute("aria-label", "Cited passage");
+      const head = document.createElement("div");
+      head.className = "cite-head";
+      const title = document.createElement("span");
+      title.textContent = citation.label;
+      const close = document.createElement("button");
+      close.type = "button"; close.className = "cite-close"; close.textContent = "Close";
+      close.addEventListener("click", () => { panel.remove(); chip.setAttribute("aria-expanded", "false"); chip.focus(); });
+      head.append(title, close);
+      const passage = document.createElement("div");
+      passage.className = "cite-text";
+      passage.setAttribute("aria-live", "polite");
+      passage.textContent = "Loading…";
+      panel.append(head, passage);
+      content.after(panel);
+      try {
+        const res = await apiFetch(`/conversations/${encodeURIComponent(chatId)}/messages/${messageId}/citations/${citation.index}`);
+        const data = await res.json();
+        passage.textContent = res.ok ? data.text : (data.detail || "Could not load this passage.");
+        if (res.ok && data.mark) {
+          // Offsets count whole characters, so split by character, not by UTF-16 unit.
+          const chars = Array.from(data.text);
+          const mark = document.createElement("mark");
+          mark.textContent = chars.slice(data.mark[0], data.mark[1]).join("");
+          passage.replaceChildren(chars.slice(0, data.mark[0]).join(""), mark, chars.slice(data.mark[1]).join(""));
+          passage.scrollTop = mark.offsetTop - passage.offsetTop - 40;
+        }
+      } catch (_) {
+        passage.textContent = "Could not load this passage.";
+      }
+      panel.scrollIntoView({ block: "nearest" });
+    }
+
     function addBubble(text, role = "bot", extraClass = "") {
       const div = document.createElement("div");
       div.className = `bubble ${role} ${extraClass}`.trim();
@@ -1315,6 +1426,7 @@
       chatEl.appendChild(div);
       pruneChatIfNeeded();
       chatEl.scrollTop = chatEl.scrollHeight;
+      return content;
     }
 
     async function typeBubble(text, role = "bot", extraClass = "") {
@@ -1699,6 +1811,7 @@
         }
         const finalAnswer = finalPayload?.answer || builtAnswer || "No response generated.";
         revealBubbleContent(bubble, finalAnswer);
+        addCitations(bubble.content, finalPayload?.conversation_id, finalPayload?.message_id, finalPayload?.citations);
         if (finalPayload?.used_web_search) {
           const badge = document.createElement("span");
           badge.className = "web-source-badge";
@@ -1746,7 +1859,8 @@
         }
         chatEl.innerHTML = "";
         for (const msg of data.messages.slice(-60)) {
-          addBubble(msg.content, msg.role === "user" ? "user" : "bot");
+          const content = addBubble(msg.content, msg.role === "user" ? "user" : "bot");
+          addCitations(content, conversationId, msg.id, msg.citations);
         }
         addMeta("Conversation restored.");
         await refreshConversationList();

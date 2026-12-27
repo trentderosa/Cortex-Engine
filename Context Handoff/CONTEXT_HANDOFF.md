@@ -235,7 +235,7 @@ found a denial-of-service in the slide parser (under 1 KB of nested XML used 37s
 log leak; both fixed with tests. Qwen's drafts needed rewriting (its parser read no text from real
 decks), and its review findings did not hold up.
 
-### Attachment limit status: whole files reach the model, cuts are announced
+### Attachment limit status: whole files reach the model, cuts are announced (superseded by section 0.7)
 
 `gpt_project/core/attachments.py` (new) decides how much of each file goes in the prompt. Before, the model saw
 700 characters per file, silently.
@@ -300,6 +300,32 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   Render would override it. The lock needs 3.11 or newer.
 - Security updates no longer arrive on their own: regenerate with `--upgrade` now and then.
 
+## 0.7 Whole-document retrieval and citations (2026-12-26, branch `feature/document-retrieval-citations`)
+
+- **Splitting** (`core/documents.py`, new): every file becomes passages of at most 900 characters that know their PDF page, slide,
+  or part number (other files). Passages never cross a page or slide. They are offsets into the stored text, kept in the new
+  `document_chunks` table with their normalized words. Older uploads are indexed the first time a chat needs them. Ranking is
+  BM25 in plain Python: no embeddings, no network. (`retriever.py` still serves the repo's own `data/` notes.)
+- **Choosing** (`core/attachments.py`, rewritten): files that fit the budget go in whole; from longer ones the model gets the best
+  passages, their neighbours, pages the user names ("page 57", "the last slide"), and what the previous answer cited. A question
+  with no words in common ("summarize this") gets an even sample of the whole file. Budgets are unchanged (24,000 characters per
+  file locally, 16,000 hosted, 48,000 in total, and never more tokens than `OLLAMA_NUM_CTX` leaves). Partly shown files are
+  announced, so the model says it can't tell instead of "no".
+- **Searched:** the newest 20 files of the chat, plus up to 50 project files, attachments of the project's other chats and personal
+  notes (4,000,000 characters at most), which appear only when they match.
+- **Citations:** the model copies tags such as `[Simmer Proposal.pdf, p. 6]`. The server keeps only tags for passages it really
+  showed the model, saves them in `messages.citations`, and the UI turns them into buttons that open the passage, with the closest sentence highlighted, from
+  `GET /conversations/{id}/messages/{id}/citations/{n}`. That route repeats the chat and file access checks; a private note cited
+  in a shared project chat opens only for its owner. A tag for a page the model never saw stays plain text.
+- **Limits to know:** a button proves the passage exists and was shown, not that the model read it correctly. Matching is by
+  words, so a question phrased with none of the file's words can miss. 1,000,000 characters per file are kept (was 100,000);
+  **long files uploaded earlier must be uploaded again** to be searchable past the old cut. Scanned pages have no text (no OCR).
+- Word tables and headings are now extracted. `validate_workspace_memory.py` works again (its fake model lacked `provider`).
+- **Checks:** suite **610 passed**. Live with Qwen4 on a 60-page, 64,430-character PDF: asked for a figure that is only on page 58, with
+  similar figures on pages 12 and 33, it answered correctly in 3.3s and cited page 58; it also cited `[Deck.pptx, Slide 8]`, and for
+  something not in the file said it couldn't tell. Browser: buttons open the right passage, survive a reload, and hostile file names
+  show as text.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -346,14 +372,15 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 0. ~~Confirm the Render deploy~~ done: cortex-engine.com runs `main` in hosted mode since PR #4, and `/admin` works.
 1. ~~Pin dependencies~~ done, see section 0.6.
-2. Retrieval for long attachments: pick the passages relevant to the question instead of the first 24,000
-   characters. See "Attachment limit status". Also extract Word tables.
+2. ~~Retrieval for long attachments, Word tables~~ done, see section 0.7. Possible next step: local embeddings through Ollama, for
+   questions that use different words than the file.
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
 4. Re-run and document the four project-memory validator scenarios (section 7 item 3).
 5. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-26 (l)**: Whole-document retrieval and clickable citations. Suite 610 passed. See section 0.7. `privacy.html` updated.
 - **2026-12-26 (k)**: Dependencies pinned (`requirements.in` + locked `requirements.txt`). Suite 535 passed. See section 0.6.
 - **2026-12-26 (j)**: Fixed the Render startup failure: `httpx` and `pydantic` added to `requirements.txt`, with a test that
   checks imports against that file. Suite 532 passed. See section 0.5.
