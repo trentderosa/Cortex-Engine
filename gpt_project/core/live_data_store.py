@@ -1,24 +1,22 @@
 import json
-import sqlite3
 from pathlib import Path
 
-from .config import DB_PATH
+from .database import open_database
 
 
 class LiveDataStore:
-    def __init__(self, db_path: Path = DB_PATH):
-        self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, db_path: Path | None = None, database_url: str | None = None):
+        self.db = open_database(db_path, database_url)
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self):
+        return self.db.connect()
 
     def _init_db(self) -> None:
         with self._connect() as conn:
-            conn.execute(
+            self.db.begin_schema_change(conn)
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS live_data (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -27,7 +25,7 @@ class LiveDataStore:
                     payload TEXT NOT NULL,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
-                """
+                """,
             )
 
     def upsert_snapshot(self, source_type: str, source_key: str, payload: dict) -> None:
@@ -61,7 +59,7 @@ class LiveDataStore:
                 SELECT source_key, payload, created_at
                 FROM live_data
                 WHERE source_type = ?
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, id DESC
                 LIMIT ?
                 """,
                 (source_type, limit),

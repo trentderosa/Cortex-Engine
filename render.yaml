@@ -33,6 +33,9 @@ services:
         sync: false
       - key: APP_BASE_URL
         value: https://cortex-engine.com
+      # Postgres URL. Without it (or a paid persistent disk) every deploy and spin-down erases all accounts and chats.
+      - key: DATABASE_URL
+        sync: false
       - key: DB_PATH
         value: /var/data/gpt_project.db
       - key: CREATOR_EMAIL

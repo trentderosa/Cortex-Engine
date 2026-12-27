@@ -42,6 +42,7 @@ from .core.config import (
     KNOWLEDGE_DIR,
     LIVE_UPDATES_ENABLED,
     LLM_SETTINGS,
+    database_warning,
     TAVILY_API_KEY,
     WEB_DIR,
     WEB_SEARCH_PROVIDER,
@@ -86,6 +87,9 @@ if allowed_origins:
         allow_headers=["Authorization", "Content-Type"],
     )
 
+_database_warning = database_warning(os.environ, LLM_SETTINGS.local_only)
+if _database_warning:
+    logger.warning("CORTEX_ENGINE_WARNING: %s", _database_warning)
 storage = ChatStorage()
 live_store = LiveDataStore()
 chunks = load_knowledge_chunks(KNOWLEDGE_DIR)
@@ -649,10 +653,24 @@ def _token_from_request(request: Request) -> str | None:
 
 
 def _current_user(request: Request) -> dict | None:
+    """The signed-in user, or None for a guest who sent no session.
+
+    A session that has ended is a 401 and never a guest: the page still looks signed in, so the chat would be saved
+    without an owner and the history would come back empty with no explanation.
+    """
     token = _token_from_request(request)
     if not token:
         return None
     user = storage.get_user_by_token(token, max_age_days=SESSION_ABSOLUTE_MAX_DAYS)
+    if not user:
+        # Forget the dead cookie, so the browser can go on as a guest or sign in again.
+        expired = Response()
+        _clear_session_cookie(expired)
+        raise HTTPException(
+            status_code=401,
+            detail="Your session has ended. Sign in again to see and save your chats.",
+            headers={"Set-Cookie": expired.headers["set-cookie"]},
+        )
     user = _sync_creator_user_record(user, context="session")
     if user and SESSION_SLIDING_RENEWAL:
         storage.touch_session(token, ttl_days=SESSION_TTL_DAYS)
@@ -1158,6 +1176,7 @@ def health() -> dict:
         "local_only": LLM_SETTINGS.local_only,
         "llm_provider": llm.provider,
         "llm_model": llm.model,
+        "database": "postgres" if storage.db.is_postgres else "sqlite",
         "live_updates_enabled": LIVE_UPDATES_ENABLED,
         "knowledge_chunks": len(chunks),
         "web_search_provider": WEB_SEARCH_PROVIDER,
@@ -2004,6 +2023,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             yield f"event: meta\ndata: {json.dumps({'conversation_id': result.conversation_id})}\n\n"
             payload = {
                 "conversation_id": result.conversation_id,
+                "workspace_id": result.workspace_id,
                 "answer": result.answer,
                 "retrieved_sources": result.retrieved_sources,
                 "web_results": result.web_results,
@@ -2093,9 +2113,14 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             logger.error("chat_stream_failure type=%s partial=%s", type(exc).__name__, sent_content)
             yield _sse_error(GENERIC_SERVER_ERROR, 503, sent_content)
             return
-        user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
         citations = find_citations(final_answer, files.passages)
-        assistant_message_id = storage.add_message(conversation_id, "assistant", final_answer, citations)
+        try:
+            user_message_id = storage.add_message(conversation_id, "user", sanitized_message)
+            assistant_message_id = storage.add_message(conversation_id, "assistant", final_answer, citations)
+        except Exception:
+            logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
+            yield _sse_error("This answer could not be saved to your history. Please try again.", 503, sent_content)
+            return
         storage.upsert_user_profile(conversation_id, final_profile)
         if user:
             storage.upsert_user_memory(int(user["id"]), final_profile)

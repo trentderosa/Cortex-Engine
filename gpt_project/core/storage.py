@@ -1,4 +1,3 @@
-import sqlite3
 import uuid
 import json
 import re
@@ -10,7 +9,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter
 
-from .config import DB_PATH
+from .database import TIMESTAMP_FORMAT, open_database, utc_timestamp
 from .documents import Chunk, chunk_document
 
 
@@ -51,19 +50,29 @@ def _rank_text_rows(query: str, rows: list[dict], text_getter, top_k: int = 5) -
 
 
 class ChatStorage:
-    def __init__(self, db_path: Path = DB_PATH):
-        self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+    """Accounts, sessions, chats, files and usage. With no arguments, uses the configured database.
+
+    Queries are written in SQLite's dialect and also run on Postgres (see database.py), so avoid SQL that only one has.
+    """
+
+    def __init__(self, db_path: Path | None = None, database_url: str | None = None):
+        self.db = open_database(db_path, database_url)
+        self.db_path = getattr(self.db, "path", None)  # None on Postgres
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self):
+        return self.db.connect()
+
+    @staticmethod
+    def _insert(conn, sql: str, params: tuple) -> int:
+        """Run an INSERT and return the new row's id."""
+        return int(conn.execute(f"{sql} RETURNING id", params).fetchall()[0][0])
 
     def _init_db(self) -> None:
         with self._connect() as conn:
-            conn.execute(
+            self.db.begin_schema_change(conn)
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS conversations (
                     id TEXT PRIMARY KEY,
@@ -72,7 +81,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,7 +94,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS user_profiles (
                     conversation_id TEXT PRIMARY KEY,
@@ -94,7 +105,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS uploaded_files (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,7 +119,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,7 +133,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS user_sessions (
                     token TEXT PRIMARY KEY,
@@ -131,7 +145,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS usage_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,7 +157,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS user_memory (
                     user_id INTEGER PRIMARY KEY,
@@ -152,7 +168,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS user_knowledge_files (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,7 +181,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS password_reset_tokens (
                     token TEXT PRIMARY KEY,
@@ -175,7 +193,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS workspaces (
                     id TEXT PRIMARY KEY,
@@ -186,7 +205,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS workspace_members (
                     workspace_id TEXT NOT NULL,
@@ -199,7 +219,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS workspace_memory_items (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -220,7 +241,8 @@ class ChatStorage:
                 )
                 """
             )
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS workspace_memory_summaries (
                     workspace_id TEXT PRIMARY KEY,
@@ -232,43 +254,26 @@ class ChatStorage:
                 )
                 """
             )
-            # Additive migration: add workspace_id to user_knowledge_files (NULL = personal file)
-            knowledge_columns = {
-                row["name"]
-                for row in conn.execute("PRAGMA table_info(user_knowledge_files)").fetchall()
-            }
-            if "workspace_id" not in knowledge_columns:
-                conn.execute(
-                    "ALTER TABLE user_knowledge_files ADD COLUMN workspace_id TEXT REFERENCES workspaces(id)"
-                )
-            # Full length of the extracted text, which may be longer than what is stored (NULL = unknown).
-            for table in ("uploaded_files", "user_knowledge_files"):
-                if "total_chars" not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}:
-                    try:
-                        conn.execute(f"ALTER TABLE {table} ADD COLUMN total_chars INTEGER")
-                    except sqlite3.OperationalError as exc:  # the API and worker can start at the same moment
-                        if "duplicate column" not in str(exc):
-                            raise
-            columns = {
-                row["name"]
-                for row in conn.execute("PRAGMA table_info(conversations)").fetchall()
-            }
-            if "user_id" not in columns:
-                conn.execute("ALTER TABLE conversations ADD COLUMN user_id INTEGER")
-            if "title" not in columns:
-                conn.execute("ALTER TABLE conversations ADD COLUMN title TEXT")
-            if "workspace_id" not in columns:
-                conn.execute("ALTER TABLE conversations ADD COLUMN workspace_id TEXT REFERENCES workspaces(id)")
-            user_columns = {
-                row["name"]
-                for row in conn.execute("PRAGMA table_info(users)").fetchall()
-            }
-            if "stripe_customer_id" not in user_columns:
-                conn.execute("ALTER TABLE users ADD COLUMN stripe_customer_id TEXT")
-            if "stripe_subscription_id" not in user_columns:
-                conn.execute("ALTER TABLE users ADD COLUMN stripe_subscription_id TEXT")
+            # Columns added after the first release.
+            for table, column, definition in (
+                ("user_knowledge_files", "workspace_id", "TEXT REFERENCES workspaces(id)"),  # NULL = personal file
+                # Full length of the extracted text, which may be longer than what is stored (NULL = unknown).
+                ("uploaded_files", "total_chars", "INTEGER"),
+                ("user_knowledge_files", "total_chars", "INTEGER"),
+                ("conversations", "user_id", "INTEGER"),
+                ("conversations", "title", "TEXT"),
+                ("conversations", "workspace_id", "TEXT REFERENCES workspaces(id)"),
+                ("users", "stripe_customer_id", "TEXT"),
+                ("users", "stripe_subscription_id", "TEXT"),
+                ("messages", "citations", "TEXT"),
+                # Which model answered each prompt (NULL = recorded before this was tracked).
+                ("usage_events", "provider", "TEXT"),
+                ("usage_events", "model", "TEXT"),
+            ):
+                self.db.add_column(conn, table, column, definition)
             # Passages of uploaded files. The text itself stays in the file's own row.
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS document_chunks (
                     source TEXT NOT NULL, -- 'upload' = uploaded_files, 'knowledge' = user_knowledge_files
@@ -283,22 +288,9 @@ class ChatStorage:
                 )
                 """
             )
-            if "citations" not in {row["name"] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}:
-                try:
-                    conn.execute("ALTER TABLE messages ADD COLUMN citations TEXT")
-                except sqlite3.OperationalError as exc:  # the API and worker can start at the same moment
-                    if "duplicate column" not in str(exc):
-                        raise
-            # Which model answered each prompt (NULL = recorded before this was tracked).
-            for column in ("provider", "model"):
-                if column not in {row["name"] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()}:
-                    try:
-                        conn.execute(f"ALTER TABLE usage_events ADD COLUMN {column} TEXT")
-                    except sqlite3.OperationalError as exc:  # the API and worker can start at the same moment
-                        if "duplicate column" not in str(exc):
-                            raise
             # Signed-out prompts: a count per model, with nothing that identifies the sender.
-            conn.execute(
+            self.db.create(
+                conn,
                 """
                 CREATE TABLE IF NOT EXISTS anonymous_prompt_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -354,11 +346,11 @@ class ChatStorage:
 
     def add_message(self, conversation_id: str, role: str, content: str, citations: list[dict] | None = None) -> int:
         with self._connect() as conn:
-            cursor = conn.execute(
+            return self._insert(
+                conn,
                 "INSERT INTO messages (conversation_id, role, content, citations) VALUES (?, ?, ?, ?)",
                 (conversation_id, role, content, json.dumps(citations) if citations else None),
             )
-            return int(cursor.lastrowid)
 
     def get_cited_messages(self, conversation_id: str) -> list[dict]:
         """Messages for display, with ids and citations. get_messages() is what goes to the model."""
@@ -443,7 +435,9 @@ class ChatStorage:
                 ) AS last_message_at
             FROM conversations c
             {where_clause}
-            ORDER BY COALESCE(last_message_at, c.created_at) DESC
+            ORDER BY
+                COALESCE((SELECT MAX(m3.created_at) FROM messages m3 WHERE m3.conversation_id = c.id), c.created_at) DESC,
+                COALESCE((SELECT MAX(m4.id) FROM messages m4 WHERE m4.conversation_id = c.id), 0) DESC
             LIMIT ?
         """
         clauses: list[str] = []
@@ -480,7 +474,7 @@ class ChatStorage:
                 )
             return items
 
-    def _build_conversation_preview(self, conn: sqlite3.Connection, conversation_id: str) -> str:
+    def _build_conversation_preview(self, conn, conversation_id: str) -> str:
         rows = conn.execute(
             """
             SELECT role, content
@@ -540,7 +534,7 @@ class ChatStorage:
                 VALUES (?, ?)
                 ON CONFLICT(conversation_id) DO UPDATE SET
                     profile_json = excluded.profile_json,
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = excluded.updated_at
                 """,
                 (conversation_id, payload),
             )
@@ -554,26 +548,27 @@ class ChatStorage:
         total_chars: int | None = None,
     ) -> int:
         with self._connect() as conn:
-            cursor = conn.execute(
+            file_id = self._insert(
+                conn,
                 """
                 INSERT INTO uploaded_files (conversation_id, filename, media_type, extracted_text, total_chars)
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (conversation_id, filename, media_type, extracted_text, total_chars),
             )
-            self._index_document(conn, "upload", int(cursor.lastrowid), filename, media_type, extracted_text)
-            return int(cursor.lastrowid)
+            self._index_document(conn, "upload", file_id, filename, media_type, extracted_text)
+            return file_id
 
     _FILE_TABLES = {"upload": ("uploaded_files", "extracted_text"), "knowledge": ("user_knowledge_files", "content")}
 
     def _index_document(
-        self, conn: sqlite3.Connection, source: str, file_id: int, filename: str, media_type: str, text: str
+        self, conn, source: str, file_id: int, filename: str, media_type: str, text: str
     ) -> list[Chunk]:
         chunks = chunk_document(filename, media_type, text)
-        # OR IGNORE: two questions can index the same older file at once.
+        # DO NOTHING: two questions can index the same older file at once.
         conn.executemany(
-            "INSERT OR IGNORE INTO document_chunks (source, file_id, ordinal, kind, number, start_char, end_char, terms)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO document_chunks (source, file_id, ordinal, kind, number, start_char, end_char, terms)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             [(source, file_id, c.ordinal, c.kind, c.number, c.start, c.end, c.terms) for c in chunks],
         )
         return chunks
@@ -687,11 +682,11 @@ class ChatStorage:
             if exists:
                 raise ValueError("Email is already registered.")
             password_hash = self._hash_password(password)
-            cur = conn.execute(
+            user_id = self._insert(
+                conn,
                 "INSERT INTO users (email, password_hash, plan) VALUES (?, ?, ?)",
                 (normalized, password_hash, plan),
             )
-            user_id = int(cur.lastrowid)
             row = conn.execute(
                 "SELECT id, email, plan, stripe_customer_id, stripe_subscription_id, created_at FROM users WHERE id = ?",
                 (user_id,),
@@ -719,11 +714,11 @@ class ChatStorage:
                 )
                 user_id = int(existing["id"])
             else:
-                cur = conn.execute(
+                user_id = self._insert(
+                    conn,
                     "INSERT INTO users (email, password_hash, plan) VALUES (?, ?, 'creator')",
                     (normalized, password_hash),
                 )
-                user_id = int(cur.lastrowid)
             row = conn.execute(
                 "SELECT id, email, plan, stripe_customer_id, stripe_subscription_id, created_at FROM users WHERE id = ?",
                 (user_id,),
@@ -812,18 +807,18 @@ class ChatStorage:
                 return None
             user_id = int(row["id"])
             token = secrets.token_urlsafe(40)
-            expires_at = datetime.now(timezone.utc) + timedelta(minutes=max(ttl_minutes, 5))
+            expires_at = utc_timestamp(timedelta(minutes=max(ttl_minutes, 5)))
             conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ?", (user_id,))
             conn.execute(
                 "INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES (?, ?, ?)",
-                (token, user_id, expires_at.strftime("%Y-%m-%d %H:%M:%S")),
+                (token, user_id, expires_at),
             )
             return token
 
     def reset_password_with_token(self, token: str, new_password: str) -> bool:
         if len(new_password or "") < 8:
             return False
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        now = utc_timestamp()
         with self._connect() as conn:
             row = conn.execute(
                 """
@@ -862,21 +857,21 @@ class ChatStorage:
 
     def create_session(self, user_id: int, ttl_days: int = 180) -> str:
         token = secrets.token_urlsafe(48)
-        expires_at = datetime.now(timezone.utc) + timedelta(days=max(ttl_days, 1))
+        expires_at = utc_timestamp(timedelta(days=max(ttl_days, 1)))
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO user_sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
-                (token, user_id, expires_at.strftime("%Y-%m-%d %H:%M:%S")),
+                (token, user_id, expires_at),
             )
         return token
 
     def get_user_by_token(self, token: str, max_age_days: int | None = None) -> dict | None:
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        now = utc_timestamp()
         age_clause = ""
         params: list[object] = [token, now]
         if max_age_days is not None:
-            age_clause = " AND s.created_at >= datetime('now', ?)"
-            params.append(f"-{max(max_age_days, 1)} days")
+            age_clause = " AND s.created_at >= ?"
+            params.append(utc_timestamp(-timedelta(days=max(max_age_days, 1))))
         with self._connect() as conn:
             row = conn.execute(
                 f"""
@@ -925,15 +920,15 @@ class ChatStorage:
             return int(cur.rowcount or 0)
 
     def touch_session(self, token: str, ttl_days: int = 180) -> bool:
-        new_expiry = datetime.now(timezone.utc) + timedelta(days=max(ttl_days, 1))
+        new_expiry = utc_timestamp(timedelta(days=max(ttl_days, 1)))
         with self._connect() as conn:
             cur = conn.execute(
                 """
                 UPDATE user_sessions
                 SET expires_at = ?
-                WHERE token = ? AND expires_at > datetime('now')
+                WHERE token = ? AND expires_at > ?
                 """,
-                (new_expiry.strftime("%Y-%m-%d %H:%M:%S"), token),
+                (new_expiry, token, utc_timestamp()),
             )
             return cur.rowcount > 0
 
@@ -965,9 +960,9 @@ class ChatStorage:
                 FROM usage_events
                 WHERE user_id = ?
                   AND event_type = ?
-                  AND created_at >= datetime('now', '-1 hour')
+                  AND created_at >= ?
                 """,
-                (user_id, event_type),
+                (user_id, event_type, utc_timestamp(-timedelta(hours=1))),
             ).fetchone()
         return int(row["cnt"] if row else 0)
 
@@ -993,7 +988,7 @@ class ChatStorage:
                 VALUES (?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     profile_json = excluded.profile_json,
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = excluded.updated_at
                 """,
                 (user_id, payload),
             )
@@ -1071,8 +1066,9 @@ class ChatStorage:
                 """
                 SELECT COUNT(DISTINCT user_id) AS cnt
                 FROM usage_events
-                WHERE created_at >= datetime('now', '-24 hour')
-                """
+                WHERE created_at >= ?
+                """,
+                (utc_timestamp(-timedelta(hours=24)),),
             ).fetchone()["cnt"]
             plan_rows = conn.execute(
                 "SELECT plan, COUNT(1) AS cnt FROM users GROUP BY plan ORDER BY plan ASC"
@@ -1093,22 +1089,22 @@ class ChatStorage:
         Windows are rolling: the last 24 hours, 7 days and 30 days.
         """
         now = datetime.now(timezone.utc)
-        cutoffs = tuple((now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S") for days in (1, 7, 30))
+        cutoffs = tuple((now - timedelta(days=days)).strftime(TIMESTAMP_FORMAT) for days in (1, 7, 30))
         windows = ("today", "7d", "30d")
         creator_email = (creator_email or "").strip().lower()
 
-        def counts(row: sqlite3.Row) -> dict:
+        def counts(row) -> dict:
             return {name: int(row[index] or 0) for index, name in enumerate(windows)}
 
-        def plan_of(row: sqlite3.Row) -> str:
+        def plan_of(row) -> str:
             if creator_email and row["email"] == creator_email:
                 return "creator"
             plan = (row["plan"] or "").strip().lower()
             return plan if plan in ("pro5", "pro10", "creator") else "free"
 
-        in_windows = "SUM(created_at >= ?), SUM(created_at >= ?), SUM(created_at >= ?)"
+        in_windows = ", ".join(["COUNT(CASE WHEN created_at >= ? THEN 1 END)"] * 3)
         with self._connect() as conn:
-            conn.execute("BEGIN")  # one snapshot, so the totals agree with each other
+            self.db.begin_snapshot(conn)  # one snapshot, so the totals agree with each other
             users = conn.execute("SELECT email, plan, created_at FROM users ORDER BY created_at DESC, id DESC").fetchall()
             new_users = counts(conn.execute(f"SELECT {in_windows} FROM users", cutoffs).fetchone())
             active = conn.execute(
@@ -1129,10 +1125,10 @@ class ChatStorage:
                     SELECT provider, model, created_at FROM usage_events WHERE event_type = 'chat_input'
                     UNION ALL
                     SELECT provider, model, created_at FROM anonymous_prompt_events
-                )
+                ) AS prompts
                 WHERE created_at >= ?
                 GROUP BY provider, model
-                ORDER BY 3 DESC, provider, model
+                ORDER BY 3 DESC, COALESCE(provider, ''), COALESCE(model, '')
                 """,
                 (*cutoffs, cutoffs[-1]),
             ).fetchall()
@@ -1201,12 +1197,13 @@ class ChatStorage:
         total_chars: int | None = None,
     ) -> int:
         with self._connect() as conn:
-            cursor = conn.execute(
+            file_id = self._insert(
+                conn,
                 "INSERT INTO user_knowledge_files (user_id, filename, content, workspace_id, total_chars) VALUES (?, ?, ?, ?, ?)",
                 (user_id, filename, content, workspace_id, total_chars),
             )
-            self._index_document(conn, "knowledge", int(cursor.lastrowid), filename, "", content)
-            return int(cursor.lastrowid)
+            self._index_document(conn, "knowledge", file_id, filename, "", content)
+            return file_id
 
     def list_user_knowledge_files(self, user_id: int) -> list[dict]:
         with self._connect() as conn:
@@ -1338,7 +1335,8 @@ class ChatStorage:
     ) -> int:
         payload = json.dumps(list(keywords or []), ensure_ascii=True)
         with self._connect() as conn:
-            cursor = conn.execute(
+            return self._insert(
+                conn,
                 """
                 INSERT INTO workspace_memory_items (
                     workspace_id, user_id, source_conversation_id, source_message_id,
@@ -1358,7 +1356,6 @@ class ChatStorage:
                     float(max(min(importance, 1.0), 0.0)),
                 ),
             )
-            return int(cursor.lastrowid)
 
     def list_workspace_memory_items(self, workspace_id: str, limit: int = 20) -> list[dict]:
         with self._connect() as conn:
@@ -1425,7 +1422,7 @@ class ChatStorage:
                 ON CONFLICT(workspace_id) DO UPDATE SET
                     summary_text = excluded.summary_text,
                     last_conversation_id = excluded.last_conversation_id,
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = excluded.updated_at
                 """,
                 (workspace_id, (summary_text or "").strip()[:3000], last_conversation_id),
             )
