@@ -307,6 +307,7 @@ class OllamaBackend:
 # OpenAI (hosted, opt-in only: LOCAL_ONLY=false and LLM_PROVIDER=openai)
 # ---------------------------------------------------------------------------------------------
 OPENAI_MODELS = ("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1")
+IMAGE_MODEL = "gpt-image-1"
 
 
 class OpenAIBackend:
@@ -395,7 +396,7 @@ class OpenAIBackend:
 
     def generate_image(self, prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
         try:
-            response = self._client.images.generate(model="gpt-image-1", prompt=prompt, size=size, quality=quality)
+            response = self._client.images.generate(model=IMAGE_MODEL, prompt=prompt, size=size, quality=quality)
         except self._openai.OpenAIError as exc:
             raise self._map(exc) from exc
         b64 = response.data[0].b64_json

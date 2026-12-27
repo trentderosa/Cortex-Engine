@@ -17,10 +17,7 @@ explicitly enables an external API or web search.
 - Hosted LLMs and web search are explicit, visible, per-user opt-ins; each message records the
   `provider`/`model` that produced it.
 - This **resolves the "privacy / local-only unspecified" question** in sections 5 and 8.
-- **Gap to close:** the current backend is built on the OpenAI SDK
-  (`gpt_project/core/llm_wrapper.py`), and `render.yaml` deploys to Render with
-  `OPENAI_API_KEY`. Nothing is wired to Ollama yet. Ollama's OpenAI-compatible endpoint
-  (`http://localhost:11434/v1`) is the likely low-churn path; to be designed before coding.
+- The Ollama backend landed in PR #2 (section 0.3). Render stays on OpenAI as an explicit hosted mode.
 - Coding team: Claude = Lead/Architect/final Reviewer; local Ollama `qwen4:35b-a3b` workers
   via `scripts/local_team.py --role coder|tester|reviewer` (**live 2026-12-26**; invocation in
   root `CLAUDE.md` section 3).
@@ -260,7 +257,26 @@ decks), and its review findings did not hold up.
 29 deliberate breakages, all caught. Live with Qwen4: a 6-slide deck and a 6-page PDF answered from their last slide
 and section; for a fact past the cut in a 158,519-character PDF it said it couldn't tell instead of "no".
 
-## 0.1 Verified checkout state (2026-12-26, macOS)
+## 0.4 Creator admin dashboard (2026-12-26, branch `feature/creator-admin-dashboard`)
+
+- **Pages:** `GET /admin` (`web/admin.html`) and `GET /api/admin/metrics`. The sidebar shows an Admin button when `/auth/me`
+  says `is_admin`.
+- **Access:** `_require_creator` in `api.py` guards those and the older `/admin/stats` and `/admin/users/plan`: 401 signed out,
+  403 for any account other than `CREATOR_EMAIL`. A "creator" plan in the database gives unlimited use but no longer admin
+  access. `CREATOR_PASSWORD` (8+ characters) must be set too, or nobody gets in. Password reset is refused for the creator email.
+  Guard any new admin route with `dependencies=[Depends(_require_creator)]`; a test checks every route under `/admin` and `/api/admin`.
+- **Numbers:** `ChatStorage.admin_metrics` reads only `users`, `usage_events` and `anonymous_prompt_events`; a test fails if it
+  touches message, title or file columns. Periods are rolling 24 hours, 7 days and 30 days. An active user is a signed-in
+  account that sent a prompt. Prompts that ended in an error are included.
+- **New data:** `usage_events` gained `provider` and `model` (empty for older prompts, shown as "Not recorded"). Signed-out prompts
+  are counted per model in `anonymous_prompt_events`, with no IP, session or conversation. Both are added at startup.
+- **Fixed on the way:** `/image` sent through `/chat/stream` used two prompts of the hourly limit; it now uses one.
+- **Checks:** suite **530 passed**; 15 deliberate breakages, all caught. In a browser with a seeded throwaway database: 401 signed out,
+  403 for a normal account, button only for the creator, an email containing HTML shown as text, requests to 127.0.0.1 only.
+- **Local team:** Qwen's metrics draft compared the plan to the creator's email and left signed-out prompts out of the model table;
+  its test draft was replaced. Its review blocker (image requests skip the rate limiter) was wrong: `chat()` checks it first.
+
+## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
   ahead/behind. Latest commit `a179c1d Add pytest config and tests`, so **the pytest scaffold
@@ -304,6 +320,9 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Next priorities (current; supersedes section 7 items 1–2)
 
+0. Confirm that Render deployed `main`. More than 10 minutes after PR #2 merged, cortex-engine.com was up but still on the old
+   version (`/health` had no `local_only` field). Check the Render dashboard for a failed or manual-only deploy. The service needs
+   `LOCAL_ONLY=false` and `LLM_PROVIDER=openai`. The privacy page doesn't mention the new per-model prompt counts yet.
 1. Pin dependencies: `requirements.txt` is all `>=` ranges. Generate a lock
    (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
    resolve the same versions.
@@ -315,6 +334,8 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
+- **2026-12-26 (i)**: PR #2 merged to `main` (squash). Auto-merge rule added to `CLAUDE.md` section 4. Creator-only admin
+  dashboard added. Suite 530 passed. See section 0.4.
 - **2026-12-26 (h)**: Attachment limit raised from 700 to 24,000 characters (16,000 hosted), sized to the model's window, with
   every cut announced. `.claude/settings.local.json` is ignored by git (personal permissions). Suite 475 passed.
 - **2026-12-26 (g)**: Wrap-up commit: unlimited local use without billing buttons, creator session fix,

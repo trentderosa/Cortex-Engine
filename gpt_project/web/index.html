@@ -848,6 +848,7 @@
           <button id="upgradePro10Btn" type="button">Upgrade $10</button>
           <button id="manageBillingBtn" type="button">Manage Billing</button>
         </div>
+        <a id="adminLink" class="auth-secondary" href="/admin" style="display:none;text-align:center;text-decoration:none;">Admin</a>
         <button id="logoutBtn" type="button" class="btn" style="display:none;padding:8px 10px;">Logout</button>
         <div id="authStatus" class="auth-user">Not logged in.</div>
       </div>
@@ -953,6 +954,7 @@
     const resetNewPasswordEl = document.getElementById("resetNewPassword");
     const resetPasswordBtnEl = document.getElementById("resetPasswordBtn");
     const logoutBtnEl = document.getElementById("logoutBtn");
+    const adminLinkEl = document.getElementById("adminLink");
     const planActionsEl = document.getElementById("planActions");
     const upgradePro5BtnEl = document.getElementById("upgradePro5Btn");
     const upgradePro10BtnEl = document.getElementById("upgradePro10Btn");
@@ -1235,6 +1237,7 @@
       resetNewPasswordEl.style.display = !loggedIn && directResetEnabled ? "" : "none";
       resetPasswordBtnEl.style.display = !loggedIn && directResetEnabled ? "" : "none";
       logoutBtnEl.style.display = loggedIn ? "" : "none";
+      adminLinkEl.style.display = currentUser?.is_admin ? "" : "none"; // the server checks access itself
       // Billing exists only on the hosted service.
       const billingAvailable = !!authRuntime && !authRuntime.local_only;
       planActionsEl.style.display = loggedIn && !isCreator && billingAvailable ? "" : "none";

@@ -266,6 +266,27 @@ class ChatStorage:
                 conn.execute("ALTER TABLE users ADD COLUMN stripe_customer_id TEXT")
             if "stripe_subscription_id" not in user_columns:
                 conn.execute("ALTER TABLE users ADD COLUMN stripe_subscription_id TEXT")
+            # Which model answered each prompt (NULL = recorded before this was tracked).
+            for column in ("provider", "model"):
+                if column not in {row["name"] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()}:
+                    try:
+                        conn.execute(f"ALTER TABLE usage_events ADD COLUMN {column} TEXT")
+                    except sqlite3.OperationalError as exc:  # the API and worker can start at the same moment
+                        if "duplicate column" not in str(exc):
+                            raise
+            # Signed-out prompts: a count per model, with nothing that identifies the sender.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS anonymous_prompt_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    provider TEXT,
+                    model TEXT,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            for table in ("usage_events", "anonymous_prompt_events"):
+                conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_created_at ON {table}(created_at)")
 
     def create_conversation(self, user_id: int | None = None, workspace_id: str | None = None) -> str:
         conversation_id = str(uuid.uuid4())
@@ -818,11 +839,24 @@ class ChatStorage:
             )
             return cur.rowcount > 0
 
-    def record_usage_event(self, user_id: int, event_type: str = "chat_input") -> None:
+    def record_usage_event(
+        self,
+        user_id: int,
+        event_type: str = "chat_input",
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> None:
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO usage_events (user_id, event_type) VALUES (?, ?)",
-                (user_id, event_type),
+                "INSERT INTO usage_events (user_id, event_type, provider, model) VALUES (?, ?, ?, ?)",
+                (user_id, event_type, provider, model),
+            )
+
+    def record_anonymous_prompt(self, provider: str | None = None, model: str | None = None) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO anonymous_prompt_events (provider, model) VALUES (?, ?)",
+                (provider, model),
             )
 
     def usage_count_last_hour(self, user_id: int, event_type: str = "chat_input") -> int:
@@ -952,6 +986,85 @@ class ChatStorage:
             "messages_total": int(messages_total or 0),
             "active_users_last_24h": int(active_last_24h or 0),
             "plans": plans,
+        }
+
+    def admin_metrics(self, creator_email: str = "", signup_limit: int = 25) -> dict:
+        """Usage totals for the creator dashboard.
+
+        Counts and account metadata only. Never select message, title, memory or file columns here.
+        Windows are rolling: the last 24 hours, 7 days and 30 days.
+        """
+        now = datetime.now(timezone.utc)
+        cutoffs = tuple((now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S") for days in (1, 7, 30))
+        windows = ("today", "7d", "30d")
+        creator_email = (creator_email or "").strip().lower()
+
+        def counts(row: sqlite3.Row) -> dict:
+            return {name: int(row[index] or 0) for index, name in enumerate(windows)}
+
+        def plan_of(row: sqlite3.Row) -> str:
+            if creator_email and row["email"] == creator_email:
+                return "creator"
+            plan = (row["plan"] or "").strip().lower()
+            return plan if plan in ("pro5", "pro10", "creator") else "free"
+
+        in_windows = "SUM(created_at >= ?), SUM(created_at >= ?), SUM(created_at >= ?)"
+        with self._connect() as conn:
+            conn.execute("BEGIN")  # one snapshot, so the totals agree with each other
+            users = conn.execute("SELECT email, plan, created_at FROM users ORDER BY created_at DESC, id DESC").fetchall()
+            new_users = counts(conn.execute(f"SELECT {in_windows} FROM users", cutoffs).fetchone())
+            active = conn.execute(
+                """
+                SELECT COUNT(DISTINCT CASE WHEN created_at >= ? THEN user_id END),
+                       COUNT(DISTINCT CASE WHEN created_at >= ? THEN user_id END),
+                       COUNT(DISTINCT user_id)
+                FROM usage_events
+                WHERE event_type = 'chat_input' AND created_at >= ?
+                """,
+                cutoffs,
+            ).fetchone()
+            anonymous = counts(conn.execute(f"SELECT {in_windows} FROM anonymous_prompt_events", cutoffs).fetchone())
+            model_rows = conn.execute(
+                f"""
+                SELECT {in_windows}, provider, model
+                FROM (
+                    SELECT provider, model, created_at FROM usage_events WHERE event_type = 'chat_input'
+                    UNION ALL
+                    SELECT provider, model, created_at FROM anonymous_prompt_events
+                )
+                WHERE created_at >= ?
+                GROUP BY provider, model
+                ORDER BY 3 DESC, provider, model
+                """,
+                (*cutoffs, cutoffs[-1]),
+            ).fetchall()
+
+        by_model = [{"provider": row["provider"], "model": row["model"], **counts(row)} for row in model_rows]
+        by_plan = {"free": 0, "pro5": 0, "pro10": 0, "creator": 0}
+        for row in users:
+            by_plan[plan_of(row)] += 1
+        return {
+            "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "users": {
+                "total": len(users),
+                "new": new_users,
+                "recent_signups": [
+                    {"email": row["email"], "plan": plan_of(row), "created_at": row["created_at"]}
+                    for row in users[:signup_limit]
+                ],
+            },
+            "active_users": {"dau": active[0], "wau": active[1], "mau": active[2]},
+            "prompts": {
+                **{name: sum(row[name] for row in by_model) for name in windows},
+                "anonymous": anonymous,
+                "by_model": by_model,
+            },
+            "plans": {
+                "by_plan": by_plan,
+                "free": by_plan["free"],
+                "paid": by_plan["pro5"] + by_plan["pro10"],
+                "creator": by_plan["creator"],
+            },
         }
 
     def set_conversation_title(self, conversation_id: str, title: str) -> None:
