@@ -240,6 +240,14 @@ class ChatStorage:
                 conn.execute(
                     "ALTER TABLE user_knowledge_files ADD COLUMN workspace_id TEXT REFERENCES workspaces(id)"
                 )
+            # Full length of the extracted text, which may be longer than what is stored (NULL = unknown).
+            for table in ("uploaded_files", "user_knowledge_files"):
+                if "total_chars" not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}:
+                    try:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN total_chars INTEGER")
+                    except sqlite3.OperationalError as exc:  # the API and worker can start at the same moment
+                        if "duplicate column" not in str(exc):
+                            raise
             columns = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(conversations)").fetchall()
@@ -481,14 +489,15 @@ class ChatStorage:
         filename: str,
         media_type: str,
         extracted_text: str,
+        total_chars: int | None = None,
     ) -> int:
         with self._connect() as conn:
             cursor = conn.execute(
                 """
-                INSERT INTO uploaded_files (conversation_id, filename, media_type, extracted_text)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO uploaded_files (conversation_id, filename, media_type, extracted_text, total_chars)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (conversation_id, filename, media_type, extracted_text),
+                (conversation_id, filename, media_type, extracted_text, total_chars),
             )
             return int(cursor.lastrowid)
 
@@ -496,7 +505,7 @@ class ChatStorage:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, filename, media_type, extracted_text, created_at
+                SELECT id, filename, media_type, extracted_text, created_at, total_chars
                 FROM uploaded_files
                 WHERE conversation_id = ?
                 ORDER BY id DESC
@@ -511,9 +520,22 @@ class ChatStorage:
                 "media_type": row["media_type"],
                 "extracted_text": row["extracted_text"],
                 "created_at": row["created_at"],
+                "total_chars": row["total_chars"],
             }
             for row in rows
         ]
+
+    def list_uploaded_filenames(self, conversation_id: str) -> list[str]:
+        """Newest first, like get_uploaded_files."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT filename FROM uploaded_files WHERE conversation_id = ? ORDER BY id DESC", (conversation_id,)
+            ).fetchall()
+        return [row["filename"] for row in rows]
+
+    def count_user_knowledge_files(self, user_id: int) -> int:
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM user_knowledge_files WHERE user_id = ?", (user_id,)).fetchone()[0]
 
     def _hash_password(self, password: str, salt: str | None = None) -> str:
         chosen_salt = salt or secrets.token_hex(16)
@@ -960,11 +982,12 @@ class ChatStorage:
         filename: str,
         content: str,
         workspace_id: str | None = None,
+        total_chars: int | None = None,
     ) -> int:
         with self._connect() as conn:
             cursor = conn.execute(
-                "INSERT INTO user_knowledge_files (user_id, filename, content, workspace_id) VALUES (?, ?, ?, ?)",
-                (user_id, filename, content, workspace_id),
+                "INSERT INTO user_knowledge_files (user_id, filename, content, workspace_id, total_chars) VALUES (?, ?, ?, ?, ?)",
+                (user_id, filename, content, workspace_id, total_chars),
             )
             return int(cursor.lastrowid)
 
@@ -987,10 +1010,10 @@ class ChatStorage:
     def get_user_knowledge_content(self, user_id: int) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, filename, content FROM user_knowledge_files WHERE user_id = ? ORDER BY id DESC LIMIT 10",
+                "SELECT id, filename, content, total_chars FROM user_knowledge_files WHERE user_id = ? ORDER BY id DESC LIMIT 10",
                 (user_id,),
             ).fetchall()
-        return [{"id": row["id"], "filename": row["filename"], "content": row["content"]} for row in rows]
+        return [{"id": row["id"], "filename": row["filename"], "content": row["content"], "total_chars": row["total_chars"]} for row in rows]
 
     def delete_user_knowledge_file(self, file_id: int, user_id: int) -> bool:
         with self._connect() as conn:
@@ -1214,7 +1237,7 @@ class ChatStorage:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, filename, content
+                SELECT id, filename, content, total_chars
                 FROM user_knowledge_files
                 WHERE workspace_id = ?
                 ORDER BY id DESC
@@ -1222,7 +1245,7 @@ class ChatStorage:
                 """,
                 (workspace_id,),
             ).fetchall()
-        return [{"id": row["id"], "filename": row["filename"], "content": row["content"]} for row in rows]
+        return [{"id": row["id"], "filename": row["filename"], "content": row["content"], "total_chars": row["total_chars"]} for row in rows]
 
     def search_workspace_knowledge_content(self, workspace_id: str, query: str, limit: int = 4) -> list[dict]:
         rows = self.get_workspace_knowledge_content(workspace_id)
@@ -1237,7 +1260,10 @@ class ChatStorage:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT uf.id, uf.filename, uf.media_type, uf.extracted_text, uf.created_at, uf.conversation_id
+                SELECT uf.id, uf.filename, uf.media_type, uf.created_at, uf.conversation_id,
+                       substr(uf.extracted_text, 1, 6000) AS extracted_text, -- up to 200 files are ranked per question
+                       COALESCE(uf.total_chars, CASE WHEN length(uf.extracted_text) != 6000 THEN length(uf.extracted_text) END)
+                           AS total_chars
                 FROM uploaded_files uf
                 JOIN conversations c ON c.id = uf.conversation_id
                 WHERE c.workspace_id = ?

@@ -18,6 +18,7 @@ Keep the app online 24/7 and keep live data (news/stocks) updated even when your
 - `LLM_MODEL`: optional model override (default `qwen4:35b-a3b` for Ollama, `gpt-4o-mini` for OpenAI). Ollama cloud models (`*:cloud`, `*-cloud`) are refused.
 - `OLLAMA_BASE_URL`: default `http://127.0.0.1:11434`; must be a loopback address when `LOCAL_ONLY=true`.
 - `OLLAMA_NUM_CTX` (default `32768`), `OLLAMA_TIMEOUT` (seconds, default `180`).
+- `ATTACHMENT_MAX_CHARS`: how much of each attached file the model is shown (default `24000` when `LOCAL_ONLY=true`, `16000` in hosted mode). All files together share 48,000 characters, or this value if larger, and with Ollama also whatever fits in `OLLAMA_NUM_CTX`. The model is told how much was left out of any cut file.
 - `OPENAI_API_KEY`: required only in hosted mode (`LOCAL_ONLY=false`, `LLM_PROVIDER=openai`).
 - **Render (hosted mode):** `render.yaml` sets `LOCAL_ONLY=false` and `LLM_PROVIDER=openai`. If the Render service is not synced from the Blueprint, set both in the dashboard, or the service starts in local mode, binds only `127.0.0.1`, and the deploy fails.
 - `HOST`: API bind host in hosted mode (default `0.0.0.0`). **Ignored when `LOCAL_ONLY=true`**: `run_api.py` then always binds `127.0.0.1`.

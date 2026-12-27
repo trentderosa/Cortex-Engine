@@ -21,8 +21,16 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 import stripe
 
-from .core.chat_service import ChatService
+from .core.attachments import (
+    MAX_FILES_SHOWN,
+    build_attachment_context,
+    estimate_tokens,
+    excerpt,
+    split_for_storage,
+)
+from .core.chat_service import MAX_FACT_CHARS, SYSTEM_PROMPT, ChatService
 from .core.config import (
+    ATTACHMENT_LIMITS,
     BRAVE_SEARCH_API_KEY,
     DEFAULT_MODEL,
     is_cloud_model_name,
@@ -237,7 +245,7 @@ def _sanitize_extracted_text(text: str) -> str:
     cleaned = (text or "").replace("\x00", "").strip()
     if not cleaned:
         return "No readable text could be extracted from this file."
-    return cleaned[:6000]
+    return cleaned
 
 
 def _extract_image_prompt(raw_message: str) -> str | None:
@@ -531,15 +539,23 @@ def _creator_runtime_ready() -> bool:
     return bool(CREATOR_EMAIL and CREATOR_PASSWORD)
 
 
-def _build_uploaded_file_context(uploaded_files: list[dict]) -> str:
-    if not uploaded_files:
-        return ""
-    lines = ["Uploaded file context (use this if relevant):"]
-    for file_row in uploaded_files[:8]:
-        lines.append(
-            f"- {file_row['filename']} [{file_row['media_type']}]: {file_row['extracted_text'][:700]}"
-        )
-    return "\n".join(lines) + "\n\n"
+def _build_files_context(
+    conversation_id: str, user: dict | None, history: list[dict], memory_context: str, question: str, profile: dict
+) -> str:
+    """Attached files plus the user's personal notes, sized to fit with the rest of the prompt."""
+    notes = _build_personal_knowledge_context(int(user["id"])) if user else ""
+    recent = chat_service._trim_history(history)
+    # ChatService adds this question's facts to the profile before it writes the prompt, so count it the same way.
+    merged = chat_service._merge_user_profile({**profile, "facts": list(profile.get("facts") or [])}, question, history)
+    profile_block = chat_service._profile_context_block(merged)
+    others = [SYSTEM_PROMPT, notes, memory_context, profile_block, question, *(message.get("content", "") for message in recent)]
+    attachments = build_attachment_context(
+        storage.get_uploaded_files(conversation_id, limit=MAX_FILES_SHOWN),
+        ATTACHMENT_LIMITS,
+        skipped=storage.list_uploaded_filenames(conversation_id)[MAX_FILES_SHOWN:],
+        other_tokens=sum(map(estimate_tokens, others)),
+    )
+    return f"{attachments}{notes}\n\n" if notes else attachments
 
 
 def _token_from_request(request: Request) -> str | None:
@@ -641,15 +657,18 @@ def _build_personal_knowledge_context(user_id: int) -> str:
     parts: list[str] = []
     personal = storage.get_user_knowledge_content(user_id)
     if personal:
-        snippets = ["[" + f["filename"] + "] " + f["content"][:2000] for f in personal[:5]]
+        snippets = ["[" + f["filename"] + "] " + excerpt(f["filename"], f["content"], 2000, f["total_chars"]) for f in personal[:5]]
         parts.append("User's personal notes: " + " | ".join(snippets))
+        hidden = storage.count_user_knowledge_files(user_id) - len(snippets)
+        if hidden > 0:
+            parts.append(f"[NOT SHOWN: {hidden} older note file(s) were left out entirely.]")
     return "\n\n".join(parts)
 
 
 def _build_user_memory_context(user_profile: dict) -> tuple[str, dict]:
     profile = dict(user_profile or {})
     lines = ["User memory (durable across sessions):"]
-    facts = [str(item).strip() for item in profile.get("facts", []) if str(item).strip()]
+    facts = [str(item).strip()[:MAX_FACT_CHARS] for item in profile.get("facts", []) if str(item).strip()]
     style = profile.get("style") if isinstance(profile.get("style"), dict) else {}
     has_content = False
     if profile.get("name"):
@@ -727,12 +746,15 @@ def _build_workspace_context_block(
     if memory_hits:
         lines.append("Relevant workspace memory:")
         for hit in memory_hits[:5]:
-            lines.append(f"- [{hit['memory_type']}] {hit['content']}")
+            # File memories hold only a sentence or two from the start of the file.
+            label = " (opening excerpt only, not the whole file)" if hit["memory_type"] == "file" else ""
+            lines.append(f"- [{hit['memory_type']}]{label} {hit['content']}")
     if file_hits:
         lines.append("Relevant workspace files:")
         for hit in file_hits[:4]:
-            snippet = str(hit.get("content") or hit.get("extracted_text") or "")[:260]
-            lines.append(f"- [{hit.get('filename', 'file')}] {snippet}")
+            name = hit.get("filename", "file")
+            text = str(hit.get("content") or hit.get("extracted_text") or "")
+            lines.append(f"- [{name}] {excerpt(name, text, 260, hit.get('total_chars'))}")
     return "\n".join(lines) + "\n\n", {
         "summary": summary_row,
         "memory_hits": memory_hits,
@@ -895,12 +917,12 @@ def _extract_uploaded_content(file: UploadFile, payload: bytes) -> str:
             return "PDF uploaded, but PDF parser dependency is missing."
         try:
             reader = PdfReader(BytesIO(payload))
-            page_text = []
-            for page in reader.pages:
-                page_text.append((page.extract_text() or "").strip())
-            text = "\n".join(t for t in page_text if t).strip()
-            if text:
-                return _sanitize_extracted_text(text)
+            pages = [(page.extract_text() or "").strip() for page in reader.pages]
+            if any(pages):
+                # Blank pages are named too: a scanned page has content the model can't see.
+                return _sanitize_extracted_text(
+                    "\n\n".join(f"[Page {n}]\n{t or '(no readable text on this page)'}" for n, t in enumerate(pages, 1))
+                )
             return "PDF uploaded, but no extractable text was found."
         except Exception:
             return "PDF uploaded, but text extraction failed."
@@ -1522,7 +1544,7 @@ async def upload_file(
         raise HTTPException(status_code=413, detail="File is too large. Max 10MB.")
 
     try:
-        extracted = _extract_uploaded_content(file, payload)
+        extracted, total_chars = split_for_storage(_extract_uploaded_content(file, payload))
     except LLMError as exc:
         raise _llm_http_error(exc) from exc
 
@@ -1531,6 +1553,7 @@ async def upload_file(
         filename=_safe_filename(file.filename),
         media_type=file.content_type or "application/octet-stream",
         extracted_text=extracted,
+        total_chars=total_chars,
     )
     if workspace and user:
         _ingest_workspace_file_memory(
@@ -1733,12 +1756,6 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
     conversation_profile = storage.get_user_profile(conversation_id)
     user_profile = storage.get_user_memory(int(user["id"])) if user else {}
     merged_profile = _merge_profiles(conversation_profile, user_profile)
-    uploaded_files = storage.get_uploaded_files(conversation_id, limit=12)
-    uploaded_file_context = _build_uploaded_file_context(uploaded_files)
-    if user:
-        _kctx = _build_personal_knowledge_context(int(user["id"]))
-        if _kctx:
-            uploaded_file_context = (uploaded_file_context or "") + "\n\n" + _kctx
     memory_context, _memory_meta = _load_memory_context_rings(
         user=user,
         workspace=workspace,
@@ -1746,6 +1763,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         exclude_conversation_id=conversation_id,
         current_history_count=len(history),
     )
+    uploaded_file_context = _build_files_context(conversation_id, user, history, memory_context, sanitized_message, merged_profile)
 
     raw_message = sanitized_message
     image_prompt = _extract_image_prompt(raw_message)
@@ -1892,12 +1910,6 @@ def chat_stream(chat_request: ChatRequest, request: Request):
     conversation_profile = storage.get_user_profile(conversation_id)
     user_profile = storage.get_user_memory(int(user["id"])) if user else {}
     merged_profile = _merge_profiles(conversation_profile, user_profile)
-    uploaded_files = storage.get_uploaded_files(conversation_id, limit=12)
-    uploaded_file_context = _build_uploaded_file_context(uploaded_files)
-    if user:
-        _kctx = _build_personal_knowledge_context(int(user["id"]))
-        if _kctx:
-            uploaded_file_context = (uploaded_file_context or "") + "\n\n" + _kctx
     memory_context, _memory_meta = _load_memory_context_rings(
         user=user,
         workspace=workspace,
@@ -1905,6 +1917,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         exclude_conversation_id=conversation_id,
         current_history_count=len(history),
     )
+    uploaded_file_context = _build_files_context(conversation_id, user, history, memory_context, sanitized_message, merged_profile)
 
     chat_request.conversation_id = conversation_id
     chat_request.workspace_id = workspace["id"] if workspace else chat_request.workspace_id
@@ -2023,7 +2036,7 @@ async def upload_knowledge(
         workspace = _workspace_access_check(workspace_id, user)
         resolved_workspace_id = workspace_id
     try:
-        extracted = _extract_uploaded_content(file, payload)
+        extracted, total_chars = split_for_storage(_extract_uploaded_content(file, payload))
     except LLMError as exc:
         raise _llm_http_error(exc) from exc
     file_id = storage.add_user_knowledge_file(
@@ -2031,6 +2044,7 @@ async def upload_knowledge(
         _safe_filename(file.filename),
         extracted,
         workspace_id=resolved_workspace_id,
+        total_chars=total_chars,
     )
     if workspace:
         _ingest_workspace_file_memory(

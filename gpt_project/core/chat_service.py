@@ -85,6 +85,9 @@ TIME_QUERY_HINTS = {
     "current season",
 }
 
+# A "fact" is the rest of a line after "I like ...", which could otherwise be a whole pasted document.
+MAX_FACT_CHARS = 200
+
 NOTES_REFUSAL_HINTS = {
     "i don't know based on my notes",
     "i dont know based on my notes",
@@ -1186,7 +1189,7 @@ class ChatService:
         for pattern in FACT_PATTERNS:
             match = pattern.search(clean)
             if match:
-                fact = match.group(0).strip(" .,!?:;")
+                fact = match.group(0)[:MAX_FACT_CHARS].strip(" .,!?:;")
                 if len(fact) >= 6:
                     facts.append(fact)
         return facts
@@ -1251,7 +1254,7 @@ class ChatService:
         if facts:
             lines.append("- Known user facts:")
             for fact in facts[-8:]:
-                lines.append(f"  - {fact}")
+                lines.append(f"  - {str(fact)[:MAX_FACT_CHARS]}")
         style = profile.get("style") or {}
         if style:
             lines.append(
@@ -1997,6 +2000,7 @@ class ChatService:
                                 f"{runtime_context}"
                                 f"{profile_context}"
                                 f"{workspace_context or ''}"
+                                f"{uploaded_file_context or ''}"
                                 f"{web_context}"
                                 f"Question: {question}\n\n"
                                 f"{self._live_only_instruction(is_fresh)}"
@@ -2014,6 +2018,7 @@ class ChatService:
                             f"{runtime_context}"
                             f"{profile_context}"
                             f"{workspace_context or ''}"
+                            f"{uploaded_file_context or ''}"
                             f"{weather_context}"
                             f"{market_context}"
                             f"{news_context}"
@@ -2134,13 +2139,13 @@ class ChatService:
                 else:
                     sf = [{"role": "system", "content": SYSTEM_PROMPT}]
                     sf.extend(self._trim_history(eff_h))
-                    sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+web_ctx+"Question: "+question+"\n\n"+self._live_only_instruction(s_fresh)})
+                    sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+web_ctx+"Question: "+question+"\n\n"+self._live_only_instruction(s_fresh)})
                     answer = self.llm.chat(messages=sf, model=model)
                 yield ("replace", answer)
             else:
                 sf = [{"role": "system", "content": SYSTEM_PROMPT}]
                 sf.extend(self._trim_history(eff_h))
-                sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+weather_ctx+market_ctx+news_ctx+web_ctx+"Question: "+question+"\n\nRewrite your answer using the LIVE WEB RESULTS above as the primary source. Do not use training memory for current facts. Do not mention training cutoff dates."})
+                sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+weather_ctx+market_ctx+news_ctx+web_ctx+"Question: "+question+"\n\nRewrite your answer using the LIVE WEB RESULTS above as the primary source. Do not use training memory for current facts. Do not mention training cutoff dates."})
                 answer = self.llm.chat(messages=sf, model=model)
                 yield ("replace", answer)
         if self._needs_market_context(question):

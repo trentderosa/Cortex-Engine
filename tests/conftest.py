@@ -23,7 +23,7 @@ os.environ["OPENAI_API_KEY"] = "sk-test-dummy-not-a-real-key"
 # Strict local-first defaults for the app under test; a developer's shell/.env can't change them.
 os.environ["LOCAL_ONLY"] = "true"
 os.environ["LLM_PROVIDER"] = "ollama"
-for _key in ("LLM_MODEL", "OLLAMA_BASE_URL", "OLLAMA_NUM_CTX", "OLLAMA_TIMEOUT"):
+for _key in ("LLM_MODEL", "OLLAMA_BASE_URL", "OLLAMA_NUM_CTX", "OLLAMA_TIMEOUT", "ATTACHMENT_MAX_CHARS"):
     os.environ.pop(_key, None)
 os.environ["LIVE_UPDATE_ENABLED"] = "false"
 os.environ["RUN_UPDATER_IN_API"] = "false"

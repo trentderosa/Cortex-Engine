@@ -144,6 +144,26 @@ LLM_SETTINGS = resolve_llm_settings(os.environ)
 DEFAULT_MODEL = LLM_SETTINGS.model
 
 
+@dataclass(frozen=True)
+class AttachmentLimits:
+    per_file: int
+    total: int  # all files together
+    context_tokens: int | None = None  # the model's window, when prompts can overflow it (Ollama)
+
+
+def resolve_attachment_limits(env: Mapping[str, str], settings: LLMSettings) -> AttachmentLimits:
+    """How much attached text each prompt may carry. ATTACHMENT_MAX_CHARS changes the per-file part."""
+    per_file = _parse_positive(env, "ATTACHMENT_MAX_CHARS", 24_000 if settings.local_only else 16_000, int)
+    return AttachmentLimits(
+        per_file=per_file,
+        total=max(48_000, per_file),
+        context_tokens=settings.ollama_num_ctx if settings.provider == "ollama" else None,
+    )
+
+
+ATTACHMENT_LIMITS = resolve_attachment_limits(os.environ, LLM_SETTINGS)
+
+
 def resolve_db_path(env: Mapping[str, str], local_only: bool) -> Path:
     """Where accounts, chats and memory live. DB_PATH always wins."""
     configured = (env.get("DB_PATH") or "").strip()

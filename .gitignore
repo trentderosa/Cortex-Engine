@@ -24,3 +24,6 @@ __pycache__/
 Thumbs.db
 .vscode/
 .idea/
+
+# Personal Claude Code settings
+.claude/settings.local.json

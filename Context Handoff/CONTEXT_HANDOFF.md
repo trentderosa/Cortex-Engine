@@ -238,13 +238,27 @@ found a denial-of-service in the slide parser (under 1 KB of nested XML used 37s
 log leak; both fixed with tests. Qwen's drafts needed rewriting (its parser read no text from real
 decks), and its review findings did not hold up.
 
-**Important limit, not changed (decision for Trent):** chat gives the model only the **first 700
-characters** of each attachment (`_build_uploaded_file_context`), and extraction keeps 6,000. In a live
-test, Qwen4 said a deck "doesn't mention" something on slide 6, because it was never shown that slide.
-This affects PDFs, Word files and slides alike.
+### Attachment limit status: whole files reach the model, cuts are announced
 
-**Behaviour change to know:** because `.env` is now loaded by `config.py`, values exported in
-your shell override `.env` (e.g. a stale exported `OPENAI_API_KEY` beats the `.env` one).
+`gpt_project/core/attachments.py` (new) decides how much of each file goes in the prompt. Before, the model saw
+700 characters per file, silently.
+
+- **Per file:** 24,000 characters locally, 16,000 hosted; `ATTACHMENT_MAX_CHARS` overrides. All files share 48,000,
+  newest first, at most 8 files. With Ollama they also share the tokens left in `OLLAMA_NUM_CTX` after the system prompt,
+  history, notes, memory, profile facts (now capped at 200 characters each) and the notices themselves, because Ollama silently drops the start of a prompt that is too long. Number-heavy files
+  cost about 4 times as many tokens as prose, so they are cut sooner.
+- **Every cut is stated** with the exact number of characters omitted, before and after the text, plus a reminder to answer
+  "I can't tell from the part I was shown". Personal notes (2,000 characters each, newest 5) and workspace snippets (260)
+  carry notices too.
+- **Storage:** 100,000 characters per file are kept, and the full length is in the new `total_chars` column (added at
+  startup; NULL for older uploads). **Files uploaded before this were cut to 6,000 characters when stored: upload them again.**
+- PDF text is labelled `[Page N]`, including pages with no readable text. Regenerated answers now keep the attachments.
+- **Not done:** the model only sees the start of a long file; finding the relevant part needs retrieval (next priority 2).
+  Word tables are still not extracted. Workspace search ranks uploads on their first 6,000 characters.
+
+**Checks:** `~/.venvs/cortex-engine/bin/python -m pytest -q -p no:cacheprovider`: **475 passed** (`tests/test_attachments.py` is new).
+29 deliberate breakages, all caught. Live with Qwen4: a 6-slide deck and a 6-page PDF answered from their last slide
+and section; for a fact past the cut in a 158,519-character PDF it said it couldn't tell instead of "no".
 
 ## 0.1 Verified checkout state (2026-12-26, macOS)
 
@@ -293,14 +307,16 @@ your shell override `.env` (e.g. a stale exported `OPENAI_API_KEY` beats the `.e
 1. Pin dependencies: `requirements.txt` is all `>=` ranges. Generate a lock
    (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
    resolve the same versions.
-2. Attachment text limit: raise the 700/6,000-character caps (at least in local-only mode, where
-   `OLLAMA_NUM_CTX` is 32768) and tell the model when text was cut. See "Wrap-up commit status".
+2. Retrieval for long attachments: pick the passages relevant to the question instead of the first 24,000
+   characters. See "Attachment limit status". Also extract Word tables.
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
 4. Re-run and document the four project-memory validator scenarios (section 7 item 3).
 5. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-26 (h)**: Attachment limit raised from 700 to 24,000 characters (16,000 hosted), sized to the model's window, with
+  every cut announced. `.claude/settings.local.json` is ignored by git (personal permissions). Suite 475 passed.
 - **2026-12-26 (g)**: Wrap-up commit: unlimited local use without billing buttons, creator session fix,
   `.pptx` text extraction, crash logs without exception text, `run_api.py` and the database local by
   default. Suite 450 passed. See section 0.3 "Wrap-up commit status".
