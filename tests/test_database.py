@@ -15,6 +15,7 @@ from gpt_project.core.config import BASE_DIR, LLMConfigError, database_warning, 
 from gpt_project.core.database import Row, open_database, schema_to_postgres, to_postgres, utc_timestamp
 from gpt_project.core.live_data_store import LiveDataStore
 from gpt_project.core.storage import ChatStorage
+from tests import conftest
 
 PASSWORD = "correct horse battery"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}")
@@ -329,6 +330,10 @@ def test_an_unreadable_database_url_is_refused_without_quoting_it():
 def test_startup_warning(env, local_only, expected):
     warning = database_warning(env, local_only)
     assert (expected in warning and "s3cret" not in warning) if expected else warning is None
+
+
+def test_the_app_under_test_is_on_the_database_ci_asked_for(client):
+    assert client.get("/health").json()["database"] == ("postgres" if conftest._TEST_SERVER_URL else "sqlite")
 
 
 def _import_app(tmp_path, **env):

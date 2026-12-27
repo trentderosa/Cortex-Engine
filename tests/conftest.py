@@ -20,7 +20,21 @@ import pytest
 os.environ["CORTEX_SKIP_DOTENV"] = "1"
 _TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="cortex_test_db_"))
 os.environ["DB_PATH"] = str(_TEST_DB_DIR / "test_cortex.db")
-os.environ.pop("DATABASE_URL", None)  # never a developer's real Postgres
+# Never a developer's real Postgres: DATABASE_URL counts only together with CORTEX_TEST_USE_DATABASE_URL=1, as in CI. The
+# server must be a throwaway one. The app under test then runs on it, and the tests create their databases there.
+_TEST_SERVER_URL = os.environ.pop("DATABASE_URL", None)
+if os.environ.pop("CORTEX_TEST_USE_DATABASE_URL", "") == "1":
+    if not _TEST_SERVER_URL:
+        raise RuntimeError("CORTEX_TEST_USE_DATABASE_URL=1 needs DATABASE_URL.")
+    from psycopg.conninfo import conninfo_to_dict
+
+    _host = conninfo_to_dict(_TEST_SERVER_URL).get("host") or "localhost"
+    if _host not in ("localhost", "127.0.0.1", "::1") and not _host.startswith("/"):
+        raise RuntimeError("The test server in DATABASE_URL must be on this machine.")
+elif _TEST_SERVER_URL and os.environ.get("CI"):
+    raise RuntimeError("CI set DATABASE_URL without CORTEX_TEST_USE_DATABASE_URL=1, so it would not be tested.")
+else:
+    _TEST_SERVER_URL = None
 os.environ["OPENAI_API_KEY"] = "sk-test-dummy-not-a-real-key"
 # Strict local-first defaults for the app under test; a developer's shell/.env can't change them.
 os.environ["LOCAL_ONLY"] = "true"
@@ -40,9 +54,41 @@ os.environ.pop("STRIPE_WEBHOOK_SECRET", None)
 
 from starlette.testclient import TestClient  # noqa: E402
 
+from gpt_project import api  # noqa: E402
 from gpt_project.api import app  # noqa: E402
-from gpt_project.core.database import close_databases  # noqa: E402
+from gpt_project.core import database  # noqa: E402
+from gpt_project.core.live_data_store import LiveDataStore  # noqa: E402
 from gpt_project.core.storage import ChatStorage  # noqa: E402
+
+
+def _create_database(server_url: str) -> str:
+    """Create a new, empty database and return its URL."""
+    import psycopg
+
+    name = f"t_{uuid.uuid4().hex}"
+    with psycopg.connect(server_url, autocommit=True) as conn:
+        conn.execute(f"CREATE DATABASE {name}")
+    return urlunsplit(urlsplit(server_url)._replace(path=f"/{name}"))
+
+
+def _close_database(url: str) -> None:
+    pool = database._postgres.pop(url, None)
+    if pool:
+        pool.close()
+
+
+if _TEST_SERVER_URL:
+    _app_url = _create_database(_TEST_SERVER_URL)
+    api.storage = ChatStorage(database_url=_app_url)
+    api.live_store = api.chat_service.live_store = LiveDataStore(database_url=_app_url)
+
+
+def pytest_report_header():
+    return f"app under test uses: {'Postgres' if api.storage.db.is_postgres else 'SQLite'}"
+
+
+def pytest_sessionfinish():
+    database.close_databases()
 
 
 @pytest.fixture(scope="session")
@@ -106,25 +152,24 @@ def make_user(client):
 
 @pytest.fixture(scope="session")
 def _postgres_server():
-    """A real, throwaway Postgres on this machine (installed by requirements-dev.txt; no Docker needed)."""
+    """The server CI provides, or a real, throwaway one on this machine (from requirements-dev.txt; no Docker needed)."""
+    if _TEST_SERVER_URL:
+        yield _TEST_SERVER_URL
+        return
     import pixeltable_pgserver
 
     server = pixeltable_pgserver.get_server(tempfile.mkdtemp(prefix="cortex_pg_"), cleanup_mode="delete")
     yield server.get_uri()
-    close_databases()
+    database.close_databases()
     server.cleanup()
 
 
 @pytest.fixture()
 def postgres_url(_postgres_server):
     """The URL of a new, empty Postgres database."""
-    import psycopg
-
-    name = f"t_{uuid.uuid4().hex}"
-    with psycopg.connect(_postgres_server, autocommit=True) as conn:
-        conn.execute(f"CREATE DATABASE {name}")
-    yield urlunsplit(urlsplit(_postgres_server)._replace(path=f"/{name}"))
-    close_databases()
+    url = _create_database(_postgres_server)
+    yield url
+    _close_database(url)
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -135,7 +180,7 @@ def open_store(request, tmp_path):
     url = request.getfixturevalue("postgres_url")
 
     def reopen():
-        close_databases()
+        _close_database(url)
         return ChatStorage(database_url=url)
 
     return reopen

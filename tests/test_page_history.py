@@ -1,5 +1,6 @@
 """The sidebar, tested by running the page's own script against a running server (see page_harness.js)."""
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -15,7 +16,8 @@ from gpt_project.core.llm_wrapper import LLMAuthError
 from gpt_project.core.storage import ChatStorage
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 
-pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+# In CI a missing Node.js must fail and not quietly skip these.
+pytestmark = pytest.mark.skipif(not shutil.which("node") and not os.environ.get("CI"), reason="Node.js is not installed")
 
 EMPTY = "No saved conversations yet."
 

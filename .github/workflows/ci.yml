@@ -1,0 +1,57 @@
+# Runs every test on each pull request into main and each push to main. No secrets: the tests use a fake model and no
+# API keys. Both jobs run the whole suite, so a new test file is covered without changing this file.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request replaces its running checks. Every commit on main is tested.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  sqlite:
+    name: Tests (SQLite)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - &install
+        run: pip install -r requirements-dev.txt
+      - run: python -m pytest -p no:cacheprovider
+
+  postgres:
+    name: Tests (Postgres 16)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust # a throwaway database that only this job can reach
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+      CORTEX_TEST_USE_DATABASE_URL: "1" # without this, tests ignore DATABASE_URL (see tests/conftest.py)
+    steps:
+      - *checkout
+      - *python
+      - *install
+      - run: python -m pytest -p no:cacheprovider

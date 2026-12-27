@@ -119,4 +119,6 @@ Rules for the team:
   `pytest.ini`; `tests/conftest.py` forces a temp DB, a dummy API key, and disables web search and
   live updates, so tests never touch `gpt_project.db` or the network). `-p no:cacheprovider`
   keeps `.pytest_cache` out of OneDrive.
+- CI (`.github/workflows/ci.yml`) runs the full suite on every PR into `main` and every push to `main`, once on SQLite and
+  once with the app on Postgres 16. Both checks must be green before a merge.
 - Never read or print `.env`. Use placeholder values in docs and `.env.example`.
