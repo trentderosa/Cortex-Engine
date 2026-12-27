@@ -466,7 +466,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
-- **2026-12-27 (p)**: Images use `gpt-image-2.6-flare`; retired GPT-4 models are off the menu. Suite **815 passed** (SQLite and Postgres). See section 0.11.
+- **2026-12-27 (p)**: Images use `gpt-image-2.6-flare`; retired GPT-4 models are off the menu. Suite **818 passed** (SQLite and Postgres). See section 0.11.
 - **2026-12-27 (o)**: Project memory no longer leaks between projects, general chats or members, and can be corrected and deleted.
   Hosted default is `gpt-6-luna`. Suite **805 passed** (SQLite and Postgres). See section 0.10.
 - **2026-12-27 (n)**: CI on GitHub Actions: the full suite on SQLite and on Postgres 16 for every PR. See section 0.9.

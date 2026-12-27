@@ -1225,6 +1225,12 @@ def test_a_failed_image_is_never_bought_twice(failure, error, message):
     assert len(calls) == 1 and PROMPT not in str(info.value)
 
 
+@pytest.mark.parametrize("body", [{"created": 1}, {"created": 1, "data": []}, {"created": 1, "data": [{}]}])
+def test_an_answer_without_an_image_is_a_clean_error(body):
+    with pytest.raises(LLMEmptyResponse, match="no image data"):
+        _image_backend(lambda request: httpx.Response(200, json=body)).generate_image("a cat")
+
+
 # --- context window warning: counts only ---------------------------------------------------
 def test_context_full_warning_logs_counts_not_content(caplog):
     body = {"message": {"content": "ok"}, "done": True, "prompt_eval_count": 32000}

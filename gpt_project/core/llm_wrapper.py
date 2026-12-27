@@ -414,7 +414,7 @@ class OpenAIBackend:
             response = client.images.generate(model=IMAGE_MODEL, prompt=prompt, size=size, quality=quality)
         except self._openai.OpenAIError as exc:
             raise self._map(exc) from exc
-        b64 = response.data[0].b64_json
+        b64 = response.data[0].b64_json if response.data else None
         if not b64:
             raise LLMEmptyResponse("Image generation returned no image data.")
         return f"data:image/png;base64,{b64}"
