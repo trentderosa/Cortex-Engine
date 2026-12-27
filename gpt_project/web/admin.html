@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin - Cortex Engine</title>
+  <style>
+    :root { --bg: #eef6ff; --panel: #fff; --ink: #10233c; --muted: #4b6483; --line: #cad8ea; --brand: #2f7fe0; --track: #e8f0fe; --error: #9d2f2f; }
+    .dark { --bg: #0d1117; --panel: #161b22; --ink: #e6edf3; --muted: #8b949e; --line: #30363d; --brand: #58a6ff; --track: #1b2430; --error: #f85149; color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 "Manrope", system-ui, sans-serif; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
+    h1 { font-size: 24px; margin: 0; flex: 1; }
+    h2 { font-size: 16px; margin: 0 0 12px; }
+    a, button { color: var(--brand); font: inherit; font-weight: 600; }
+    button { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 7px 14px; cursor: pointer; }
+    #status { color: var(--muted); font-size: 13px; }
+    #status.error { color: var(--error); font-weight: 600; }
+    .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; min-width: 0; }
+    .tiles .card { display: flex; flex-direction: column; }
+    .hero { font-size: 34px; font-weight: 700; line-height: 1.15; }
+    .label, .note { color: var(--muted); font-size: 13px; }
+    .trio { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .trio b { display: block; font-size: 26px; line-height: 1.2; }
+    section.card { margin-bottom: 16px; }
+    .scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th { text-align: left; color: var(--muted); font-size: 13px; font-weight: 600; }
+    th, td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); }
+    tr:last-child td { border-bottom: 0; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .bar-cell { width: 34%; min-width: 120px; }
+    .bar { height: 10px; border-radius: 0 4px 4px 0; background: var(--brand); min-width: 2px; }
+    .email { overflow-wrap: anywhere; min-width: 150px; }
+    .note { margin: 12px 0 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Admin</h1>
+      <span id="status" role="status">Loading…</span>
+      <button id="refresh" type="button">Refresh</button>
+      <a href="/">Back to chat</a>
+    </header>
+    <main id="content" hidden>
+      <div class="tiles">
+        <div class="card">
+          <h2>Registered users</h2>
+          <div id="usersTotal" class="hero"></div>
+          <div id="usersNew" class="label"></div>
+        </div>
+        <div class="card">
+          <h2>Active users</h2>
+          <div id="active" class="trio"></div>
+        </div>
+        <div class="card">
+          <h2>Prompts sent</h2>
+          <div id="prompts" class="trio"></div>
+          <div id="promptsAnon" class="label"></div>
+        </div>
+      </div>
+      <section class="card">
+        <h2>Prompts by model</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Model</th><th>Provider</th><th class="num">24 hours</th><th class="num">7 days</th><th class="num">30 days</th><th class="bar-cell">Share of 30 days</th></tr></thead>
+          <tbody id="models"></tbody>
+        </table></div>
+      </section>
+      <section class="card">
+        <h2>Plans</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Plan</th><th class="num">Users</th><th class="bar-cell">Share of users</th></tr></thead>
+          <tbody id="plans"></tbody>
+        </table></div>
+        <p id="plansNote" class="note"></p>
+      </section>
+      <section class="card">
+        <h2>Recent signups</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Email</th><th>Plan</th><th>Created</th></tr></thead>
+          <tbody id="signups"></tbody>
+        </table></div>
+      </section>
+      <p class="note">Counts and account details only; chats and files are never read here. Periods are rolling and end now.
+        An active user is a signed-in account that sent at least one prompt. Prompts include ones that ended in an error.
+        Signed-out prompts have been counted since this page was added. These figures cover this server's own database.</p>
+    </main>
+  </div>
+  <script>
+    // Emails and model names come from users: only ever write them with textContent.
+    const $ = (id) => document.getElementById(id);
+    const fmt = (n) => Number(n).toLocaleString();
+    const PLAN_NAMES = { free: "Free", pro5: "Pro $5", pro10: "Pro $10", creator: "Creator" };
+    document.documentElement.classList.toggle("dark", localStorage.getItem("cortex_dark_mode") === "true");
+
+    function cell(content, className = "") {
+      const td = document.createElement("td");
+      td.className = className;
+      td.append(content);
+      return td;
+    }
+
+    function bar(value, total) {
+      const share = total ? (value / total) * 100 : 0;
+      const div = document.createElement("div");
+      if (value) div.className = "bar";
+      div.style.width = `${share}%`;
+      div.title = `${share.toFixed(1)}%`;
+      return cell(div, "bar-cell");
+    }
+
+    function fillRows(id, rows, columns, emptyText) {
+      const trs = rows.map((cells) => {
+        const tr = document.createElement("tr");
+        tr.append(...cells);
+        return tr;
+      });
+      if (!trs.length) {
+        const td = cell(emptyText, "label");
+        td.colSpan = columns;
+        const tr = document.createElement("tr");
+        tr.append(td);
+        trs.push(tr);
+      }
+      $(id).replaceChildren(...trs);
+    }
+
+    function trio(id, items) {
+      $(id).replaceChildren(...items.map(([label, value]) => {
+        const div = document.createElement("div");
+        const b = document.createElement("b");
+        const span = document.createElement("span");
+        b.textContent = fmt(value);
+        span.className = "label";
+        span.textContent = label;
+        div.append(b, span);
+        return div;
+      }));
+    }
+
+    function render({ users, active_users: active, prompts, plans, generated_at }) {
+      $("usersTotal").textContent = fmt(users.total);
+      $("usersNew").textContent = `New: ${fmt(users.new.today)} in 24 hours, ${fmt(users.new["7d"])} in 7 days, ${fmt(users.new["30d"])} in 30 days`;
+      trio("active", [["24 hours", active.dau], ["7 days", active.wau], ["30 days", active.mau]]);
+      trio("prompts", [["24 hours", prompts.today], ["7 days", prompts["7d"]], ["30 days", prompts["30d"]]]);
+      $("promptsAnon").textContent = `Signed out: ${fmt(prompts.anonymous["30d"])} of the 30-day total`;
+      fillRows("models", prompts.by_model.map((m) => [
+        cell(m.model || "Not recorded (older prompts)", "email"), cell(m.provider || "-"),
+        cell(fmt(m.today), "num"), cell(fmt(m["7d"]), "num"), cell(fmt(m["30d"]), "num"), bar(m["30d"], prompts["30d"]),
+      ]), 6, "No prompts in the last 30 days.");
+      fillRows("plans", Object.entries(plans.by_plan).map(([plan, count]) => [
+        cell(PLAN_NAMES[plan] || plan), cell(fmt(count), "num"), bar(count, users.total),
+      ]), 3, "No users yet.");
+      $("plansNote").textContent = `${fmt(plans.free)} free, ${fmt(plans.paid)} paid. The creator account is in neither group.`;
+      fillRows("signups", users.recent_signups.map((u) => [
+        cell(u.email, "email"), cell(PLAN_NAMES[u.plan] || u.plan),
+        cell(new Date(`${u.created_at.replace(" ", "T")}Z`).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
+      ]), 3, "No signups yet.");
+      setStatus(`Updated ${new Date(generated_at).toLocaleTimeString()}`);
+      $("content").hidden = false;
+    }
+
+    function setStatus(text, isError = false) {
+      $("status").textContent = text;
+      $("status").className = isError ? "error" : "";
+    }
+
+    async function load() {
+      $("refresh").disabled = true;
+      try {
+        const res = await fetch("/api/admin/metrics", { credentials: "same-origin" });
+        if (res.status === 401 || res.status === 403) {
+          $("content").hidden = true;
+          setStatus("You are no longer signed in as the creator.", true);
+          return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        render(await res.json());
+      } catch (_) {
+        setStatus("Could not load the numbers. Try Refresh.", true);
+      } finally {
+        $("refresh").disabled = false;
+      }
+    }
+
+    $("refresh").addEventListener("click", load);
+    load();
+  </script>
+</body>
+</html>

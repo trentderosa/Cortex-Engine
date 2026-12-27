@@ -12,11 +12,11 @@ from datetime import datetime
 from uuid import uuid4
 
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import FastAPI, HTTPException, Request, Response, UploadFile, File, Form
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 import stripe
@@ -42,7 +42,7 @@ from .core.config import (
     WEB_SEARCH_PROVIDER,
     WEB_SEARCH_PROVIDER_PRIORITY,
 )
-from .core.llm_wrapper import OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper
+from .core.llm_wrapper import IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper
 from .core.live_data_store import LiveDataStore
 from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
@@ -502,7 +502,7 @@ def _auth_user_payload(user: dict | None, context: str = "unknown") -> dict:
         "email": user["email"],
         "plan": plan,
         "is_creator": is_creator,
-        "is_admin": is_creator,
+        "is_admin": _is_creator_account(user),
     }
 
 
@@ -536,7 +536,38 @@ def _ensure_creator_account(reason: str) -> dict | None:
 
 
 def _creator_runtime_ready() -> bool:
-    return bool(CREATOR_EMAIL and CREATOR_PASSWORD)
+    # Shorter passwords are rejected by upsert_creator_user, so the account would never have been claimed.
+    return bool(CREATOR_EMAIL and len(CREATOR_PASSWORD) >= 8)
+
+
+def _is_creator_account(user: dict | None) -> bool:
+    """The one account that may see admin data: it signed in with the configured creator email.
+
+    A "creator" plan in the database is not enough, since plans can be granted. CREATOR_PASSWORD must be
+    set too, because with only the email the account could belong to whoever registered it first.
+    """
+    return bool(user and _creator_runtime_ready() and _is_creator_email(user.get("email")))
+
+
+def _require_creator(request: Request) -> dict:
+    """Guard for every admin route: 401 when signed out, 403 for any other account."""
+    user = _current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Not authenticated.")
+    if not _is_creator_account(user):
+        raise HTTPException(status_code=403, detail="Creator access required.")
+    return user
+
+
+def _record_prompt(user: dict | None, model: str, message: str) -> None:
+    """Count one prompt against the model that will answer it. The text is only checked for /image."""
+    if llm.provider == "openai" and _extract_image_prompt(message) is not None:
+        model = IMAGE_MODEL
+    model = model[:100]  # in local mode this name comes from the client
+    if user:
+        storage.record_usage_event(int(user["id"]), event_type="chat_input", provider=llm.provider, model=model)
+    else:
+        storage.record_anonymous_prompt(provider=llm.provider, model=model)
 
 
 def _build_files_context(
@@ -1235,7 +1266,8 @@ def forgot_password(body: ForgotPasswordRequest, request: Request) -> dict:
     email_key = (body.email or "").strip().lower()
     if email_key and not auth_email_rate_limiter.allow(f"forgot:{email_key}"):
         raise HTTPException(status_code=429, detail="Too many attempts for this account/email.")
-    token = storage.create_password_reset_token(
+    # The creator's password comes from CREATOR_PASSWORD only; a reset would be a way into the admin pages.
+    token = None if _is_creator_email(body.email) else storage.create_password_reset_token(
         email=body.email,
         ttl_minutes=PASSWORD_RESET_TOKEN_TTL_MINUTES,
     )
@@ -1268,6 +1300,8 @@ def reset_password_email(body: ResetPasswordByEmailRequest, request: Request) ->
             status_code=403,
             detail="Email-based direct password reset is disabled. Use forgot/reset token flow.",
         )
+    if _is_creator_email(body.email):
+        raise HTTPException(status_code=403, detail="Change the creator password with CREATOR_PASSWORD.")
     if not auth_rate_limiter.allow(_client_key(request)):
         raise HTTPException(status_code=429, detail="Too many auth attempts. Try again soon.")
     email_key = (body.email or "").strip().lower()
@@ -1476,11 +1510,8 @@ async def billing_webhook(request: Request) -> dict:
     return {"received": True}
 
 
-@app.post("/admin/users/plan")
-def admin_set_user_plan(body: PlanUpdateRequest, request: Request) -> dict:
-    user = _current_user(request)
-    if not user or not _auth_user_payload(user, context="admin_set_plan")["is_admin"]:
-        raise HTTPException(status_code=403, detail="Creator access required.")
+@app.post("/admin/users/plan", dependencies=[Depends(_require_creator)])
+def admin_set_user_plan(body: PlanUpdateRequest) -> dict:
     plan = body.plan.strip().lower()
     if plan not in PLAN_CONFIG:
         raise HTTPException(status_code=400, detail="Invalid plan. Use free, pro5, pro10, or creator.")
@@ -1490,11 +1521,26 @@ def admin_set_user_plan(body: PlanUpdateRequest, request: Request) -> dict:
     return {"status": "ok", "email": body.email.strip().lower(), "plan": plan}
 
 
-@app.get("/admin/stats")
-def admin_stats(request: Request) -> dict:
-    user = _current_user(request)
-    if not user or not _auth_user_payload(user, context="admin_stats")["is_admin"]:
-        raise HTTPException(status_code=403, detail="Creator access required.")
+@app.get("/admin")
+def admin_page(request: Request) -> Response:
+    try:
+        _require_creator(request)
+    except HTTPException as exc:
+        message = "Sign in as the creator to open this page." if exc.status_code == 401 else "Only the creator account can open this page."
+        return HTMLResponse(
+            f'<!doctype html><meta charset="utf-8"><title>Admin</title><p>{message}</p><p><a href="/">Back to Cortex Engine</a></p>',
+            status_code=exc.status_code,
+        )
+    return FileResponse(WEB_DIR / "admin.html")
+
+
+@app.get("/api/admin/metrics", dependencies=[Depends(_require_creator)])
+def admin_metrics() -> dict:
+    return storage.admin_metrics(creator_email=CREATOR_EMAIL)
+
+
+@app.get("/admin/stats", dependencies=[Depends(_require_creator)])
+def admin_stats() -> dict:
     return {"stats": storage.admin_stats()}
 
 
@@ -1744,13 +1790,13 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
                 status_code=402,
                 detail=f"{plan} plan limit reached ({input_limit} prompts/hour). Upgrade to continue.",
             )
-        storage.record_usage_event(int(user["id"]), event_type="chat_input")
     else:
         if not LLM_SETTINGS.local_only and not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
             raise HTTPException(
                 status_code=402,
                 detail=f"free plan limit reached ({FREE_INPUTS_PER_HOUR} prompts/hour). Sign in or upgrade to continue.",
             )
+    _record_prompt(user, active_model, sanitized_message)
 
     history = storage.get_messages(conversation_id)
     conversation_profile = storage.get_user_profile(conversation_id)
@@ -1880,12 +1926,26 @@ def _stream_text_tokens(text: str):
 
 @app.post("/chat/stream")
 def chat_stream(chat_request: ChatRequest, request: Request):
+    sanitized_message = _sanitize_chat_message(chat_request.message)
+    if _extract_image_prompt(sanitized_message) is not None:
+        # chat() applies the limits and counts the prompt, so hand over before doing either here.
+        result = chat(chat_request, request)
+        def image_gen():
+            yield f"event: meta\ndata: {json.dumps({'conversation_id': result.conversation_id})}\n\n"
+            payload = {
+                "conversation_id": result.conversation_id,
+                "answer": result.answer,
+                "retrieved_sources": result.retrieved_sources,
+                "web_results": result.web_results,
+                "generated_images": result.generated_images,
+            }
+            yield f"event: done\ndata: {json.dumps(payload)}\n\n"
+        return StreamingResponse(image_gen(), media_type="text/event-stream")
     user = _current_user(request)
     client_key = _client_key(request)
     if not chat_rate_limiter.allow(client_key):
         raise HTTPException(status_code=429, detail="Too many chat requests. Please wait a moment.")
     active_model = _resolve_model(chat_request.model)
-    sanitized_message = _sanitize_chat_message(chat_request.message)
     if not sanitized_message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
     conversation_id, workspace = _resolve_chat_scope(user, chat_request.conversation_id, chat_request.workspace_id)
@@ -1899,13 +1959,13 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 status_code=402,
                 detail=f"{plan} plan limit reached ({input_limit} prompts/hour). Upgrade to continue.",
             )
-        storage.record_usage_event(int(user["id"]), event_type="chat_input")
     else:
         if not LLM_SETTINGS.local_only and not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
             raise HTTPException(
                 status_code=402,
                 detail=f"free plan limit reached ({FREE_INPUTS_PER_HOUR} prompts/hour). Sign in or upgrade to continue.",
             )
+    _record_prompt(user, active_model, sanitized_message)
     history = storage.get_messages(conversation_id)
     conversation_profile = storage.get_user_profile(conversation_id)
     user_profile = storage.get_user_memory(int(user["id"])) if user else {}
@@ -1921,20 +1981,6 @@ def chat_stream(chat_request: ChatRequest, request: Request):
 
     chat_request.conversation_id = conversation_id
     chat_request.workspace_id = workspace["id"] if workspace else chat_request.workspace_id
-    image_prompt = _extract_image_prompt(sanitized_message)
-    if image_prompt is not None:
-        result = chat(chat_request, request)
-        def image_gen():
-            yield f"event: meta\ndata: {json.dumps({'conversation_id': result.conversation_id})}\n\n"
-            payload = {
-                "conversation_id": result.conversation_id,
-                "answer": result.answer,
-                "retrieved_sources": result.retrieved_sources,
-                "web_results": result.web_results,
-                "generated_images": result.generated_images,
-            }
-            yield f"event: done\ndata: {json.dumps(payload)}\n\n"
-        return StreamingResponse(image_gen(), media_type="text/event-stream")
     def event_gen():
         yield f"event: meta\ndata: {json.dumps({'conversation_id': conversation_id})}\n\n"
         final_answer = ""

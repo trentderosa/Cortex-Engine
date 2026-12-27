@@ -83,8 +83,17 @@ Rules for the team:
 
 ## 4. Git and branches
 
-- Work on feature branches; current upgrade branch: `feature/cortex-chat-upgrade`.
-- **Do not merge to `main` without Trent's review.** Open the PR and stop.
+- Work on a feature branch per change, started from the latest `main`.
+- **Auto-merge (Trent, 2026-12-26):** when the full `pytest` suite passes on the PR's final commit **and**
+  the `reviewer` agent approves that same diff, Claude merges the PR to `main` without waiting for Trent:
+  `gh pr merge <n> --squash --delete-branch --match-head-commit <sha>`, then pulls `main` and checks that the
+  remote branch is gone. Any GitHub checks must be green too. If tests fail or the reviewer requests changes,
+  fix and repeat; never merge around them. Only Claude merges, never a local worker.
+- **Merging to `main` may deploy cortex-engine.com** (Render, hosted mode). Render's settings do not all come
+  from `render.yaml`, so if a change needs a new or changed environment variable there, stop and ask Trent
+  before merging. After a merge, check `https://cortex-engine.com/health`.
+- After switching branches, check `git status`: OneDrive can rename a folder that git just recreated (for example to
+  `Context Handoff 2`). Compare the contents with git, then rename it back.
 - Stage specific files only. Never commit `.env`, `*.db`, `.venv/`, or secrets.
 - The repo is edited from both Windows and macOS through OneDrive. **Line endings are LF in
   git.** If `git diff --stat` shows whole files changed, check
