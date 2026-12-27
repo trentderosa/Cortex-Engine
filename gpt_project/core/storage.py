@@ -11,7 +11,7 @@ from collections import Counter
 
 from .database import TIMESTAMP_FORMAT, open_database, utc_timestamp
 from .documents import Chunk, chunk_document
-from .workspace_memory import build_file_memory_item
+from .workspace_memory import build_file_memory_item, is_quoted
 
 
 def _tokenize_rank_text(text: str) -> list[str]:
@@ -1415,28 +1415,32 @@ class ChatStorage:
         return dict(row) if row else None
 
     @staticmethod
-    def _forget_repeats(conn, workspace_id: str, item_id: int) -> bool:
-        """Delete every other memory in the project that says the same thing, so a change to this one really counts.
+    def _forget_repeats(conn, workspace_id: str, item_id: int, changed_by: int | None) -> bool:
+        """Delete the other memories in the project that say the same thing, so a change to this one really counts.
 
         The same sentence is stored again each time it is said, and the summary of its turn quotes it.
+        With `changed_by`, only memories from that user are deleted (None = the project owner, who may change all of them).
         """
         rows = conn.execute(
-            "SELECT id, memory_type, content FROM workspace_memory_items WHERE workspace_id = ?", (workspace_id,)
+            "SELECT id, user_id, memory_type, content FROM workspace_memory_items WHERE workspace_id = ?", (workspace_id,)
         ).fetchall()
-        content = next((row["content"] for row in rows if row["id"] == item_id), None)
-        if content is None:
+        target = next((row for row in rows if row["id"] == item_id), None)
+        if target is None:
             return False
-        text = content.lower()
-        quote = text[:40]  # summaries cut long sentences short
+        content = target["content"]
         for row in rows:
-            other = row["content"].lower()
-            if row["id"] != item_id and (other == text or (row["memory_type"] == "summary" and quote in other)):
+            if row["id"] == item_id or (changed_by is not None and row["user_id"] != changed_by):
+                continue
+            quoted = target["memory_type"] != "summary" and row["memory_type"] == "summary" and is_quoted(content, row["content"])
+            if quoted or row["content"].lower() == content.lower():
                 conn.execute("DELETE FROM workspace_memory_items WHERE id = ?", (row["id"],))
         return True
 
-    def update_workspace_memory_item(self, workspace_id: str, item_id: int, content: str, keywords: list[str]) -> bool:
+    def update_workspace_memory_item(
+        self, workspace_id: str, item_id: int, content: str, keywords: list[str], changed_by: int | None = None
+    ) -> bool:
         with self._connect() as conn:
-            if not self._forget_repeats(conn, workspace_id, item_id):
+            if not self._forget_repeats(conn, workspace_id, item_id, changed_by):
                 return False
             conn.execute(
                 "UPDATE workspace_memory_items SET content = ?, keywords_json = ?, updated_at = ? WHERE id = ?",
@@ -1444,9 +1448,9 @@ class ChatStorage:
             )
             return True
 
-    def delete_workspace_memory_item(self, workspace_id: str, item_id: int) -> bool:
+    def delete_workspace_memory_item(self, workspace_id: str, item_id: int, changed_by: int | None = None) -> bool:
         with self._connect() as conn:
-            if not self._forget_repeats(conn, workspace_id, item_id):
+            if not self._forget_repeats(conn, workspace_id, item_id, changed_by):
                 return False
             return conn.execute("DELETE FROM workspace_memory_items WHERE id = ?", (item_id,)).rowcount > 0
 

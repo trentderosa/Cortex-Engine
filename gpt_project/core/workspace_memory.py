@@ -9,6 +9,7 @@ _STOPWORDS = {
     "of", "on", "or", "that", "the", "this", "to", "we", "what", "when", "where", "who", "why",
     "with", "you", "your", "our", "their",
 }
+MIN_SENTENCE_CHARS = 18  # shorter sentences are not remembered on their own
 _TASK_RE = re.compile(r"\b(?:todo|to do|action item|next step|need to|needs to|should|must|follow up|plan to|will need)\b", re.IGNORECASE)
 _DECISION_RE = re.compile(r"\b(?:decided|decision|we will|we'll|going with|choose|chosen|selected|ship with|use the|final plan)\b", re.IGNORECASE)
 _PREFERENCE_RE = re.compile(r"\b(?:prefer|preference|avoid|style|tone|format|naming|convention|voice)\b", re.IGNORECASE)
@@ -54,6 +55,17 @@ def extract_keywords(text: str, limit: int = 12) -> list[str]:
     return list(ordered.keys())
 
 
+def is_quoted(sentence: str, summary: str) -> bool:
+    """Whether a turn summary repeats this sentence, in full or cut short with "..."."""
+    sentence, summary = sentence.lower(), summary.lower()
+    start = summary.find(sentence[:40])
+    if start < 0 or len(sentence) < MIN_SENTENCE_CHARS:
+        return False
+    quote = summary[start:]
+    cut = quote.split("...", 1)[0]
+    return quote.startswith(sentence) or (len(cut) >= 40 and sentence.startswith(cut))
+
+
 def build_file_memory_item(filename: str, extracted_text: str) -> dict:
     summary = summarize_text(extracted_text, max_chars=260) or _clean_text(extracted_text, limit=260)
     content = f"{filename}: {summary}".strip()
@@ -95,7 +107,7 @@ def extract_workspace_memory_items(
     seen_contents: set[str] = set()
     for source, sentence in combined_candidates:
         lowered = sentence.lower()
-        if len(sentence) < 18:
+        if len(sentence) < MIN_SENTENCE_CHARS:
             continue
         memory_type = ""
         importance = 0.0

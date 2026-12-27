@@ -30,7 +30,7 @@ The workspace memory system uses:
 After each workspace chat turn:
 1. the user and assistant messages are stored normally
 2. durable workspace memory items are extracted
-3. facts about the user stay out of their account memory; only a name they give is saved there
+3. nothing is saved to the account memory of the user
 
 Workspace file uploads also create file-memory entries so future chats can use them.
 
@@ -52,9 +52,11 @@ Workspace retrieval uses lexical ranking over:
 ## Changing and deleting
 
 - `PATCH /workspaces/{id}/memory/{item_id}` corrects an item, `DELETE` forgets it. Allowed for the project owner and the member it
-  came from. Repeats of the same sentence and the turn summaries that quote it go too, so the next question no longer sees it
+  came from. Repeats of the same sentence and the turn summaries that quote it go too: all of them for the owner, for a member only
+  their own. The next question no longer sees them
 - the project panel lists the memory with a button to forget each item
-- the chats themselves are not changed: a chat that says it still says it
+- the chats themselves are not changed, so going on in a chat that says it still shows it to the model. Other chats do not see it
+- the same thing said in other words is its own item, and is listed
 - deleting a project file, or a chat with attachments, also deletes the excerpts of those files
 - other memory outlives the chat it came from
 
@@ -64,8 +66,9 @@ Workspace retrieval uses lexical ranking over:
 - workspace A does not leak into workspace B
 - other users do not inherit memory from someone else's workspace
 - non-workspace chats do not import all workspace files anymore
-- "recent conversation history" only has chats from the same place: the same project, or for a general chat other general chats
-- project chats are shared, so what is known about one member (account memory) is never saved with the chat or shown to another
+- "recent conversation history" is only used in general chats and only has general chats. A project chat gets the project memory instead
+- project chats are shared, so what is known about one member (account memory) is never saved with the chat or put in
+  the prompt of another. The model does see it when that member asks, so an answer in a shared chat can mention it
 
 ## UX behavior
 

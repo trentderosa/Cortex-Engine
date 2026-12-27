@@ -792,11 +792,10 @@ def _build_user_memory_context(user_profile: dict) -> tuple[str, dict]:
 
 def _build_user_history_context(
     user_id: int,
-    workspace_id: str | None,
     exclude_conversation_id: str | None = None,
 ) -> str:
-    """The user's recent chats, for continuity: those of the same project, or in a general chat only other general ones."""
-    recent_convos = storage.list_conversations(limit=5, user_id=user_id, workspace_id=workspace_id, general_only=not workspace_id)
+    """The user's recent general chats, for continuity between general chats."""
+    recent_convos = storage.list_conversations(limit=5, user_id=user_id, general_only=True)
     lines: list[str] = []
     for convo in recent_convos:
         cid = convo["conversation_id"]
@@ -849,7 +848,6 @@ def _load_memory_context_rings(
     workspace: dict | None,
     question: str,
     exclude_conversation_id: str | None = None,
-    current_history_count: int = 0,
 ) -> tuple[str, dict]:
     sections: list[str] = []
     meta: dict[str, object] = {
@@ -875,11 +873,10 @@ def _load_memory_context_rings(
             sections.append(user_memory_context)
         meta["user"] = user_memory_meta
 
-        should_load_recent_history = (not workspace) or current_history_count <= 2
-        if should_load_recent_history:
+        # A project chat gets the project's memory instead: raw chat text would bring back what was corrected or deleted there.
+        if not workspace:
             recent_history_context = _build_user_history_context(
                 user_id=int(user["id"]),
-                workspace_id=str(workspace["id"]) if workspace else None,
                 exclude_conversation_id=exclude_conversation_id,
             )
             if recent_history_context:
@@ -1830,13 +1827,8 @@ def _learn_from_turn(
 ) -> None:
     """Update memory and the chat's title. The turn is already saved, so a failure here must not cost the user the reply."""
     try:
-        if workspace:
-            # Other members can open this chat and the user has other chats, so facts stay in the project's own memory.
-            # Only a name is about the user everywhere.
-            account = storage.get_user_memory(int(user["id"])) if user else {}
-            if user and profile.get("name") and profile["name"] != account.get("name"):
-                storage.upsert_user_memory(int(user["id"]), {**account, "name": profile["name"]})
-        else:
+        if not workspace:
+            # Project chats are shared, and what is said there belongs in the project's own memory, not in the account.
             storage.upsert_user_profile(conversation_id, profile)
             if user:
                 storage.upsert_user_memory(int(user["id"]), profile)
@@ -1938,7 +1930,6 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         workspace=workspace,
         question=sanitized_message,
         exclude_conversation_id=conversation_id,
-        current_history_count=len(history),
     )
     files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, merged_profile)
 
@@ -2095,7 +2086,6 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         workspace=workspace,
         question=sanitized_message,
         exclude_conversation_id=conversation_id,
-        current_history_count=len(history),
     )
     files = _build_files_context(conversation_id, user, workspace, history, memory_context, sanitized_message, merged_profile)
 
@@ -2278,7 +2268,7 @@ def get_workspace_detail(workspace_id: str, request: Request) -> dict:
     summary = _workspace_summary(workspace)
     recent_memory = [
         {**item, "can_change": _can_change_memory(workspace, user, item)}
-        for item in storage.list_workspace_memory_items(workspace_id, limit=50)
+        for item in storage.list_workspace_memory_items(workspace_id, limit=200)  # as many as a question is matched against
     ]
     recent_chats = storage.list_conversations(limit=20, workspace_id=workspace_id)
     files = storage.list_workspace_knowledge_files(workspace_id)
@@ -2297,7 +2287,8 @@ def _can_change_memory(workspace: dict, user: dict, item: dict) -> bool:
     return workspace["role"] == "owner" or int(item["user_id"]) == int(user["id"])
 
 
-def _changeable_memory(workspace_id: str, item_id: int, request: Request) -> dict:
+def _changeable_memory(workspace_id: str, item_id: int, request: Request) -> tuple[dict, int | None]:
+    """The item, and whose repeats of it may go too: the user's own, or everyone's (None) for the project owner."""
     user = _current_user(request)
     workspace = _workspace_access_check(workspace_id, user)
     item = storage.get_workspace_memory_item(workspace_id, item_id)
@@ -2305,22 +2296,23 @@ def _changeable_memory(workspace_id: str, item_id: int, request: Request) -> dic
         raise HTTPException(status_code=404, detail="Memory not found.")
     if not _can_change_memory(workspace, user, item):
         raise HTTPException(status_code=403, detail="Only the project owner or the person it came from can change this memory.")
-    return item
+    return item, None if workspace["role"] == "owner" else int(user["id"])
 
 
 @app.patch("/workspaces/{workspace_id}/memory/{item_id}")
 def update_workspace_memory(workspace_id: str, item_id: int, body: UpdateMemoryRequest, request: Request) -> dict:
-    if _changeable_memory(workspace_id, item_id, request)["memory_type"] == "file":
+    item, changed_by = _changeable_memory(workspace_id, item_id, request)
+    if item["memory_type"] == "file":
         raise HTTPException(status_code=400, detail="This is an excerpt of a file. Delete it or replace the file instead.")
-    if not storage.update_workspace_memory_item(workspace_id, item_id, body.content, extract_keywords(body.content)):
+    if not storage.update_workspace_memory_item(workspace_id, item_id, body.content, extract_keywords(body.content), changed_by):
         raise HTTPException(status_code=404, detail="Memory not found.")
     return {"id": item_id, "content": body.content}
 
 
 @app.delete("/workspaces/{workspace_id}/memory/{item_id}")
 def delete_workspace_memory(workspace_id: str, item_id: int, request: Request) -> dict:
-    _changeable_memory(workspace_id, item_id, request)
-    if not storage.delete_workspace_memory_item(workspace_id, item_id):
+    _item, changed_by = _changeable_memory(workspace_id, item_id, request)
+    if not storage.delete_workspace_memory_item(workspace_id, item_id, changed_by):
         raise HTTPException(status_code=404, detail="Memory not found.")
     return {"deleted": True}
 

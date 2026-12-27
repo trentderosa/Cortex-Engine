@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gpt_project import api
+from gpt_project.core.workspace_memory import extract_workspace_memory_items, is_quoted
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 
 DECISION = "We decided to launch Zephyr on May 1."
@@ -123,12 +124,14 @@ def test_general_chats_still_remember_each_other(ask, new_user):
     assert "Recent conversation history" in prompt and "Known user facts" in prompt and prompt.count("Quokka") >= 2
 
 
-def test_a_name_given_in_a_project_is_remembered_everywhere(ask, new_user):
+def test_nothing_said_in_a_project_changes_the_account(ask, new_user):
     user = new_user()
-    ask(user, "I love Quokka pancakes")
-    ask(user, "My name is Ada", workspace_id=new_project(user))
+    ask(user, "My name is Ada. I love Quokka pancakes")
+    before = user.get("/memory").json()
+    ask(user, "I'm acquiring Zephyr next month", workspace_id=new_project(user))  # reads like a name: "I'm Ada"
+    assert user.get("/memory").json() == before
     prompt = ask(user, "What should I cook?")
-    assert "Name: Ada" in prompt and "Quokka" in prompt
+    assert "Name: Ada" in prompt and "Quokka" in prompt and "acquiring" not in prompt
 
 
 def test_another_user_never_sees_it(ask, new_user):
@@ -178,8 +181,6 @@ def test_a_correction_counts_from_the_next_question(ask, new_user, times):
     assert response.status_code == 200
     assert response.json()["content"] == item(user, project)["content"] == "We decided to launch Boreas on June 2."
     assert SECRET not in str({k: v for k, v in detail(user, project).items() if k in ("summary", "memory_items")})
-    for conversation in user.get("/conversations").json()["conversations"]:
-        user.delete(f"/conversations/{conversation['conversation_id']}")  # the chats themselves still say the old name
     prompt = ask(user, "When do we launch Boreas?", workspace_id=project)
     assert SECRET not in prompt and "June 2" in prompt.split("Relevant workspace memory")[1]
 
@@ -196,10 +197,21 @@ def test_deleted_memory_is_gone_from_the_next_question(ask, new_user, times):
     assert user.delete(path).status_code == 404
     left = detail(user, project)
     assert SECRET not in str(left["summary"]) + str(left["memory_items"])
-    for conversation in user.get("/conversations").json()["conversations"]:
-        user.delete(f"/conversations/{conversation['conversation_id']}")
     prompt = ask(user, QUESTION, workspace_id=project)
     assert SECRET not in prompt and "Boreas" in prompt
+
+
+def test_changes_only_reach_their_own_project(ask, new_user):
+    user = new_user()
+    projects = [new_project(user, name) for name in ("First", "Second", "Third")]
+    for project in projects:
+        ask(user, DECISION, workspace_id=project)
+    first, second, third = projects
+    assert user.patch(f"/workspaces/{first}/memory/{item(user, first)['id']}", json={"content": "We chose Boreas."}).status_code == 200
+    assert user.delete(f"/workspaces/{second}/memory/{item(user, second)['id']}").status_code == 200
+    assert not memory(user, first, SECRET) and not memory(user, second, SECRET)
+    prompt = ask(user, QUESTION, workspace_id=third)
+    assert DECISION in prompt.split("Workspace summary for Third")[1] and "Boreas" not in prompt
 
 
 def test_memory_outlives_the_chat_it_came_from(ask, new_user):
@@ -249,3 +261,49 @@ def test_who_may_change_a_memory(ask, new_user):
     assert author.patch(path, json={"content": "   "}).status_code == 422
     assert author.patch(path, json={"content": "We decided to wait."}).status_code == 200
     assert owner.delete(path).status_code == 200
+
+
+def summaries(user, project):
+    return [m for m in detail(user, project)["memory_items"] if m["memory_type"] == "summary"]
+
+
+def test_forgetting_one_summary_keeps_the_others(ask, new_user):
+    user = new_user()
+    project = new_project(user)
+    for city in ("Oslo", "Bergen", "Tromso"):
+        ask(user, f"Tell me about {city}", workspace_id=project)
+    (target,) = [m for m in summaries(user, project) if "Bergen" in m["content"]]
+    assert user.delete(f"/workspaces/{project}/memory/{target['id']}").status_code == 200
+    assert len(summaries(user, project)) == 2 and not memory(user, project, "Bergen")
+
+
+def test_a_member_cannot_remove_what_others_added(ask, new_user):
+    owner, member = new_user(), new_user()
+    project = new_project(owner)
+    owner.post(f"/workspaces/{project}/invite", json={"email": member.email})
+    for user in (owner, member):
+        ask(user, DECISION, workspace_id=project)
+    mine = next(m for m in detail(member, project)["memory_items"] if m["can_change"] and m["memory_type"] == "decision")
+    path = f"/workspaces/{project}/memory/{mine['id']}"
+    assert member.patch(path, json={"content": "a"}).status_code == 200  # a letter that every summary contains
+    assert member.delete(path).status_code == 200
+    left = detail(member, project)["memory_items"]
+    assert sorted(m["memory_type"] for m in left) == ["decision", "summary"] and not any(m["can_change"] for m in left)
+    assert owner.delete(f"/workspaces/{project}/memory/{item(owner, project)['id']}").status_code == 200
+    assert detail(owner, project)["memory_items"] == []
+
+
+@pytest.mark.parametrize(
+    "sentence, quoted",
+    [
+        ("We decided to launch Zephyr on May 1.", True),
+        ("We decided to use the very long name " + "Zephyr " * 40, True),  # cut short in the summary
+        ("The user prefers dark mode for every single dashboard.", False),
+        ("a", False),
+    ],
+)
+def test_which_summaries_quote_a_sentence(sentence, quoted):
+    said = sentence if quoted else "The user prefers dark mode for every single phone app."
+    summary = extract_workspace_memory_items(said, "Noted.", "Launch")[0]
+    assert summary["memory_type"] == "summary"
+    assert is_quoted(sentence, summary["content"]) is quoted
