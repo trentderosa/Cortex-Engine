@@ -202,15 +202,21 @@ def use_everything(s):
     s.list_attached_documents(team_chat), s.list_project_documents(team, other_chat, 10), s.list_personal_documents(ada, 10)
     s.list_user_knowledge_files(ada), s.list_workspace_knowledge_files(team), s.get_workspace_knowledge_content(team)
     s.list_workspace_uploaded_files(team)
-    s.add_workspace_memory_item(team, ada, team_chat, message, "Decision", "Launch", "Launch in May", ["launch"], 0.9)
-    s.add_workspace_memory_item(team, bob, None, None, "fact", "Budget", "Budget is fixed", None, 5)
+    decision = s.add_workspace_memory_item(team, ada, team_chat, message, "Decision", "Launch", "Launch in May", ["launch"], 0.9)
+    budget = s.add_workspace_memory_item(team, bob, None, None, "fact", "Budget", "Budget is fixed", None, 5)
     s.list_workspace_memory_items(team), s.search_workspace_memory(team, "launch")
-    s.upsert_workspace_summary(team, "First", team_chat), s.upsert_workspace_summary(team, "Second", team_chat)
-    s.get_workspace_summary(team)
+    s.add_workspace_memory_item(team, ada, team_chat, message, "summary", "Turn", "Asked about: launch in May", None, 0.5)
+    file_memory = s.add_workspace_memory_item(team, ada, team_chat, None, "file", "File: plan.txt", "plan.txt: launch", None, 0.7)
+    s.get_workspace_memory_item(team, decision), s.get_workspace_memory_item("nope", decision)
+    s.update_workspace_memory_item(team, decision, "Launch in June", ["june"]), s.update_workspace_memory_item("nope", decision, "x", [])
+    s.list_workspace_memory_items(team), s.delete_workspace_memory_item("nope", file_memory)
+    s.delete_workspace_memory_item(team, budget), s.delete_workspace_memory_item(team, budget)
+    s.list_conversations(user_id=ada, general_only=True)
     s.admin_stats(), s.admin_metrics("boss@example.com")
 
     s.delete_conversation(team_chat, bob), s.delete_conversation(team_chat, ada), s.delete_conversation(empty)
-    s.list_workspace_memory_items(team)  # project memory outlives the chat
+    s.list_workspace_memory_items(team)  # project memory outlives the chat, except for the chat's files
+    s.delete_user_knowledge_file(shared, ada)
     s.delete_user_knowledge_file(note, bob), s.delete_user_knowledge_file(note, ada)
     s.list_conversations(user_id=ada)
 

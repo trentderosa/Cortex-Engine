@@ -426,7 +426,7 @@ class TestOpenAIListModels:
         from gpt_project.core.llm_wrapper import OPENAI_MODELS
 
         backend = OpenAIBackend(
-            _make_settings(provider="openai", local_only=False, model="gpt-4o-mini"), api_key="sk-test-dummy"
+            _make_settings(provider="openai", local_only=False, model="gpt-6-luna"), api_key="sk-test-dummy"
         )
         backend._client = None  # any API use would raise AttributeError
         assert backend.list_models() == list(OPENAI_MODELS)

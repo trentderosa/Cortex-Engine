@@ -252,6 +252,18 @@ def test_project_chats_show_in_the_project_at_once(page):
     assert "Weather chat" in page.run("workspaceConversationListEl.textContent")
 
 
+def test_project_memory_is_listed_and_can_be_forgotten(page):
+    memory = "document.getElementById('workspaceMemoryList')"
+    page.run("createProject('Launch')")
+    page.send("We decided to launch <b>Zephyr</b> on May 1.")
+    assert "Zephyr" in page.run(f"{memory}.textContent") and "Zephyr" in page.run("activeWorkspaceSummaryEl.textContent")
+    project = page.run("activeProjectId")
+    (decision,) = [m for m in api.storage.list_workspace_memory_items(project) if m["memory_type"] == "decision"]
+    page.run(f"forgetProjectMemory(activeProjectId, {decision['id']})")
+    assert api.storage.list_workspace_memory_items(project) == []
+    assert "Zephyr" not in page.run(f"{memory}.textContent") + page.run("activeWorkspaceSummaryEl.textContent")
+
+
 def test_a_guest_is_told_to_sign_in(open_page):
     page = open_page()
     page.send()

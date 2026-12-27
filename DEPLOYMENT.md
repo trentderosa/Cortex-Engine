@@ -15,7 +15,7 @@ Keep the app online 24/7 and keep live data (news/stocks) updated even when your
 ## Environment variables
 - `LOCAL_ONLY`: `true` (default) keeps all prompts, documents and memory on this machine: the LLM is local Ollama and web search is forced off. Set `false` only for hosted mode.
 - `LLM_PROVIDER`: `ollama` (default) or `openai`. `openai` requires `LOCAL_ONLY=false`; the combination `LOCAL_ONLY=true` + `openai` is a startup error.
-- `LLM_MODEL`: optional model override (default `qwen4:35b-a3b` for Ollama, `gpt-4o-mini` for OpenAI). Ollama cloud models (`*:cloud`, `*-cloud`) are refused.
+- `LLM_MODEL`: optional model override (default `qwen4:35b-a3b` for Ollama, `gpt-6-luna` for OpenAI). Ollama cloud models (`*:cloud`, `*-cloud`) are refused.
 - `OLLAMA_BASE_URL`: default `http://127.0.0.1:11434`; must be a loopback address when `LOCAL_ONLY=true`.
 - `OLLAMA_NUM_CTX` (default `32768`), `OLLAMA_TIMEOUT` (seconds, default `180`).
 - `ATTACHMENT_MAX_CHARS`: how much of each attached file the model is shown (default `24000` when `LOCAL_ONLY=true`, `16000` in hosted mode). All files together share 48,000 characters, or this value if larger, and with Ollama also whatever fits in `OLLAMA_NUM_CTX`. The model is told how much was left out of any cut file.

@@ -9,6 +9,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 import httpx
+import openai
 import pytest
 
 from gpt_project.core.config import (
@@ -72,7 +73,7 @@ class TestResolveLLMSettingsDefaults:
         env = {"LOCAL_ONLY": "false", "LLM_PROVIDER": "openai"}
         s = resolve_llm_settings(env)
         assert s.provider == "openai"
-        assert s.model == "gpt-4o-mini"
+        assert s.model == "gpt-6-luna"
         assert s.local_only is False
 
 
@@ -748,7 +749,7 @@ class TestOpenAIBackend:
         settings = LLMSettings(
             local_only=False,
             provider="openai",
-            model="gpt-4o-mini",
+            model="gpt-6-luna",
             ollama_base_url="http://127.0.0.1:11434",
             ollama_num_ctx=32768,
             ollama_timeout=180.0,
@@ -763,7 +764,7 @@ class TestOpenAIBackend:
         settings = LLMSettings(
             local_only=False,
             provider="openai",
-            model="gpt-4o-mini",
+            model="gpt-6-luna",
             ollama_base_url="http://127.0.0.1:11434",
             ollama_num_ctx=32768,
             ollama_timeout=180.0,
@@ -772,6 +773,40 @@ class TestOpenAIBackend:
         with patch("openai.OpenAI"):
             backend = OpenAIBackend(settings, api_key="sk-test-key")
         assert backend is not None
+
+
+@pytest.mark.parametrize(
+    "model, options",
+    [
+        ("gpt-6-luna", {"max_completion_tokens": 50, "reasoning_effort": "none"}),
+        ("gpt-4.1", {"max_completion_tokens": 50, "temperature": 0.3}),
+        ("gpt-6.2-sol", {"max_completion_tokens": 50}),  # an LLM_MODEL we know nothing about: its own defaults
+    ],
+)
+def test_openai_requests_only_carry_options_the_model_accepts(model, options):
+    """`max_tokens` is rejected by reasoning models, and so is `temperature` while they reason."""
+    sent = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if body.get("stream"):
+            chunk = {"id": "1", "object": "chat.completion.chunk", "created": 1, "model": model,
+                     "choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": None}]}
+            return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", headers={"content-type": "text/event-stream"})
+        message = {"role": "assistant", "content": "Hi"}
+        return httpx.Response(200, json={"id": "1", "object": "chat.completion", "created": 1, "model": model,
+                                         "choices": [{"index": 0, "message": message, "finish_reason": "stop"}]})
+
+    backend = OpenAIBackend(_make_ollama_settings(local_only=False, provider="openai", model=model), api_key="sk-test")
+    backend._client = openai.OpenAI(api_key="sk-test", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    question = [{"role": "user", "content": "Hello"}]
+    assert backend.chat(question, temperature=0.3, max_tokens=50) == "Hi"
+    assert list(backend.chat_stream(question, temperature=0.3, max_tokens=50)) == ["Hi"]
+    assert backend.analyze_image("data:image/png;base64,AA==") == "Hi"
+    extras = [{k: v for k, v in body.items() if k not in ("model", "messages", "stream")} for body in sent]
+    image = options | {"max_completion_tokens": 600} | ({"temperature": 0.2} if "temperature" in options else {})
+    assert extras == [options, options, image]
 
 
 # ===========================================================================
@@ -790,7 +825,7 @@ class TestLLMWrapperFacade:
         settings = LLMSettings(
             local_only=True,
             provider="openai",
-            model="gpt-4o-mini",
+            model="gpt-6-luna",
             ollama_base_url="http://127.0.0.1:11434",
             ollama_num_ctx=32768,
             ollama_timeout=180.0,
@@ -889,7 +924,6 @@ class TestLLMWrapperFacade:
 # ===========================================================================
 import sys  # noqa: E402
 
-import openai  # noqa: E402
 
 PROMPT = "TOP-SECRET-PROJECT-NOTE"
 _MSGS = [{"role": "user", "content": PROMPT}]
@@ -935,7 +969,7 @@ class TestLeadConfigEdges:
 
     def test_hosted_mode_is_explicit_opt_in(self):
         s = resolve_llm_settings({"LOCAL_ONLY": "false", "LLM_PROVIDER": "openai"})
-        assert (s.local_only, s.provider, s.model) == (False, "openai", "gpt-4o-mini")
+        assert (s.local_only, s.provider, s.model) == (False, "openai", "gpt-6-luna")
 
 
 class TestLeadOllamaGuards:
@@ -1022,7 +1056,7 @@ class TestLeadNoFallback:
 
 
 def _openai_settings():
-    return _make_ollama_settings(local_only=False, provider="openai", model="gpt-4o-mini")
+    return _make_ollama_settings(local_only=False, provider="openai", model="gpt-6-luna")
 
 
 _REQ = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")

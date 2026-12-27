@@ -18,8 +18,8 @@ The workspace memory system uses:
 - `workspace_memory_items`
   - durable memory records extracted from prior chats and workspace files
   - includes `workspace_id`, `user_id`, `source_conversation_id`, `source_message_id`, `memory_type`, `title`, `content`, `keywords_json`, and `importance`
-- `workspace_memory_summaries`
-  - one rolling summary row per workspace
+- the workspace summary is not stored: it is built from the current memory and files each time it is needed
+  (a `workspace_memory_summaries` table left in older databases is no longer read)
 - `user_knowledge_files.workspace_id`
   - workspace-level note/file storage
 - `uploaded_files`
@@ -30,7 +30,7 @@ The workspace memory system uses:
 After each workspace chat turn:
 1. the user and assistant messages are stored normally
 2. durable workspace memory items are extracted
-3. the workspace summary is refreshed
+3. nothing is saved to the account memory of the user
 
 Workspace file uploads also create file-memory entries so future chats can use them.
 
@@ -49,12 +49,26 @@ Workspace retrieval uses lexical ranking over:
 - workspace knowledge files
 - uploaded files from conversations linked to the same workspace
 
+## Changing and deleting
+
+- `PATCH /workspaces/{id}/memory/{item_id}` corrects an item, `DELETE` forgets it. Allowed for the project owner and the member it
+  came from. Repeats of the same sentence and the turn summaries that quote it go too: all of them for the owner, for a member only
+  their own. The next question no longer sees them
+- the project panel lists the memory with a button to forget each item
+- the chats themselves are not changed, so going on in a chat that says it still shows it to the model. Other chats do not see it
+- the same thing said in other words is its own item, and is listed
+- deleting a project file, or a chat with attachments, also deletes the excerpts of those files
+- other memory outlives the chat it came from
+
 ## Isolation rules
 
 - workspace memory is only visible to members of that workspace
 - workspace A does not leak into workspace B
 - other users do not inherit memory from someone else's workspace
 - non-workspace chats do not import all workspace files anymore
+- "recent conversation history" is only used in general chats and only has general chats. A project chat gets the project memory instead
+- project chats are shared, so what is known about one member (account memory) is never saved with the chat or put in
+  the prompt of another. The model does see it when that member asks, so an answer in a shared chat can mention it
 
 ## UX behavior
 
