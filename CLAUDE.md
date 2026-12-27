@@ -101,8 +101,10 @@ Rules for the team:
 
 ## 5. Environment
 
-- Target Python: **3.11** (matches `Dockerfile`). Dependencies: `requirements.txt`
-  (runtime) and `requirements-dev.txt` (adds pytest, httpx).
+- Target Python: **3.11** (matches `Dockerfile`). `requirements.in` lists what the app uses directly;
+  `requirements.txt` is the exact lock generated from it, and is what Render and Docker install (the command is at the
+  top of the file). `requirements-dev.txt` adds pytest. After pulling a change to them, reinstall
+  `requirements-dev.txt`; `tests/test_requirements.py` fails if the installed versions differ from the lock.
 - **macOS environment lives outside OneDrive** at `~/.venvs/cortex-engine` (Python 3.11 via uv).
   The `.venv/` in the repo folder is the **Windows** environment; leave it alone on the Mac.
   Never create a venv inside the OneDrive folder: OneDrive syncs it across machines and breaks it.

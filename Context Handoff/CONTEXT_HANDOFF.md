@@ -288,6 +288,18 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 - **Checks:** with only `requirements.txt` installed, every module imports and `run_api.py` starts in hosted mode (`/health` 200,
   `/admin` 401). Suite **532 passed** in the usual environment and in a fresh one with today's latest versions.
 
+## 0.6 Pinned dependencies (2026-12-26, branch `chore/pin-dependencies`)
+
+- `requirements.in` lists what the app uses directly. `requirements.txt` is the exact lock generated from it, including indirect
+  packages, and is what Render and Docker install. `requirements-dev.txt` adds a pinned pytest. The command is at the top of
+  `requirements.txt`. They are today's latest versions, tested as a set.
+- `tests/test_requirements.py` now fails if an import is undeclared, a package has no exact version, or the installed versions
+  differ from the lock. After pulling a dependency change, reinstall `requirements-dev.txt` (the Windows machine needs this now).
+- **Checks:** suite **535 passed** in a clean environment and in the usual one; ready-made Linux packages exist for Python 3.11 to 3.14.
+- `.python-version` (3.11) tells Render which Python to use, matching the Dockerfile and the tests. A `PYTHON_VERSION` variable in
+  Render would override it. The lock needs 3.11 or newer.
+- Security updates no longer arrive on their own: regenerate with `--upgrade` now and then.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -332,11 +344,8 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Next priorities (current; supersedes section 7 items 1–2)
 
-0. Confirm that Render deployed `main` after the `httpx` fix (section 0.5): `https://cortex-engine.com/health` should show
-   `local_only: false`. The privacy page doesn't mention the new per-model prompt counts yet.
-1. Pin dependencies (this now has broken a deploy, see section 0.5): `requirements.txt` is all `>=` ranges. Generate a lock
-   (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
-   resolve the same versions.
+0. ~~Confirm the Render deploy~~ done: cortex-engine.com runs `main` in hosted mode since PR #4, and `/admin` works.
+1. ~~Pin dependencies~~ done, see section 0.6.
 2. Retrieval for long attachments: pick the passages relevant to the question instead of the first 24,000
    characters. See "Attachment limit status". Also extract Word tables.
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
@@ -345,6 +354,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 
 ## Changelog (newest first)
 
+- **2026-12-26 (k)**: Dependencies pinned (`requirements.in` + locked `requirements.txt`). Suite 535 passed. See section 0.6.
 - **2026-12-26 (j)**: Fixed the Render startup failure: `httpx` and `pydantic` added to `requirements.txt`, with a test that
   checks imports against that file. Suite 532 passed. See section 0.5.
 - **2026-12-26 (i)**: PR #2 merged to `main` (squash). Auto-merge rule added to `CLAUDE.md` section 4. Creator-only admin
