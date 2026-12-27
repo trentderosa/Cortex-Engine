@@ -36,7 +36,9 @@ from .core.config import (
 )
 from .core.llm_wrapper import OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper
 from .core.live_data_store import LiveDataStore
+from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
+from .core.safe_logging import install_safe_exception_logging
 from .core.search_tool import (
     CompositeWebSearchTool,
     build_search_tool,
@@ -57,6 +59,7 @@ if not logger.handlers:
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
 logger.setLevel(logging.INFO)
+install_safe_exception_logging()
 
 allowed_origins_raw = (os.getenv("ALLOWED_ORIGINS") or "").strip()
 allowed_origins = [o.strip() for o in allowed_origins_raw.split(",") if o.strip()]
@@ -105,6 +108,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_TEXT_UPLOAD_BYTES = 2 * 1024 * 1024
 MAX_FILENAME_LEN = 180
+PPTX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 MAX_MESSAGE_CHARS = 6000
 BLOCKED_UPLOAD_EXTENSIONS = {
     ".exe",
@@ -143,6 +147,7 @@ PLAN_CONFIG = {
     "pro10": {"price_usd_month": 10, "inputs_per_hour": None, "images_per_hour": None, "unlimited": True},
     "creator": {"price_usd_month": 0, "inputs_per_hour": None, "images_per_hour": None, "unlimited": True},
 }
+UNLIMITED_LIMITS = {"price_usd_month": 0, "inputs_per_hour": None, "images_per_hour": None, "unlimited": True}
 STRIPE_SECRET_KEY = (os.getenv("STRIPE_SECRET_KEY") or "").strip()
 STRIPE_WEBHOOK_SECRET = (os.getenv("STRIPE_WEBHOOK_SECRET") or "").strip()
 APP_BASE_URL = (os.getenv("APP_BASE_URL") or "http://127.0.0.1:8000").strip().rstrip("/")
@@ -574,10 +579,14 @@ def _clear_session_cookie(response: Response) -> None:
 
 
 def _plan_limits(plan: str) -> dict:
+    if LLM_SETTINGS.local_only:
+        return UNLIMITED_LIMITS  # your own machine: no hourly caps or billing
     return PLAN_CONFIG.get(plan, PLAN_CONFIG["free"])
 
 
 def _require_stripe_config() -> None:
+    if LLM_SETTINGS.local_only:
+        raise HTTPException(status_code=400, detail="Billing is not available in local-only mode.")
     if not STRIPE_SECRET_KEY:
         raise HTTPException(status_code=503, detail="Billing is not configured.")
 
@@ -912,6 +921,18 @@ def _extract_uploaded_content(file: UploadFile, payload: bytes) -> str:
             return "Word document uploaded, but no extractable text was found."
         except Exception:
             return "Word document uploaded, but text extraction failed."
+
+    extension = os.path.splitext((file.filename or "").lower())[1]
+    if extension == ".pptx" or media_type == PPTX_MEDIA_TYPE:
+        try:
+            text = extract_pptx_text(payload)
+        except PptxError:
+            return "PowerPoint uploaded, but text extraction failed."
+        if text:
+            return _sanitize_extracted_text(text)
+        return "PowerPoint uploaded, but no extractable text was found."
+    if extension == ".ppt" or media_type == "application/vnd.ms-powerpoint":
+        return "Old-format PowerPoint (.ppt) uploaded. Save it as .pptx to make its text readable."
 
     if media_type.startswith("image/"):
         if len(payload) > MAX_IMAGE_UPLOAD_BYTES:
@@ -1702,7 +1723,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
             )
         storage.record_usage_event(int(user["id"]), event_type="chat_input")
     else:
-        if not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
+        if not LLM_SETTINGS.local_only and not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
             raise HTTPException(
                 status_code=402,
                 detail=f"free plan limit reached ({FREE_INPUTS_PER_HOUR} prompts/hour). Sign in or upgrade to continue.",
@@ -1744,7 +1765,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
                     detail=f"{plan} plan image limit reached ({image_limit}/hour). Upgrade to continue.",
                 )
         else:
-            if not anon_image_hour_limiter.allow(f"images:{client_key}"):
+            if not LLM_SETTINGS.local_only and not anon_image_hour_limiter.allow(f"images:{client_key}"):
                 raise HTTPException(
                     status_code=402,
                     detail=f"free plan image limit reached ({FREE_IMAGES_PER_HOUR}/hour). Sign in or upgrade to continue.",
@@ -1862,7 +1883,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             )
         storage.record_usage_event(int(user["id"]), event_type="chat_input")
     else:
-        if not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
+        if not LLM_SETTINGS.local_only and not anon_input_hour_limiter.allow(f"inputs:{client_key}"):
             raise HTTPException(
                 status_code=402,
                 detail=f"free plan limit reached ({FREE_INPUTS_PER_HOUR} prompts/hour). Sign in or upgrade to continue.",

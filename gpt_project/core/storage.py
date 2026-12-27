@@ -1,6 +1,5 @@
 import sqlite3
 import uuid
-import os
 import json
 import re
 import math
@@ -11,20 +10,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter
 
-from .config import BASE_DIR
-
-
-def _default_db_path() -> Path:
-    configured = (os.getenv("DB_PATH") or "").strip()
-    if configured:
-        return Path(configured)
-    # On Render, use mounted persistent disk when available.
-    if (os.getenv("RENDER") or "").strip().lower() == "true":
-        return Path("/var/data/gpt_project.db")
-    return BASE_DIR / "gpt_project.db"
-
-
-DB_PATH = _default_db_path()
+from .config import DB_PATH
 
 
 def _tokenize_rank_text(text: str) -> list[str]:
@@ -579,9 +565,13 @@ class ChatStorage:
         password_hash = self._hash_password(password)
         with self._connect() as conn:
             existing = conn.execute(
-                "SELECT id FROM users WHERE email = ?", (normalized,)
+                "SELECT id, password_hash FROM users WHERE email = ?", (normalized,)
             ).fetchone()
             if existing:
+                if not self._verify_password(password, existing["password_hash"]):
+                    # Emails are not verified at sign-up, so someone else may have registered this one
+                    # first. Taking it over must also end their sessions.
+                    conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (int(existing["id"]),))
                 conn.execute(
                     "UPDATE users SET password_hash = ?, plan = 'creator' WHERE email = ?",
                     (password_hash, normalized),

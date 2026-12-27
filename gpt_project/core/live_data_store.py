@@ -1,21 +1,8 @@
 import json
 import sqlite3
-import os
 from pathlib import Path
 
-from .config import BASE_DIR
-
-
-def _default_db_path() -> Path:
-    configured = (os.getenv("DB_PATH") or "").strip()
-    if configured:
-        return Path(configured)
-    if (os.getenv("RENDER") or "").strip().lower() == "true":
-        return Path("/var/data/gpt_project.db")
-    return BASE_DIR / "gpt_project.db"
-
-
-DB_PATH = _default_db_path()
+from .config import DB_PATH
 
 
 class LiveDataStore:

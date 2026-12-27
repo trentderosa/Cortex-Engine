@@ -144,6 +144,23 @@ LLM_SETTINGS = resolve_llm_settings(os.environ)
 DEFAULT_MODEL = LLM_SETTINGS.model
 
 
+def resolve_db_path(env: Mapping[str, str], local_only: bool) -> Path:
+    """Where accounts, chats and memory live. DB_PATH always wins."""
+    configured = (env.get("DB_PATH") or "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    # On Render, use the mounted persistent disk.
+    if (env.get("RENDER") or "").strip().lower() == "true":
+        return Path("/var/data/gpt_project.db")
+    if local_only:
+        # Not in the repo folder: that may be synced to a cloud drive.
+        return Path.home() / ".cortex-engine" / "cortex.db"
+    return BASE_DIR / "gpt_project.db"
+
+
+DB_PATH = resolve_db_path(os.environ, LLM_SETTINGS.local_only)
+
+
 # ---------------------------------------------------------------------------------------------
 # Web search. In local-only mode it is OFF and no search keys are used, whatever the
 # environment or .env says: a search query is user text leaving the machine. Hosted mode

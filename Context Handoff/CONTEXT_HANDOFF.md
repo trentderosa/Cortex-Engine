@@ -172,27 +172,15 @@ applies, pytest, then Qwen `--role reviewer` + the `reviewer` subagent check the
   separately and approved.
 
 **Known gaps:**
-- Catch-all `logger.exception` calls (`api.py` request middleware and unhandled-error handler) print
-  tracebacks whose exception message could contain user text. Auth and account log lines include the user's email address.
+- Auth and account log lines include the user's email address. (Exception text in crash logs: fixed in
+  the wrap-up commit.)
 - If a follow-up regeneration fails after a full answer was streamed, that answer is not saved.
 - Rate limits (429) have no tests. FastAPI's `/docs` page loads its assets from a CDN when opened.
 - Stripe calls remain, only if billing is configured and the user starts checkout or billing.
 
 ### Commit 3 status: local model menu, web search hidden, browser-verified chat
 
-**Run it locally** (from the repo root, with Ollama running):
-
-```sh
-LOCAL_ONLY=true LLM_PROVIDER=ollama CORTEX_SKIP_DOTENV=1 DB_PATH="$HOME/.cortex-engine/cortex.db" \
-  ~/.venvs/cortex-engine/bin/python -m uvicorn gpt_project.api:app --host 127.0.0.1 --port 8000
-```
-
-Then open http://127.0.0.1:8000. Why this and not `python run_api.py`:
-- `run_api.py` binds to `0.0.0.0`, so other devices on the network could reach the app.
-- `CORTEX_SKIP_DOTENV=1` ignores `.env`, whose values could override the local-only defaults.
-- The default database is `gpt_project.db` in the repo, which is inside OneDrive, so chats would sync
-  to the cloud. `DB_PATH` keeps them on this machine. The folder is created if missing.
-  It starts empty: accounts and chats in the repo's `gpt_project.db` won't appear.
+**Run it locally:** see "Wrap-up commit status" below.
 
 - **`GET /models`** returns `{models, default, provider, local_only}`. Ollama: installed models from
   `/api/tags`, minus cloud names, `remote_host`/`remote_model` entries and embedding-only models, each
@@ -214,9 +202,46 @@ Then open http://127.0.0.1:8000. Why this and not `python run_api.py`:
   `/health` turns it on.
 
 **Known gaps:** no automated browser tests for the menu and toggle. The Weather/Stocks/AI News
-starter chips still show; without web access they answer that live data can't be confirmed. Decisions
-for Trent: make `run_api.py` bind to `127.0.0.1` in local-only mode, and move the default database out
-of the repo folder.
+starter chips still show; without web access they answer that live data can't be confirmed.
+
+### Wrap-up commit status: creator access, unlimited local use, .pptx, safe crash logs, local defaults
+
+**Run it locally** (from the repo root, with Ollama running), then open http://127.0.0.1:8000:
+
+```sh
+~/.venvs/cortex-engine/bin/python run_api.py
+```
+
+- Local-only mode always binds `127.0.0.1` (`HOST` is ignored) and stores data in
+  `~/.cortex-engine/cortex.db`, outside the OneDrive-synced repo. `DB_PATH` overrides that. Data in the
+  repo's old `gpt_project.db` is not moved.
+- This loads `.env`. A `LOCAL_ONLY=false`, `DB_PATH` or `LIVE_UPDATE_ENABLED=true` line there changes
+  these defaults. `CORTEX_SKIP_DOTENV=1` ignores the file.
+
+**What changed**
+- **Creator access** already existed: `CREATOR_EMAIL` + `CREATOR_PASSWORD` (8+ characters), in `.env`
+  locally and in the Render dashboard (`render.yaml` has both as `sync: false`). Never commit the
+  values. Set both: with only the email, whoever registered it first gets creator and admin access.
+  New: if the stored password differs from `CREATOR_PASSWORD`, that account's sessions are ended.
+  Change the password through the env var, since the app reapplies it at startup.
+- **Local-only mode** has no hourly prompt or image cap, signed in or not. Billing buttons are hidden
+  and billing endpoints return 400. The 60-requests-per-minute limiter still applies.
+- **`.pptx`**: `core/pptx_text.py` (standard library) reads titles, body, groups, tables and speaker
+  notes in deck order, with size, slide-count and XML safety limits. Not read: charts, SmartArt and
+  text inside pictures. Old `.ppt` files get a "save as .pptx" message.
+- **Crash logs**: `core/safe_logging.py` replaces tracebacks with exception types and code locations on
+  the app, chat, search, `uvicorn.error` and `asyncio` loggers.
+
+**Checks**: suite **450 passed**. A deck made with `python-pptx` extracted correctly. A forced database
+error under real uvicorn logged no message text. Sidebar checked in a browser. The `reviewer` subagent
+found a denial-of-service in the slide parser (under 1 KB of nested XML used 37s of CPU) and an asyncio
+log leak; both fixed with tests. Qwen's drafts needed rewriting (its parser read no text from real
+decks), and its review findings did not hold up.
+
+**Important limit, not changed (decision for Trent):** chat gives the model only the **first 700
+characters** of each attachment (`_build_uploaded_file_context`), and extraction keeps 6,000. In a live
+test, Qwen4 said a deck "doesn't mention" something on slide 6, because it was never shown that slide.
+This affects PDFs, Word files and slides alike.
 
 **Behaviour change to know:** because `.env` is now loaded by `config.py`, values exported in
 your shell override `.env` (e.g. a stale exported `OPENAI_API_KEY` beats the `.env` one).
@@ -268,13 +293,17 @@ your shell override `.env` (e.g. a stale exported `OPENAI_API_KEY` beats the `.e
 1. Pin dependencies: `requirements.txt` is all `>=` ranges. Generate a lock
    (`uv pip compile requirements-dev.txt -o requirements-dev.lock`) so Mac, Windows and Render
    resolve the same versions.
-2. Crash-log cleanup (traceback gap under "Commit 2 status"), after Trent has tried the local UI. Then
-   the `run_api.py` host and default database location (see "Commit 3 status").
+2. Attachment text limit: raise the 700/6,000-character caps (at least in local-only mode, where
+   `OLLAMA_NUM_CTX` is 32768) and tell the model when text was cut. See "Wrap-up commit status".
 3. ~~Build `scripts/local_team.py`~~ done 2026-12-26.
 4. Re-run and document the four project-memory validator scenarios (section 7 item 3).
 5. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
+
+- **2026-12-26 (g)**: Wrap-up commit: unlimited local use without billing buttons, creator session fix,
+  `.pptx` text extraction, crash logs without exception text, `run_api.py` and the database local by
+  default. Suite 450 passed. See section 0.3 "Wrap-up commit status".
 
 - **2026-12-26 (f)**: Ollama backend **Commit 3**: `/models` from installed local models, UI model
   menu, web search and location off in local-only, browser chat verified with Qwen4. Suite 395
