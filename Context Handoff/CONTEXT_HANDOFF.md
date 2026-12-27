@@ -363,10 +363,15 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   Python 3.11 with cached pip downloads: `Tests (SQLite)`, and `Tests (Postgres 16)` with a `postgres:16` service container.
 - In the Postgres job the app under test itself is on Postgres, so every API test runs there too. pytest prints which one it uses.
 - **`DATABASE_URL` is ignored by the tests unless `CORTEX_TEST_USE_DATABASE_URL=1`**, so a developer's real database is never
-  touched. With the flag, the tests create databases on that server: only ever point it at a throwaway one.
+  touched. With the flag, the tests create databases on that server, so it must be a throwaway one; a server on another machine is
+  refused. In CI, `DATABASE_URL` without the flag is an error, so the Postgres job cannot quietly run on SQLite.
 - No secrets and no API keys. Actions are pinned to commits, and the job's token can only read the code. In CI a missing Node.js
   fails the page tests, where locally they are skipped.
 - Changing workflow files needs a GitHub login with the `workflow` scope (`gh auth refresh -s workflow`).
+- **Checks (Mac):** `python -m pytest -p no:cacheprovider` gave **725 passed** on SQLite, and **725 passed** with the flag and a
+  throwaway Postgres 16. `actionlint` is clean. A remote server and a missing flag are both refused.
+- **Reviews:** the Qwen reviewer had no valid blocker; the Qwen tester's idea became a test that the app runs on the database CI asked
+  for. The Claude reviewer approved the first version, and its five minor points are fixed.
 - GitHub does not yet *enforce* the checks: that takes a branch protection rule on `main` (Trent's choice).
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)

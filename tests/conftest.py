@@ -23,10 +23,18 @@ os.environ["DB_PATH"] = str(_TEST_DB_DIR / "test_cortex.db")
 # Never a developer's real Postgres: DATABASE_URL counts only together with CORTEX_TEST_USE_DATABASE_URL=1, as in CI. The
 # server must be a throwaway one. The app under test then runs on it, and the tests create their databases there.
 _TEST_SERVER_URL = os.environ.pop("DATABASE_URL", None)
-if os.environ.pop("CORTEX_TEST_USE_DATABASE_URL", "") != "1":
+if os.environ.pop("CORTEX_TEST_USE_DATABASE_URL", "") == "1":
+    if not _TEST_SERVER_URL:
+        raise RuntimeError("CORTEX_TEST_USE_DATABASE_URL=1 needs DATABASE_URL.")
+    from psycopg.conninfo import conninfo_to_dict
+
+    _host = conninfo_to_dict(_TEST_SERVER_URL).get("host") or "localhost"
+    if _host not in ("localhost", "127.0.0.1", "::1") and not _host.startswith("/"):
+        raise RuntimeError("The test server in DATABASE_URL must be on this machine.")
+elif _TEST_SERVER_URL and os.environ.get("CI"):
+    raise RuntimeError("CI set DATABASE_URL without CORTEX_TEST_USE_DATABASE_URL=1, so it would not be tested.")
+else:
     _TEST_SERVER_URL = None
-elif not _TEST_SERVER_URL:
-    raise RuntimeError("CORTEX_TEST_USE_DATABASE_URL=1 needs DATABASE_URL.")
 os.environ["OPENAI_API_KEY"] = "sk-test-dummy-not-a-real-key"
 # Strict local-first defaults for the app under test; a developer's shell/.env can't change them.
 os.environ["LOCAL_ONLY"] = "true"

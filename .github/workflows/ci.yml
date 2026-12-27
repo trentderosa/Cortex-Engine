@@ -12,8 +12,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A new push to a pull request replaces its running checks. Every commit on main is tested.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   sqlite:
@@ -45,7 +46,7 @@ jobs:
         env:
           POSTGRES_HOST_AUTH_METHOD: trust # a throwaway database that only this job can reach
         ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
     env:
       DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
       CORTEX_TEST_USE_DATABASE_URL: "1" # without this, tests ignore DATABASE_URL (see tests/conftest.py)
