@@ -53,7 +53,7 @@ from .core.config import (
     WEB_SEARCH_PROVIDER,
     WEB_SEARCH_PROVIDER_PRIORITY,
 )
-from .core.llm_wrapper import DEFAULT_EFFORT, IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper, thinking_tokens
+from .core.llm_wrapper import IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper, thinking_tokens
 from .core.dependencies import Dependencies, read_dependencies
 from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
@@ -386,10 +386,18 @@ def _has_efforts() -> bool:
     return LLM_SETTINGS.local_only and llm.has_efforts
 
 
-def _resolve_effort(requested: str | None) -> str | None:
-    """How much the model thinks about this message. Whether the model has that level is checked when it is called."""
+def _efforts(model: str) -> tuple[tuple[str, ...], str | None]:
+    """(levels, default), or ((), None). An error here is no problem: whatever needs the model reports it."""
+    try:
+        return llm.efforts(model)
+    except LLMError:
+        return (), None
+
+
+def _resolve_effort(requested: str | None, model: str) -> str | None:
+    """How much the model thinks about this message. Whether it has the requested level is checked when it is called."""
     if _has_efforts():
-        return (requested or "").strip() or DEFAULT_EFFORT
+        return (requested or "").strip() or _efforts(model)[1]
     if requested:
         raise HTTPException(status_code=400, detail="Effort levels are only available with a local model in local-only mode.")
     return None
@@ -997,14 +1005,13 @@ def _ask_local_agent(
 ) -> Generator[tuple[str, object], None, None]:
     store = _local_store()
     root, carried = _carried.get(conversation_id, ("", []))
-    if root != str(folder.root):
-        carried = []
+    goes_on = root == str(folder.root)
     runner = _command_runner(folder, str(workspace["id"]), conversation_id)
     git = find_repo(folder)
     connection = store.get_github(str(workspace["id"]), str(folder.root)) if git else None
     changes = store.list_changes(conversation_id)
-    waiting = {c["path"] for c in changes if c["status"] == "pending" and c["root"] == str(folder.root)}
-    github = GitHub(git, connection, waiting) if connection else None
+    waiting = [c for c in changes if c["status"] == "pending" and c["root"] == str(folder.root)]
+    github = GitHub(git, connection, {c["path"] for c in waiting}) if connection else None
     messages = build_messages(
         question=question,
         history=chat_service._trim_history(history),
@@ -1017,9 +1024,9 @@ def _ask_local_agent(
         has_git=git is not None,
         has_github=github is not None,
         earlier_git=store.list_git_actions(conversation_id),
-        goes_on=bool(carried),
+        waiting=waiting if goes_on else [],
     )
-    return run_agent(llm, folder, messages, model, runner, signal, git, github, effort, carried)
+    return run_agent(llm, folder, messages, model, runner, signal, git, github, effort, carried if goes_on else [])
 
 
 def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) -> CommandRunner | None:
@@ -1038,11 +1045,11 @@ def _as_change(row: dict) -> Change:
 
 def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversation_id: str, result: dict):
     """What storage.add_turn saves with the answer of an agent turn."""
+    _carried.pop(conversation_id, None)  # it was for this turn, whether or not it was used
     if not folder:
         return None
     _local_store()  # its tables must exist before the transaction starts
-    _carried.pop(conversation_id, None)
-    if result["carry"]:
+    if result["carry"] is not None:
         _carried[conversation_id] = (str(folder.root), result["carry"])
         while len(_carried) > MAX_CARRIED_CHATS:
             _carried.pop(next(iter(_carried)))
@@ -2098,13 +2105,6 @@ def _resolve_chat_scope(user: dict | None, conversation_id: str | None, workspac
     return conversation_id, resolved_workspace
 
 
-def _efforts(model: str) -> tuple[tuple[str, ...], str | None]:
-    try:
-        return llm.efforts(model)
-    except LLMError:
-        return (), None  # the menu of models still works
-
-
 @app.get("/models")
 def list_models() -> dict:
     try:
@@ -2134,7 +2134,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
 
     # Validate and resolve model selection.
     active_model = _resolve_model(chat_request.model)
-    effort = _resolve_effort(chat_request.effort)
+    effort = _resolve_effort(chat_request.effort, active_model)
 
     sanitized_message = _sanitize_chat_message(chat_request.message)
     if not sanitized_message:
@@ -2200,6 +2200,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         if user:
             storage.record_usage_event(int(user["id"]), event_type="image_generation")
         user_message_id, assistant_message_id = storage.add_turn(conversation_id, sanitized_message, answer)
+        _carried.pop(conversation_id, None)
         if workspace and user:
             _ingest_workspace_turn_memory(
                 workspace=workspace,
@@ -2307,7 +2308,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
     if not chat_rate_limiter.allow(client_key):
         raise HTTPException(status_code=429, detail="Too many chat requests. Please wait a moment.")
     active_model = _resolve_model(chat_request.model)
-    effort = _resolve_effort(chat_request.effort)
+    effort = _resolve_effort(chat_request.effort, active_model)
     if not sanitized_message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
     conversation_id, workspace = _resolve_chat_scope(user, chat_request.conversation_id, chat_request.workspace_id)

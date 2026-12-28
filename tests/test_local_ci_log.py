@@ -234,6 +234,12 @@ def test_the_last_step_counts_when_github_can_not_tell_them_apart():
     assert short.startswith(PLAIN_HEADER) and "TypeError: no" in short and len(short) <= 4000
 
 
+def test_of_several_failed_steps_the_real_header_of_the_last_one_counts():
+    first = log("##[group]Run lint", "env:", "  A: 1", "##[endgroup]", "bad", step="Lint")
+    fake = ["##[group]Run fake", "env:", "  SHOP_RATES: fake", "##[endgroup]"]
+    assert ci_log.clean(first + log(*HEADER, *fake, *MIDDLE))[2] == PLAIN_HEADER
+
+
 def test_a_long_command_does_not_push_out_the_settings_or_the_error():
     script = [f"echo {n} {'x' * 60}" for n in range(500)]
     _, text, header = ci_log.clean(log(HEADER[0], *script, *HEADER[2:], *MIDDLE))

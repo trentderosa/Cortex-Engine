@@ -219,17 +219,17 @@ def build_messages(
     has_git: bool = False,
     has_github: bool = False,
     earlier_git: list[dict] | None = None,
-    goes_on: bool = False,
+    waiting: list[dict] | None = None,
 ) -> list[dict]:
     """context: project memory, uploaded files and the like. earlier_...: what this chat proposed before, and what became of it.
-    goes_on: this turn continues one that waited for the user, so show the waiting changes in full. The files don't have them yet."""
+    waiting: changes to show in full, because this turn goes on from one that proposed them and the files don't have them yet."""
     system = f"{AGENT_PROMPT.replace('{steps}', str(MAX_STEPS)).replace('{commands}', _COMMANDS if can_run else _NO_COMMANDS).replace('{git}', _GIT.replace('{write}', _GITHUB if has_github else _NO_GITHUB) if has_git else '')}\n\nThe project folder is called '{folder_name}'. Paths are relative to it and don't start with its name." + instructions_block(instructions)
     changes = ""
     if earlier_changes:
         state = {"applied": "approved and written to the file", "rejected": "rejected by the user", "undone": "approved, then undone by the user", "unclear": "interrupted while being applied, so it may or may not be in the file", "pending": "still waiting for approval"}
         rows = [f"- {c['path']}: {state[c['status']]} ({c['reason'][:200]})" for c in earlier_changes[-10:]]
         changes = "Changes you proposed earlier in this chat:\n" + "\n".join(rows) + "\n\n"
-        diffs = "\n".join(c["diff"].rstrip("\n") for c in earlier_changes[-10:] if c["status"] == "pending") if goes_on else ""
+        diffs = "\n".join(c["diff"].rstrip("\n") for c in (waiting or [])[-10:])
         if diffs:
             changes += f"The waiting ones, which commands already see but the files don't have yet:\n{diffs[:MAX_WAITING_DIFF_CHARS]}{' [cut]' if len(diffs) > MAX_WAITING_DIFF_CHARS else ''}\n\n"
     if earlier_commands:
@@ -402,6 +402,9 @@ def _fit(messages: list[dict], budget: int) -> None:
             arguments = call["function"].get("arguments")
             if isinstance(arguments, dict):
                 call["function"]["arguments"] = {k: v[:200] + "…" if isinstance(v, str) and len(v) > 200 else v for k, v in arguments.items()}
+    if size() > budget:  # better without its last thoughts than without its rules
+        for message in messages:
+            message.pop("thinking", None)
 
 
 def _same(read: dict) -> str:
@@ -409,7 +412,7 @@ def _same(read: dict) -> str:
 
 
 def _read_again(
-    workspace: Workspace, carried: list[dict], git: GitRepo | None, github: GitHub | None, signal: StopSignal
+    workspace: Workspace, carried: list[dict], git: GitRepo | None, signal: StopSignal
 ) -> list[dict]:
     """Messages with what the model had read before it had to wait, as if it had just asked again.
 
@@ -419,7 +422,7 @@ def _read_again(
     for read in reversed(carried):
         signal.check()
         if read["name"] in _GITHUB_READS:
-            text = read["text"] if github else ""
+            text = read["text"]
         elif time.monotonic() < deadline:
             text, step = _run_tool(workspace, read["name"], read["arguments"], [], None, [], git)
             text = text if step["ok"] else ""
@@ -452,7 +455,7 @@ def run_agent(
     """Yields ("token", text), ("step", step) and at the end ("done", {answer, steps, changes, commands, git_actions, stopped, carry}).
 
     Text before a step is the model thinking aloud and not part of the answer. What it writes as thinking (see effort) is only for itself.
-    carry: when the turn has to wait for the user, what it had read. Give it to the next turn as carried.
+    carry: when the turn has to wait for the user, what it had read (else None). Give it to the next turn as carried.
     signal: when the user stops the turn, it still ends with "done", with "stopped" set and everything it did so far.
     """
     signal = signal or StopSignal()
@@ -476,9 +479,10 @@ def run_agent(
     retried = False
     content = ""
     stopped = False
-    reads = list(carried or [])
+    repo = github.connection["repo"] if github else ""
+    reads = [read for read in carried or [] if read.get("repo", repo) == repo]  # not from a repository that is no longer connected
     try:
-        messages += _read_again(workspace, reads, git, github, signal)
+        messages += _read_again(workspace, reads, git, signal)
         while True:
             _fit(messages, budget)
             content, thinking, calls, reason, broken = "", "", [], "", False
@@ -507,7 +511,7 @@ def run_agent(
                     if reason == "length":
                         content += "\n\n(This answer was cut off because it became too long.)"
                     break
-                if stop or retried:
+                if retried or (stop and not thinking):  # when it only thought, one more try without that can still give the answer
                     if not steps:
                         raise LLMEmptyResponse()
                     content = "I stopped before I could finish an answer. The steps I took are listed with this message."
@@ -543,7 +547,7 @@ def run_agent(
                             stop = "repeat"
                         failed.add(key)
                     elif name in _LOCAL_READS | _GITHUB_READS and isinstance(raw, dict):
-                        read = {"name": name, "arguments": raw, **({"text": text} if name in _GITHUB_READS else {})}
+                        read = {"name": name, "arguments": raw, **({"text": text, "repo": repo} if name in _GITHUB_READS else {})}
                         reads = [other for other in reads if _same(other) != _same(read)] + [read]
                     elif commands and not commands[-1].result:
                         stop = "approval"  # its output decides what comes next
@@ -569,8 +573,8 @@ def run_agent(
         content = "\n\n".join(filter(None, [note, _RAW_CALL.sub("", content).strip()]))
         steps.append({"tool": "stop", "target": "", "ok": False, "summary": "Stopped by you"})
         yield "step", steps[-1]
-    carry = reads[-MAX_CARRIED:] if stop in ("approval", "git") and not stopped else []
-    if stop == "git":
+    carry = reads[-MAX_CARRIED:] if stop in ("approval", "git") and not stopped else None
+    if carry and stop == "git":
         carry = [read for read in carry if read["name"] not in _GITHUB_READS]  # a push starts new checks
     yield "done", {
         "answer": content, "steps": steps, "changes": proposed, "commands": commands, "git_actions": git_actions, "stopped": stopped, "carry": carry,

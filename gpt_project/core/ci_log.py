@@ -62,13 +62,16 @@ def _plain(line: str) -> str:
 
 def clean(output: str) -> tuple[list[str], str, str]:
     """(names of the steps, their log, the header of the one that failed: its command, shell and settings) from `gh run view --log-failed`, whose lines are: job, step, time and text."""
-    steps, lines, end, start, headers = [], [], 0, None, []
+    steps, lines, end, start, headers, step_name, first_lines = [], [], 0, None, [], None, set()
     for row in output.split("\n"):
         parts = row.split("\t", 2)
         if len(parts) == 3:
             step = redact(_plain(parts[1]))[:100]
             if step not in steps and len(steps) < 5:
                 steps.append(step)
+            if parts[1] != step_name:
+                step_name = parts[1]
+                first_lines.add(len(lines))
         text = _plain(_TIME.sub("", _INVISIBLE.sub("", parts[-1]), count=1))
         if text == "##[endgroup]":
             if start is not None:
@@ -82,10 +85,10 @@ def clean(output: str) -> tuple[list[str], str, str]:
             end = len(lines)
     # GitHub's runner says last why the step failed. If gh can't tell the steps apart, later ones and the clean-up follow.
     lines = lines[: end or None]
-    if len(steps) == 1 and steps[0] != "UNKNOWN STEP":
-        header = next((h for h in headers if h[0] == 0), None)  # GitHub's runner writes it before the program can write anything
-    else:
-        header = next((h for h in reversed(headers) if h[1] <= len(lines) and lines[h[0]].startswith("Run ")), None)
+    # GitHub's runner writes the header before the program can write anything, so nothing else can be at the start of a step.
+    # Only when the steps can't be told apart, a program can pretend to be one.
+    unknown = "UNKNOWN STEP" in steps
+    header = next((h for h in reversed(headers) if h[1] <= len(lines) and (lines[h[0]].startswith("Run ") if unknown else h[0] in first_lines)), None)
     if header:
         lines[header[1]:header[1]] = [_MARK]
         lines[header[0]:header[0]] = [_MARK]

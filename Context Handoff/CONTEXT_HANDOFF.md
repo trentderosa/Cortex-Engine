@@ -672,7 +672,7 @@ Use this one to compare with (`--runs 3 --compare eval_results/2026-12-28_142251
 it now covers every instruction; the instructions themselves did not change. A `conftest.py` of the agent no longer reaches the hidden tests (found in review; it never made one).
 
 **Read these scores with care** (left as they are, so that the baseline was not changed after seeing it; for `VERSION` 2 of the tasks):
-- `failed_check` passes when the code is right. In at least two of the three rounds the *explanation* was still wrong ("the variable was undefined"). It should grade the diagnosis too.
+- `failed_check` passes when the code is right. In all three rounds the *explanation* was still wrong ("the variable was undefined"). It should grade the diagnosis too.
 - `node_bug` failed once because `median()` still changes its input, though the caller was protected with a copy. The docstring should say that it may not.
 
 **What to tune, from the transcripts:**
@@ -681,6 +681,23 @@ it now covers every instruction; the instructions themselves did not change. A `
 2. `off_by_one`: it made the visible tests pass and broke a rule in the docstring it had read ("at least one page, also for an empty list"). A rule for the prompt:
    before finishing, compare the change with the docstring and the edge cases of the function.
 3. After a command card a new turn starts without the earlier tool results, so it reads the same files again (off_by_one, node_bug).
+
+## 0.19 Effort levels, and the agent keeps what it knows (2026-12-28, branch `feat/local-effort-levels`)
+
+- **Effort** (Local Cortex only): a menu under Model with the levels the model offers. They come from Ollama's `/api/show` (`thinking.values`, `thinking.default`), so nothing is
+  hard-coded: `qwen4:35b-a3b` has off, low, high (default) and xhigh. A model without levels (llama3.2) has no menu. The choice is remembered per model in the browser.
+- `/models` returns `efforts` and `/chat` takes `effort`, both only with `LOCAL_ONLY=true`. No `effort` means the model's default. **Before this it was always off**, so
+  ordinary answers are slower now too. Titles and image descriptions never think.
+- Ollama accepts any unknown level without an error (tried: "banana"), so `OllamaBackend._think` refuses what the model does not list.
+- Thinking counts against `num_predict`, so it gets up to 4,096 tokens on top, and prompts leave that much more room. If it uses up everything, the model answers once more
+  without thinking. Within a turn it goes back to the model, as Ollama asks for with tools. It is never shown, saved or logged.
+- **Logs of failed checks** keep the header of the failing step (command, shell, env), at most a quarter of the space; a long script loses its middle and not the env.
+- **After an approval** the next turn starts with what the agent had read. Files are read again at that moment (never stale, no copy kept; 8,000 tokens, newest first), and the
+  waiting changes are shown in full. Only the names of the calls and the text from GitHub are kept, in memory (`api._carried`), for the next message of that chat. A restart
+  only means that it reads again.
+- `eval_local_agent.py --effort LEVEL`; the report and the comparison name it. Older reports count as off.
+- **One real round (tasks version 1, high, commit 7884bd1): 8 of 8**, 68 steps, 220 s (`eval_results/2026-12-28_153104`). The first correct diagnosis of `failed_check`, and no file
+  read twice after an approval. One round proves little: the benchmark is section 0.20.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -742,6 +759,8 @@ it now covers every instruction; the instructions themselves did not change. A `
 
 ## Changelog (newest first)
 
+- **2026-12-28 (ac)**: effort levels for local models, the header of the step in logs of failed checks, and no reading twice after an approval. Suite **1,672 passed**
+  (SQLite; Postgres in CI). See section 0.19.
 - **2026-12-28 (ab)**: `scripts/eval_local_agent.py`, 8 graded tasks for the local agent. Baseline 6 of 8, then 21 of 24 in three rounds. Suite **1,621 passed** (SQLite; Postgres in CI).
   See section 0.18.
 - **2026-12-28 (aa)**: `gh_pr_check_logs`: Local Cortex reads why a check failed and repairs it. Suite **1,543 passed** (SQLite; Postgres in CI).

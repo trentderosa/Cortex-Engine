@@ -346,7 +346,7 @@ def test_after_an_approval_the_model_still_knows_what_it_read(ready, local, owne
     assert len(seen_again(model)[0]) == 2
     model, _ = ask(local, monkeypatch, owner, project, "Hello.", conversation_id=chat_id)
     known, message = seen_again(model)
-    assert known == [] and "the files don't have yet" not in message and api._carried == {}
+    assert known == [] and "the files don't have yet" not in message and chat_id not in api._carried
 
 
 def test_nothing_is_carried_to_another_chat_or_folder(ready, local, owner, project, monkeypatch, tmp_path):  # noqa: F811
@@ -357,6 +357,31 @@ def test_nothing_is_carried_to_another_chat_or_folder(ready, local, owner, proje
     other.mkdir()
     local.put(f"/workspaces/{project}/local-folder", json={"path": str(other)}, headers=owner.headers)
     model, _ = ask(local, monkeypatch, owner, project, "Hello.", conversation_id=first["conversation_id"])
+    assert seen_again(model)[0] == []
+
+
+def test_waiting_changes_are_shown_even_if_nothing_was_read(ready, local, owner, project, monkeypatch, tmp_path):  # noqa: F811
+    new = call("propose_new_file", path="new.py", content="answer = 42\n", reason="r")
+    _, first = ask(local, monkeypatch, owner, project, [new, TESTS], "Ok?")
+    model, _ = ask(local, monkeypatch, owner, project, [TESTS], "Ok?", conversation_id=first["conversation_id"])
+    known, message = seen_again(model)
+    assert known == [] and "+answer = 42" in message
+    # In another folder these changes are not waiting.
+    other = tmp_path / "other"
+    other.mkdir()
+    local.put(f"/workspaces/{project}/local-folder", json={"path": str(other)}, headers=owner.headers)
+    model, _ = ask(local, monkeypatch, owner, project, "Hello.", conversation_id=first["conversation_id"])
+    assert "+answer = 42" not in seen_again(model)[1]
+
+
+@pytest.mark.parametrize("between", [{"sources_only": True}, {"message": "/image a cat"}])
+def test_any_other_message_ends_it(ready, local, owner, project, monkeypatch, between):  # noqa: F811
+    monkeypatch.setattr(api.llm, "generate_image", lambda prompt: "data:image/png;base64,AA==")
+    _, first = ask(local, monkeypatch, owner, project, [call("list_files"), TESTS], "Ok?")
+    chat_id = first["conversation_id"]
+    assert chat_id in api._carried
+    chat(local, owner, conversation_id=chat_id, **between)
+    model, _ = ask(local, monkeypatch, owner, project, "Hello.", conversation_id=chat_id)
     assert seen_again(model)[0] == []
 
 
@@ -373,5 +398,6 @@ def test_a_deleted_chat_is_forgotten_and_there_is_a_limit(ready, local, owner, p
 def test_the_agent_uses_the_chosen_effort(ready, local, owner, project, monkeypatch):  # noqa: F811
     model, _ = ask(local, monkeypatch, owner, project, "Hello.", effort="low")
     assert model.efforts == ["low"]
+    monkeypatch.setattr(api.llm._backend, "efforts", lambda model: (("off", "high"), "high"))
     model, _ = ask(local, monkeypatch, owner, project, "", "Hello.")
-    assert model.efforts == ["default", None], "after an empty reply it tries without thinking, which may have used up the space"
+    assert model.efforts == ["high", None], "after an empty reply it tries without thinking, which may have used up the space"

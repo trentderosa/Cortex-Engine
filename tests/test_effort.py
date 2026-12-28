@@ -7,7 +7,7 @@ import pytest
 
 from gpt_project import api
 from gpt_project.core.config import resolve_llm_settings
-from gpt_project.core.llm_wrapper import DEFAULT_EFFORT, LLMBadRequest, LLMEmptyResponse, LLMWrapper, OllamaBackend, _read_efforts
+from gpt_project.core.llm_wrapper import LLMBadRequest, LLMEmptyResponse, LLMWrapper, OllamaBackend, _read_efforts
 from tests.test_page_history import open_page, page, pytestmark as needs_node, server  # noqa: F401
 
 QWEN = {"thinking": {"values": [False, "off", "low", "high", "xhigh"], "default": "high"}}  # as Ollama 0.40.22 answers
@@ -54,7 +54,7 @@ def ways(ollama, **named):
     yield lambda: list(ollama.backend.chat_tools(ASK, [], 2048, **named))
 
 
-@pytest.mark.parametrize("effort, think", [(None, False), ("off", False), ("low", "low"), ("xhigh", "xhigh"), (DEFAULT_EFFORT, "high")])
+@pytest.mark.parametrize("effort, think", [(None, False), ("off", False), ("low", "low"), ("xhigh", "xhigh")])
 def test_the_chosen_level_is_sent_with_room_for_it(effort, think):
     ollama = Ollama(OK, OK, OK)
     for way in ways(ollama, effort=effort):
@@ -75,7 +75,7 @@ def test_a_level_that_the_model_does_not_have_is_refused():
 
 def test_a_model_without_levels_works_as_before():
     ollama = Ollama(OK, OK, OK, info=PLAIN)
-    for way in ways(ollama, effort=DEFAULT_EFFORT):
+    for way in ways(ollama):
         way()
     assert ollama.thinks == [False] * 3
 
@@ -104,7 +104,7 @@ def test_thinking_never_reaches_the_answer():
 
 @pytest.fixture
 def ollama(monkeypatch):
-    found = Ollama(*[OK] * 6)
+    found = Ollama(*[OK] * 20)
     monkeypatch.setattr(api.llm, "_backend", found.backend)
     monkeypatch.setattr(api.llm, "list_models", lambda: [api.DEFAULT_MODEL])
     return found
@@ -116,6 +116,18 @@ def test_a_message_uses_the_chosen_level_and_its_title_does_not_think(client, ol
         ollama.sent.clear()
         assert "Yes." in client.post(path, json={"message": "Is it?", **body}).text
         assert ollama.thinks[0] == think and set(ollama.thinks[1:]) <= {False}
+
+
+def test_space_for_thinking_is_kept_free_only_when_the_model_thinks(client, ollama, monkeypatch):
+    free = []
+    original = api._load_prompt_context
+    monkeypatch.setattr(api, "_load_prompt_context", lambda *args: free.append(args[-1]) or original(*args))
+    for info, body in ((QWEN, {}), (QWEN, {"effort": "off"}), (PLAIN, {})):
+        ollama.backend._verified_models.clear()
+        ollama.info = info
+        for path in ("/chat", "/chat/stream"):
+            client.post(path, json={"message": "Is it?", **body})
+    assert free == [4096, 4096, 0, 0, 0, 0] and set(ollama.thinks[-2:]) == {False}
 
 
 def test_an_unknown_level_is_an_error_and_not_another_level(client, ollama):
@@ -190,7 +202,7 @@ def test_the_page_offers_the_levels_remembers_the_choice_and_sends_it(two_models
     page.send()
     choose(page, "modelSelectEl", api.DEFAULT_MODEL)
     assert page.run(SHOWN)[2] == "xhigh"
-    assert two_models == [(api.DEFAULT_MODEL, "high"), (api.DEFAULT_MODEL, "xhigh"), ("plain", DEFAULT_EFFORT)]
+    assert two_models == [(api.DEFAULT_MODEL, "high"), (api.DEFAULT_MODEL, "xhigh"), ("plain", None)]
     page.run(f"localStorage.setItem('cortex_effort:{api.DEFAULT_MODEL}', 'gone')")  # the model was replaced by one without it
     page.run("loadModels()")
     assert page.run(SHOWN)[2] == "high"

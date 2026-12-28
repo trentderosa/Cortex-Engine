@@ -108,9 +108,6 @@ class Backend(Protocol):
 # ---------------------------------------------------------------------------------------------
 # Ollama (local, default)
 # ---------------------------------------------------------------------------------------------
-DEFAULT_EFFORT = "default"  # the model's own default level of thinking
-
-
 def thinking_tokens(num_ctx: int) -> int:
     """What thinking may use besides the space for the answer. Whoever builds a long prompt keeps this free too."""
     return min(4096, num_ctx // 8)
@@ -215,16 +212,15 @@ class OllamaBackend:
 
     def efforts(self, model: str) -> tuple[tuple[str, ...], str | None]:
         """(levels of thinking that the model offers, its default). ((), None) if there is nothing to choose."""
-        self._ensure_model(model)
+        self._ensure_model(model, timeout=10)
         return self._efforts.get(model, ((), None))
 
     def _think(self, model: str, effort: str | None) -> str | bool:
         """The value for Ollama. It takes any text and ignores what it doesn't know, so an unknown level is refused here."""
-        levels, default = self._efforts.get(model, ((), None))
-        level = default if effort == DEFAULT_EFFORT else effort
-        if level is not None and level not in levels:
-            raise LLMBadRequest(f"The model '{model}' has no effort level '{level[:20]}'." + (f" It has: {', '.join(levels)}." if levels else ""))
-        return False if level in (None, "off") else level
+        levels, _ = self._efforts.get(model, ((), None))
+        if effort is not None and effort not in levels:
+            raise LLMBadRequest(f"The model '{model}' has no effort level '{effort[:20]}'." + (f" It has: {', '.join(levels)}." if levels else ""))
+        return False if effort in (None, "off") else effort
 
     def _payload(
         self, messages: list[dict], temperature: float, max_tokens: int, model: str, stream: bool, think: str | bool = False
@@ -259,7 +255,7 @@ class OllamaBackend:
     def chat(
         self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None, effort: str | None = None
     ) -> str:
-        """effort: one of the model's levels of thinking, DEFAULT_EFFORT, or None for no thinking."""
+        """effort: one of the model's levels of thinking (see efforts), or None for no thinking."""
         model = model or self._settings.model
         content = self._complete(messages, temperature, max_tokens, model, effort)
         if not content:
