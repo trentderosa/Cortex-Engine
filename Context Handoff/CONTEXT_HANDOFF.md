@@ -474,9 +474,38 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   small file, git must accept the diffs, the disk must stay untouched until approval, the approved fix must work, `.env` must not leak, and a
   rejected file must not appear. Rerun it after changing the prompt, the tools or the model.
 - **Limits:** no running of code or tests, no deleting or renaming, UTF-8 text files up to 1 MB, new files of roughly 15 KB at most (one
-  reply). Secrets inside ordinarily named files are not recognized. Approved changes have no undo: use git. A project with a folder always
+  reply). Secrets inside ordinarily named files are not recognized. (Undo came later: section 0.15.) A project with a folder always
   uses the agent for the owner's questions. Anyone who can use this Mac's `127.0.0.1` can register an account and attach a folder that the
   server's user can read.
+
+## 0.15 Local Cortex, Phase 2: sandboxed commands and Undo (plan approved by Trent, 2026-12-27)
+
+Three PRs: **A** Undo, **B** sandbox runner and "Set up sandbox", **C** `run_command` with approval cards and an allowlist per project.
+
+**Decided:** commands run in Apple's `container` (one small VM per run), never on the Mac itself, also not as a fallback. The VM gets a filtered,
+read-only **copy** of the folder (no secrets, no `.git`), not the folder. Installing packages is a separate button, may use the internet, and
+sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
+
+**PR A, Undo (branch `feat/undo-local-changes`):**
+- Before an approved change is written, the original is saved in `local_undo` (created on first local use, like the other tables). That is
+  committed first, so a crash can't lose it. Approving or undoing again after a crash halfway finishes the job.
+- An undo record on a pending change means the app stopped while applying it. If the file was edited since, nobody can tell whether the
+  change got in: the card settles as `unclear`, nothing more is written, and the original stays in the table (found in review: applying again
+  could insert text twice and replace the original).
+- `POST /workspaces/{id}/changes/{id}/undo` works only if the file is exactly as the change left it. Otherwise nothing is written.
+  Several changes to one file are undone newest first. A new file is deleted, with the folders made for it if they are empty.
+- Undone is final: ask for a new proposal. Deleting a chat deletes its originals. Changes applied before this version can't be undone.
+- Attaching a named pipe no longer hangs.
+
+**Sandbox trial (2026-12-27, `container` 1.6.1, macOS 27.3.1, `python:3.12-slim`), all as hoped:**
+- Start to finish about 0.6 s. Flags: `--network none --no-dns --read-only --cap-drop ALL --user 65534:65534 --init --ulimit nproc=256:256`,
+  tmpfs on `/workspace` and `/tmp`, source mounted `readonly`.
+- Internet, the Mac's ports, DNS and vsock could not be reached, also not as root with all capabilities. Root could not write to the source.
+- Filling memory ended with exit code 137, tmpfs stops at its size, a fork bomb stopped at 254 processes. `container kill` took 0.07 s, also
+  when signals were ignored. Exit codes come through.
+- Worth knowing: a missing command gives exit code 133 and a Swift stack trace. If Cortex dies, the VM runs on, so an inner `timeout` is needed too.
+  File permissions don't protect the source inside the VM: a mode-600 file was readable, so the copy must leave secrets out.
+- Packages installed into a labelled volume could be read by two offline runs at once, and not written.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -530,12 +559,13 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Candidates: run the project's tests after approval, undo.
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 is under way: section 0.15.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
 8. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-27 (t)**: Undo for approved changes; sandbox trial for Phase 2 passed. Suite **1,173 passed** (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (s)**: Pivot to Local Cortex. Phase 1: a project folder with a read/search/propose agent and approval cards, local mode only.
   Suite **1,154 passed** (SQLite and Postgres). See section 0.14.
 - **2026-12-27 (r)**: Sources-Only mode and per-project instructions. Suite **982 passed** (SQLite and Postgres). See section 0.13.

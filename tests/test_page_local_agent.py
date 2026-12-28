@@ -4,6 +4,7 @@ import json
 import pytest
 
 from gpt_project import api
+from gpt_project.core.local_workspace import Snapshot
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 from tests.test_local_agent import BUGGY, EDIT, Script, call
 from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401
@@ -95,6 +96,33 @@ def test_steps_and_a_change_are_shown_and_approved(agent_page, folder, monkeypat
     assert "Approved and applied" in cards(page)[0] and "Approve & Apply" not in cards(page)[0]
     page.run("loadConversation()")
     assert "Agent steps (2)" in page.chat and "Approved and applied" in cards(page)[0]
+
+
+def test_an_applied_change_can_be_undone_also_after_a_reload(agent_page, folder, monkeypatch):
+    page = agent_page  # noqa: F811
+    ask(page, monkeypatch, [call("propose_file_edit", **EDIT)], "Ok.")
+    has_undo = "!!chatEl.querySelector('.undo')"
+    assert page.run(has_undo) is False
+    click(page, "approve")
+    page.run("loadConversation()")
+    (folder / "calc.py").write_text("mine\n")
+    click(page, "undo")
+    assert "it was not undone" in cards(page)[0] and (folder / "calc.py").read_text() == "mine\n"
+    (folder / "calc.py").write_text(BUGGY.replace("-", "+"))
+    click(page, "undo")
+    assert (folder / "calc.py").read_text() == BUGGY
+    assert "Undone. The file is as it was before." in cards(page)[0] and page.run(has_undo) is False
+
+
+def test_a_change_interrupted_by_a_crash_is_explained(agent_page, folder, monkeypatch):
+    page = agent_page  # noqa: F811
+    ask(page, monkeypatch, [call("propose_file_edit", **EDIT)], "Ok.")
+    (change,) = api._local_store().list_changes(page.run("conversationId"))
+    api._local_store().save_undo(change["id"], Snapshot("calc.py", BUGGY, "written", []))
+    (folder / "calc.py").write_text("edited since\n")
+    click(page, "approve")
+    assert "Cortex stopped while applying this" in cards(page)[0] and "Approve & Apply" not in cards(page)[0]
+    assert (folder / "calc.py").read_text() == "edited since\n"
 
 
 def test_changes_are_decided_one_by_one_also_after_a_reload(agent_page, folder, monkeypatch):

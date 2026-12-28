@@ -1,12 +1,13 @@
 """The one folder a project's local agent may use: listing, reading, searching, and applying approved changes.
 
 Every path is resolved first (.., symlinks) and must then lie inside the folder and not name a sensitive file. Nothing here
-writes to disk except apply(), which is called only after the user approves the change.
+writes to disk except write() and restore(), which run only when the user approves or undoes a change.
 """
 from __future__ import annotations
 
 import difflib
 import fnmatch
+import hashlib
 import os
 import re
 import shutil
@@ -15,6 +16,7 @@ import tempfile
 import time
 import unicodedata
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -62,6 +64,20 @@ class Change:
     diff: str
 
 
+@dataclass(frozen=True)
+class Snapshot:
+    """A change worked out against the file as it is now."""
+
+    path: str
+    before: str | None  # None: the file doesn't exist yet
+    after: str
+    folders: list[str]  # that have to be made for it, innermost first
+
+
+def text_fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _fold(name: str) -> str:
     """macOS and Windows treat .ENV as .env, and macOS also some look-alike letters."""
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
@@ -78,7 +94,7 @@ def _true_path(path: Path) -> Path:
     path = path.resolve(strict=True)
     if not hasattr(fcntl, "F_GETPATH"):
         return path
-    fd = os.open(path, os.O_RDONLY)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # not to hang on a named pipe
     try:
         return Path(os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]))
     finally:
@@ -355,16 +371,70 @@ class Workspace:
         at = _find_once(self._read(resolved, shown), change.old_text)
         return at, at + len(change.old_text)
 
-    def apply(self, change: Change) -> None:
-        """Write an approved change. Every check runs again, because the folder may have changed since it was proposed."""
+    def prepare(self, change: Change) -> Snapshot:
+        """What applying the change would do to the file as it is now. Checks everything again and writes nothing."""
         resolved, shown = self._locate(change.path)
         if shown != change.path:
             raise WorkspaceError(f"'{change.path}' now leads to another file, so nothing was written.")
-        try:
-            if change.kind == "new":
-                self._create(resolved, shown, change.new_text)
+        if change.kind == "new":
+            try:
+                self._check_new(resolved, shown)
+            except OSError as exc:
+                raise WorkspaceError(f"'{shown}' could not be checked, so nothing was written.") from exc
+            folders = [p.relative_to(self.root).as_posix() for p in resolved.parents if not os.path.lexists(p)]
+            return Snapshot(shown, None, change.new_text, folders)
+        content = self._read(resolved, shown)
+        at = _find_once(content, change.old_text)
+        if at < 0:
+            raise WorkspaceError(f"'{shown}' has changed since this was proposed, so nothing was written. Ask for a new proposal.")
+        after = content[:at] + change.new_text + content[at + len(change.old_text) :]
+        if len(after.encode("utf-8")) > MAX_FILE_BYTES:  # it could not be read again, so not undone either
+            raise WorkspaceError(f"'{shown}' would become too large (the limit is {MAX_FILE_BYTES:,} bytes), so nothing was written.")
+        return Snapshot(shown, content, after, [])
+
+    def write(self, snapshot: Snapshot) -> None:
+        """Apply a prepared change, if the file is still as it was then."""
+        with self._writing(snapshot.path) as path:
+            if snapshot.before is None:
+                self._create(path, snapshot.path, snapshot.after)
             else:
-                self._replace(resolved, shown, change)
+                if self._read(path, snapshot.path) != snapshot.before:
+                    raise WorkspaceError(f"'{snapshot.path}' was changed at this moment, so nothing was written. Try again.")
+                self._replace(path, snapshot.after)
+
+    def apply(self, change: Change) -> None:
+        self.write(self.prepare(change))
+
+    def fingerprint(self, path: str) -> str | None:
+        """Identifies the file's exact content. None if there is no such file."""
+        resolved, shown = self._locate(path)
+        return text_fingerprint(self._read(resolved, shown)) if os.path.lexists(resolved) else None
+
+    def restore(self, path: str, before: str | None, after: str, folders: list[str]) -> None:
+        """Put a file back as it was before a change. after: the fingerprint of what that change wrote."""
+        with self._writing(path) as resolved:
+            now = self.fingerprint(path)
+            if now == (None if before is None else text_fingerprint(before)):
+                return  # it is back already, for example after a crash halfway
+            if now != after:
+                raise WorkspaceError(f"'{path}' has changed since this was applied, so it was not undone. Nothing was written.")
+            if before is not None:
+                self._replace(resolved, before)
+                return
+            resolved.unlink()
+            for folder in folders:  # made for this file, innermost first
+                try:
+                    self._locate(folder)[0].rmdir()
+                except (OSError, WorkspaceError):
+                    break  # something else is in it by now
+
+    @contextmanager
+    def _writing(self, shown: str):
+        resolved, now = self._locate(shown)
+        if now != shown:
+            raise WorkspaceError(f"'{shown}' now leads to another file, so nothing was written.")
+        try:
+            yield resolved
         except OSError as exc:
             raise WorkspaceError(f"'{shown}' could not be written, so nothing was changed.") from exc
 
@@ -381,17 +451,13 @@ class Workspace:
             path.unlink(missing_ok=True)
             raise
 
-    def _replace(self, path: Path, shown: str, change: Change) -> None:
-        content = self._read(path, shown)
-        at = _find_once(content, change.old_text)
-        if at < 0:
-            raise WorkspaceError(f"'{shown}' has changed since this was proposed, so nothing was written. Ask for a new proposal.")
-        after = content[:at] + change.new_text + content[at + len(change.old_text) :]
+    @staticmethod
+    def _replace(path: Path, content: str) -> None:
         # Written next to the file and then swapped in, so a crash can't leave half a file.
         fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".cortex-")
         try:
             with open(fd, "wb") as file:
-                file.write(after.encode("utf-8"))
+                file.write(content.encode("utf-8"))
             shutil.copymode(path, temporary)
             os.replace(temporary, path)
         except BaseException:

@@ -1311,14 +1311,17 @@
         diff.appendChild(row);
       }
       const actions = add("change-actions", "");
-      if (change.status !== "pending") {
-        actions.textContent = change.status === "applied" ? "\u2713 Approved and applied" : "Rejected. Nothing was written.";
-        return card;
+      const settled = { applied: "\u2713 Approved and applied", rejected: "Rejected. Nothing was written.", undone: "Undone. The file is as it was before.", unclear: "Cortex stopped while applying this, and the file was edited since. Compare it with the diff above. Nothing more was written." };
+      if (settled[change.status]) {
+        const state = document.createElement("span");
+        state.textContent = settled[change.status];
+        actions.appendChild(state);
       }
+      const choices = change.status === "pending" ? [["approve", "Approve & Apply"], ["reject", "Reject"]] : change.can_undo ? [["undo", "Undo"]] : [];
       const problem = document.createElement("span");
       problem.className = "change-problem";
       problem.setAttribute("role", "alert");
-      const buttons = [["approve", "Approve & Apply"], ["reject", "Reject"]].map(([decision, label]) => {
+      const buttons = choices.map(([decision, label]) => {
         const button = document.createElement("button");
         button.type = "button";
         button.className = decision;

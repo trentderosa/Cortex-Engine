@@ -57,7 +57,7 @@ from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
 from .core.local_agent import TOOL_TOKENS, build_messages, run_agent
 from .core.local_store import LocalStore
-from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_root
+from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_root, text_fingerprint
 from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
 from .core.safe_logging import install_safe_exception_logging
@@ -990,7 +990,8 @@ def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversat
 
 
 def _public_change(change: dict) -> dict:
-    return {key: change[key] for key in ("id", "workspace_id", "kind", "path", "reason", "diff", "status")}
+    shown = {key: change[key] for key in ("id", "workspace_id", "kind", "path", "reason", "diff", "status")}
+    return {**shown, "can_undo": change["status"] == "applied" and change["undo_id"] is not None}
 
 
 def _agent_work(conversation_id: str) -> dict[int, dict]:
@@ -2495,28 +2496,71 @@ def detach_local_folder(workspace_id: str, request: Request) -> dict:
     return {"local_folder": None}
 
 
+_changing_files = threading.Lock()
+
+
+def _settle_interrupted(store: LocalStore, change: dict, undo: dict, decision: str) -> bool:
+    """The app stopped while applying this change: an undo record is there, but the change is still pending. False: nothing was written."""
+    try:
+        now = Workspace(change["root"]).fingerprint(change["path"])
+    except WorkspaceError:
+        now = "unreadable"
+    if now == undo["after"]:
+        if decision == "reject":
+            raise WorkspaceError("Cortex stopped right after writing this change, so it is already in the file. Approve it, then use Undo.")
+        return store.decide(change["id"], "applied")
+    if now == (None if undo["before"] is None else text_fingerprint(undo["before"])):
+        store.drop_undo(change["id"])
+        return False
+    # Edited since, so nobody can tell whether the change got in. Writing now could apply it twice.
+    return store.decide(change["id"], "unclear")
+
+
+def _approve_change(store: LocalStore, change: dict) -> None:
+    folder = Workspace(change["root"])
+    snapshot = folder.prepare(Change(**{key: change[key] for key in Change.__dataclass_fields__}))
+    store.save_undo(change["id"], snapshot)
+    try:
+        store.decide(change["id"], "applied", lambda: folder.write(snapshot))
+    except WorkspaceError:  # nothing was written
+        store.drop_undo(change["id"])
+        raise
+
+
+def _undo_change(store: LocalStore, change: dict) -> None:
+    undo = store.get_undo(change["id"])
+    if not undo:
+        raise WorkspaceError("This change was applied before Undo existed, so its original was not kept.")
+    if store.later_change(change):
+        raise WorkspaceError("A later change to this file is still applied. Undo that one first.")
+    store.decide(change["id"], "undone", lambda: Workspace(change["root"]).restore(change["path"], **undo), was="applied")
+
+
 @app.post("/workspaces/{workspace_id}/changes/{change_id}/{decision}", dependencies=[Depends(_check_local_request)])
-def decide_change(workspace_id: str, change_id: int, decision: Literal["approve", "reject"], request: Request) -> dict:
-    """The only way a proposed change reaches the disk."""
+def decide_change(workspace_id: str, change_id: int, decision: Literal["approve", "reject", "undo"], request: Request) -> dict:
+    """The only way the agent's work reaches the disk, or is taken back from it."""
     _own_local_project(workspace_id, request)
     store = _local_store()
-    change = store.get_change(workspace_id, change_id)
-    if not change:
-        raise HTTPException(status_code=404, detail="Change not found.")
-
-    def write() -> None:
-        if store.get_folder(workspace_id) != change["root"]:
-            raise WorkspaceError("This change was proposed for another folder than the one attached now, so nothing was written.")
-        Workspace(change["root"]).apply(Change(**{key: change[key] for key in Change.__dataclass_fields__}))
-
-    try:
-        settled = store.decide(change_id, "applied", write) if decision == "approve" else store.decide(change_id, "rejected")
-    except WorkspaceError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    result = _public_change(store.get_change(workspace_id, change_id) or change)
-    if not settled:
-        raise HTTPException(status_code=409, detail=f"This change was already {result['status']}.")
-    return result
+    with _changing_files:  # one at a time, so that what is kept for Undo is always the original
+        change = store.get_change(workspace_id, change_id)
+        if not change:
+            raise HTTPException(status_code=404, detail="Change not found.")
+        if change["status"] != ("applied" if decision == "undo" else "pending"):
+            detail = "This change is not applied." if decision == "undo" else f"This change was already {change['status']}."
+            raise HTTPException(status_code=409, detail=detail)
+        try:
+            interrupted = store.get_undo(change_id) if decision != "undo" else None
+            if interrupted and _settle_interrupted(store, change, interrupted, decision):
+                pass
+            elif decision == "reject":
+                store.decide(change_id, "rejected")
+            elif store.get_folder(workspace_id) != change["root"]:
+                raise WorkspaceError("This change was proposed for another folder than the one attached now, so nothing was written.")
+            else:
+                (_undo_change if decision == "undo" else _approve_change)(store, change)
+        except WorkspaceError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return _public_change(store.get_change(workspace_id, change_id) or change)
 
 
 @app.patch("/workspaces/{workspace_id}")

@@ -176,6 +176,13 @@ def test_project_folders_can_be_attached_and_links_are_resolved(tmp_path, monkey
         resolve_root("~/file")
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_attaching_a_named_pipe_does_not_hang(tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    with pytest.raises(WorkspaceError):
+        resolve_root(str(tmp_path / "pipe"))
+
+
 @posix_only
 def test_a_folder_that_is_later_replaced_by_a_link_is_refused(folder, tmp_path):
     folder.rename(tmp_path / "moved")
@@ -349,6 +356,67 @@ def test_a_file_made_meanwhile_is_not_overwritten(ws, folder):
     with pytest.raises(WorkspaceError, match="already exists"):
         ws.apply(change)
     assert (folder / "notes.txt").read_text() == "yours"
+
+
+def test_restore_puts_back_exact_bytes_mode_and_folders(ws, folder):
+    path = folder / "src" / "app.py"
+    path.write_bytes("a = 1\r\nb = 'é'".encode())
+    path.chmod(0o755)
+    before = path.read_bytes()
+    change = ws.prepare(ws.propose_edit("src/app.py", "a = 1", "a = 2", "r"))
+    ws.write(change)
+    ws.restore(change.path, change.before, lw.text_fingerprint(change.after), change.folders)
+    assert path.read_bytes() == before and (os.name == "nt" or path.stat().st_mode & 0o777 == 0o755)
+
+    new = ws.prepare(ws.propose_new_file("a/b/new.py", "x", "r"))
+    assert new.folders == ["a/b", "a"]
+    ws.write(new)
+    (folder / "a" / "yours.txt").write_text("y")
+    ws.restore(new.path, None, lw.text_fingerprint("x"), new.folders)
+    assert sorted(p.name for p in (folder / "a").iterdir()) == ["yours.txt"]  # only what was made and is empty goes
+
+
+def test_an_edit_can_not_make_a_file_too_large_to_undo(ws, folder, monkeypatch):
+    monkeypatch.setattr(lw, "MAX_FILE_BYTES", 100)
+    change = ws.propose_edit("src/app.py", "return a - b", "return a + b", "r")
+    (folder / "src" / "app.py").write_text("return a - b" + "#" * 88)  # full
+    ws.prepare(change)
+    big = lw.Change("edit", "src/app.py", "return a - b", "return a + b + c", "r", "")
+    with pytest.raises(WorkspaceError, match="too large"):
+        ws.prepare(big)
+
+
+def test_a_file_system_error_while_checking_is_explained(ws, monkeypatch):
+    change = ws.propose_new_file("n.py", "x", "r")
+
+    def deny(*_):
+        raise PermissionError
+
+    monkeypatch.setattr(Workspace, "_check_new", deny)
+    with pytest.raises(WorkspaceError, match="could not be checked"):
+        ws.prepare(change)
+
+
+def test_an_edit_made_between_checking_and_writing_is_kept(ws, folder):
+    change = ws.prepare(ws.propose_edit("src/app.py", "return a - b", "return a + b", "r"))
+    (folder / "src" / "app.py").write_text("yours")
+    with pytest.raises(WorkspaceError, match="changed at this moment"):
+        ws.write(change)
+    assert (folder / "src" / "app.py").read_text() == "yours"
+
+
+@posix_only
+def test_undo_does_not_follow_a_link_made_later(ws, folder, tmp_path):
+    change = ws.prepare(ws.propose_edit("src/app.py", "return a - b", "return a + b", "r"))
+    ws.write(change)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "app.py").write_text(change.after)
+    (folder / "src").rename(folder / "old")
+    (folder / "src").symlink_to(victim)
+    with pytest.raises(WorkspaceError, match="outside the project folder"):
+        ws.restore(change.path, change.before, lw.text_fingerprint(change.after), [])
+    assert (victim / "app.py").read_text() == change.after
 
 
 @posix_only

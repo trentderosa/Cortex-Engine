@@ -6,7 +6,7 @@ import json
 from typing import Callable
 
 from .database import utc_timestamp
-from .local_workspace import Change
+from .local_workspace import Change, Snapshot, text_fingerprint
 
 _TABLES = (
     """
@@ -33,6 +33,16 @@ _TABLES = (
         decided_at DATETIME
     )
     """,
+    # What an applied change replaced, so that it can be undone. If the change is still pending, the app stopped while applying it.
+    """
+    CREATE TABLE IF NOT EXISTS local_undo (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, -- the order in which changes were applied
+        change_id INTEGER NOT NULL UNIQUE,
+        before_text TEXT, -- NULL = the change made the file
+        after_hash TEXT NOT NULL,
+        folders TEXT NOT NULL
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS local_agent_steps (
         message_id INTEGER PRIMARY KEY,
@@ -41,6 +51,7 @@ _TABLES = (
     )
     """,
 )
+_CHANGES = "SELECT c.*, u.change_id AS undo_id FROM local_changes c LEFT JOIN local_undo u ON u.change_id = c.id"
 
 
 class LocalStore:
@@ -78,21 +89,49 @@ class LocalStore:
 
     def list_changes(self, conversation_id: str) -> list[dict]:
         with self.db.connect() as conn:
-            rows = conn.execute("SELECT * FROM local_changes WHERE conversation_id = ? ORDER BY id", (conversation_id,)).fetchall()
+            rows = conn.execute(f"{_CHANGES} WHERE c.conversation_id = ? ORDER BY c.id", (conversation_id,)).fetchall()
         return [dict(row) for row in rows]
 
     def get_change(self, workspace_id: str, change_id: int) -> dict | None:
         with self.db.connect() as conn:
-            row = conn.execute("SELECT * FROM local_changes WHERE id = ? AND workspace_id = ?", (change_id, workspace_id)).fetchone()
+            row = conn.execute(f"{_CHANGES} WHERE c.id = ? AND c.workspace_id = ?", (change_id, workspace_id)).fetchone()
         return dict(row) if row else None
 
-    def decide(self, change_id: int, status: str, act: Callable[[], None] = lambda: None) -> bool:
-        """Settle a pending change and run act. False if it was settled already. If act fails, the change stays pending."""
+    def save_undo(self, change_id: int, snapshot: Snapshot) -> None:
+        """Call before the file is written. Committed at once, so a crash after the write can't lose the original."""
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO local_undo (change_id, before_text, after_hash, folders) VALUES (?, ?, ?, ?)",
+                (change_id, snapshot.before, text_fingerprint(snapshot.after), json.dumps(snapshot.folders)),
+            )
+
+    def drop_undo(self, change_id: int) -> None:
+        """Only when the file is known to be as it was before the change."""
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_undo WHERE change_id = ?", (change_id,))
+
+    def get_undo(self, change_id: int) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT before_text, after_hash, folders FROM local_undo WHERE change_id = ?", (change_id,)).fetchone()
+        return {"before": row["before_text"], "after": row["after_hash"], "folders": json.loads(row["folders"])} if row else None
+
+    def later_change(self, change: dict) -> bool:
+        """Whether a change applied after this one is still in the same file."""
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM local_changes c JOIN local_undo u ON u.change_id = c.id"
+                " WHERE c.root = ? AND c.path = ? AND c.status = 'applied' AND u.id > (SELECT id FROM local_undo WHERE change_id = ?)",
+                (change["root"], change["path"], change["id"]),
+            ).fetchone()
+        return row is not None
+
+    def decide(self, change_id: int, status: str, act: Callable[[], None] = lambda: None, was: str = "pending") -> bool:
+        """Move a change on from the status it was in, and run act. False if it had moved on already. If act fails, nothing changes."""
         with self.db.connect() as conn:
             # First, because it locks the row: of two clicks, or two tabs, only one gets to act.
             settled = conn.execute(
-                "UPDATE local_changes SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
-                (status, utc_timestamp(), change_id),
+                "UPDATE local_changes SET status = ?, decided_at = ? WHERE id = ? AND status = ?",
+                (status, utc_timestamp(), change_id, was),
             )
             if not settled.rowcount:
                 return False
@@ -106,5 +145,6 @@ class LocalStore:
 
     def forget_conversation(self, conversation_id: str) -> None:
         with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE conversation_id = ?)", (conversation_id,))
             for table in ("local_changes", "local_agent_steps"):
                 conn.execute(f"DELETE FROM {table} WHERE conversation_id = ?", (conversation_id,))
