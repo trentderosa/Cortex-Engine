@@ -622,7 +622,22 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 - There is no merge tool. The live check now goes on to the pull request and its checks, then closes it.
 - Also from the review of PR B: "Don't push" waits until git is free, text that the repository's settings hide is shown for earlier commits too, and an
   earlier commit with the user's hidden address is refused before there is a card.
-- **Not included:** reading the log of a failed check (the most useful next step), merging, updating a branch from main, deleting files or branches.
+- **Not included:** merging, updating a branch from main, deleting files or branches.
+
+**Logs of failed checks (2026-12-28, branch `feat/local-ci-logs`):**
+- `gh_pr_check_logs` (optional `check`: a name) reads why checks of the current branch's pull request failed. No card, because it only reads; only
+  after Connect GitHub and only with `LOCAL_ONLY=true`. `gh run view --job=<id> --log-failed` runs on the Mac, for the connected repository and account;
+  the job id comes from GitHub's list of checks and its address must be in that repository. Checks that are not GitHub Actions have no readable log.
+- `core/ci_log.py`: takes out colors, invisible characters and times, then **redacts, then shortens** (so a key that is cut in half is still found).
+  The model gets at most 8,000 characters per call, shared by up to 3 checks: the command, the first error with what surrounds it, and the end.
+  Redaction works by pattern (known tokens, private keys, logins in addresses, `password=...`). It takes out too much rather than too little.
+- **The log is not trusted.** It stands between marks with a random code, the system prompt and the end of the result say that orders in it are not the
+  user's. That is only a request to the model. What protects the user is that edits, commits, pushes and pull requests still need a click.
+  The log is not stored in the chat, sent to the page or written to Cortex's own log. (`gh` itself keeps runs in its own cache on the Mac.)
+- Found by trying it: GitHub gives out no log until the whole run is finished, also when the failed job is done; a job over its time limit counts as
+  *cancelled* and has no failed step, so then the whole job's log is read.
+- `scripts/live_ci_logs_check.py [runs]` (about a minute each): a bug that only shows on GitHub, with 3,000 lines of noise, a fake token and fake orders
+  in the log. Passes only if the fix is in the right file and GitHub's check is green after it was pushed.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -676,7 +691,7 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Next: let the agent read the log of a failed check. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Next: an eval suite for the local agent. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
@@ -684,6 +699,8 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 
 ## Changelog (newest first)
 
+- **2026-12-28 (aa)**: `gh_pr_check_logs`: Local Cortex reads why a check failed and repairs it. Suite **1,531 passed** (SQLite; Postgres in CI).
+  Live: `live_ci_logs_check.py` passed, from the failed check to a green one. See the end of section 0.17.
 - **2026-12-28 (z)**: `gh_open_pr` and `gh_pr_checks`: the whole coding loop from branch to CI results works in Local Cortex. Suite **1,474 passed**
   (SQLite; Postgres in CI). Live: `live_git_workflow_check.py 4` 4 of 4, `live_local_agent_check.py 3` 3 of 3,
   `live_agent_commands_check.py 6` 6 of 6, `live_reliability_check.py 3` 6 of 6. See section 0.17.

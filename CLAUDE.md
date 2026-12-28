@@ -34,7 +34,7 @@ turns on an external API or web search.
   (`provider`/`model`) so it is clear which answers left the machine.
 - **Connect GitHub (Trent, 2026-12-28)** is such a setting, per project, in Local Cortex only. While it is on, a card that
   the user approves may send exactly the commits or pull request text it shows to that one repository. Reading that repository's
-  state (its settings, main branch, pull request and checks) may contact GitHub without a card. Off by default.
+  state (its settings, main branch, pull request, checks and the logs of failed checks) may contact GitHub without a card. Off by default.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is

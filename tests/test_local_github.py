@@ -71,6 +71,7 @@ def github(tmp_path, monkeypatch):
         f'#!/bin/sh\ncd "{remote.state}"\necho "$*" >> calls\nif [ -n "$GH_TOKEN$OPENAI_API_KEY" ]; then echo "leaked" >> calls; fi\n'
         'case "$1 $2" in\n"api user") cat account;;\n"repo view") cat repo;;\n"pr list") cat prs 2>/dev/null || echo "[]";;\n'
         '"pr checks") cat checks 2>/dev/null || { echo "no checks reported on the branch" >&2; exit 1; };;\n'
+        '"run view") for a in "$@"; do last=$a; done; cat "log$last" 2>/dev/null || { cat problem >&2; exit 1; };;\n'
         '"pr create") cat > body; for a in "$@"; do echo "$a"; done > created; echo "https://github.com/trent/shop/pull/12";;\n*) echo "unexpected: $*" >&2; exit 1;;\nesac\n'
     )
     program.chmod(0o755)
