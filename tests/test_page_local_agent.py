@@ -120,10 +120,11 @@ def test_a_conflict_is_explained_and_the_buttons_work_again(agent_page, folder, 
 
 def test_a_diff_can_not_hide_characters_or_run_as_html(agent_page, monkeypatch):
     page = agent_page  # noqa: F811
-    text = "<img src=x onerror=alert(1)>\nif admin\u202e: \u200bpass\ttab\r\n"
-    ask(page, monkeypatch, [call("propose_new_file", path="<b>x.txt", content=text, reason="<i>r</i>")], "Ok.")
+    text = "<img src=x onerror=alert(1)>\nif admin\u202e: \u200bpass\ttab\u3164\U000e0041\r\n"
+    ask(page, monkeypatch, [call("propose_new_file", path="<b>x.txt", content=text, reason="<i>r</i>\u202e")], "Ok.")
     rows = page.run("chatEl.querySelectorAll('.added').map(r => r.html)")
-    assert rows == ["+<img src=x onerror=alert(1)>", "+if admin⟨U+202E⟩: ⟨U+200B⟩pass\ttab"]
+    assert rows == ["+<img src=x onerror=alert(1)>", "+if admin⟨U+202E⟩: ⟨U+200B⟩pass\ttab⟨U+3164⟩⟨U+E0041⟩"]
+    assert page.run("chatEl.querySelector('.change-reason').html") == "<i>r</i>⟨U+202E⟩"
     assert "innerHTML" not in page.run("renderChangeCard.toString() + renderAgentSteps.toString()")  # the stand-in page has one html field
 
 

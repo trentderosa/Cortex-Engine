@@ -92,7 +92,8 @@ _STOPS = {
     "repeat": ("the same call failed twice.", "Stopped: the same step failed twice"),
     "limit": (f"you have used all {MAX_STEPS} tool calls.", f"All {MAX_STEPS} steps of this turn were used"),
 }
-_RAW_CALL = re.compile(r"<(tool_call|function=)[\s\S]*?(?:</tool_call>|\Z)")
+# A call the model wrote as text. On its own line only: an answer may talk about such tags.
+_RAW_CALL = re.compile(r"^[ \t]*<(?:tool_call>|function=)[\s\S]*?(?:</tool_call>|\Z)", re.MULTILINE)
 
 
 def build_messages(

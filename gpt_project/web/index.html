@@ -1271,7 +1271,7 @@
         const row = document.createElement("li");
         if (!step.ok) row.className = "failed";
         const target = step.target === "." ? "the project folder" : step.target;
-        row.textContent = step.tool === "stop" ? step.summary : `${STEP_LABELS[step.tool] || step.tool} ${target} \u2014 ${step.summary}`;
+        row.textContent = showHidden(step.tool === "stop" ? step.summary : `${STEP_LABELS[step.tool] || step.tool} ${target} \u2014 ${step.summary}`);
         list.appendChild(row);
       }
       box.append(title, list);
@@ -1280,8 +1280,8 @@
 
     // Invisible characters and ones that reorder text can make a change look harmless, so they are spelled out.
     function showHidden(text) {
-      return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
-        (c) => `\u27e8U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}\u27e9`);
+      return text.replace(/(?![\t\n])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+        (c) => `\u27e8U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}\u27e9`);
     }
 
     function renderChangeCard(change) {
@@ -1295,11 +1295,11 @@
         return part;
       };
       add("change-head", (change.kind === "new" ? "New file: " : "Edit: ") + showHidden(change.path));
-      add("change-reason", change.reason);
+      add("change-reason", showHidden(change.reason));
       const diff = add("change-diff", change.diff ? "" : "  (empty file)");
       diff.setAttribute("tabindex", "0");
       diff.setAttribute("role", "region");
-      diff.setAttribute("aria-label", "Changes to " + change.path);
+      diff.setAttribute("aria-label", "Changes to " + showHidden(change.path));
       let inHeader = true;
       for (const line of change.diff.split("\n").slice(0, -1)) {
         const row = document.createElement("div");

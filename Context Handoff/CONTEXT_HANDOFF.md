@@ -462,6 +462,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 - **Confinement:** every path is resolved (`..`, links) and must lie inside the folder, again when a change is applied. Files that often hold
   secrets are never listed, read, searched or written, also through links or other spellings: `.env*`, keys, `credentials*`, all of `.git`
   (not just its config: hooks run code) and more in `_SENSITIVE_FILES`. The home folder, system folders and `~/.anything` can't be attached.
+  The folder's true spelling is asked from macOS first: `/users/me` opens `/Users/me` and passed the checks as text (found in review).
 - **Loop:** at most 8 tool calls per message. The same call failing twice ends it. Then the model gets one last turn without tools to answer.
   One empty or unreadable reply is retried. Old tool results are dropped when the context window fills up.
 - **Changes:** an edit replaces text that must appear exactly once, checked when proposed and again when applied. If it no longer matches,
@@ -536,7 +537,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 ## Changelog (newest first)
 
 - **2026-12-27 (s)**: Pivot to Local Cortex. Phase 1: a project folder with a read/search/propose agent and approval cards, local mode only.
-  Suite **1,148 passed** (SQLite and Postgres). See section 0.14.
+  Suite **1,154 passed** (SQLite and Postgres). See section 0.14.
 - **2026-12-27 (r)**: Sources-Only mode and per-project instructions. Suite **982 passed** (SQLite and Postgres). See section 0.13.
 - **2026-12-27 (q)**: Forgotten account facts no longer come back, and "I'm ..." is no longer saved as a name. Suite **870 passed**
   (SQLite and Postgres). See section 0.12.

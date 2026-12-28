@@ -185,6 +185,11 @@ def test_one_unreadable_or_empty_reply_is_retried_and_a_second_is_not(folder):
     assert "waiting for your approval" in result["answer"] and len(result["changes"]) == 1
 
 
+def test_an_answer_may_mention_a_tool_tag(folder):
+    _, result = run(folder, "The parser looks for `<tool_call>` and stops there.")
+    assert result["answer"] == "The parser looks for `<tool_call>` and stops there."
+
+
 def test_old_results_make_room_for_new_ones(folder):
     (folder / "big.txt").write_text("word 123 (x);\n" * 5000)
     reads = [[call("read_file", path="big.txt", start_line=n * 400 + 1, end_line=n * 400 + 400)] for n in range(7)]

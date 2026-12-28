@@ -18,6 +18,11 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+try:
+    import fcntl
+except ImportError:  # Windows, where Path.resolve() already gives the real spelling
+    fcntl = None
+
 SKIPPED_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
 MAX_FILE_BYTES = 1_000_000
 MAX_READ_LINES = 400
@@ -37,7 +42,7 @@ _SENSITIVE_FILES = (
     "*.pem", "*.pem.*", "*.key", "*.key.*", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore", "*.kdbx",
     "credentials", "credentials.*", ".credentials*", "*credentials*.json", ".git-credentials",
     "client_secret*.json", "service[-_]account*.json", "secrets.json", "secrets.y*ml", "secrets.toml", "secrets.ini",
-    ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd",
+    ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", "auth.json", ".*_history",
 )  # fmt: skip
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _ONLINE_ONLY = 0x40000000  # macOS SF_DATALESS: a OneDrive or iCloud file that would have to be downloaded
@@ -68,9 +73,22 @@ def is_sensitive(parts) -> bool:
     return any(name in _SENSITIVE_DIRS or any(fnmatch.fnmatchcase(name, p) for p in _SENSITIVE_FILES) for name in names)
 
 
+def _true_path(path: Path) -> Path:
+    """The path as the disk spells it. macOS opens /users/me as /Users/me, and resolve() keeps what was typed."""
+    path = path.resolve(strict=True)
+    if not hasattr(fcntl, "F_GETPATH"):
+        return path
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        return Path(os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]))
+    finally:
+        os.close(fd)
+
+
 def _refuse_root(root: Path) -> str | None:
-    home = Path.home().resolve()
-    if root == home or root in home.parents or root.parent == home.parent:
+    home = _true_path(Path.home())
+    # Compared by identity too, in case the same folder has yet another name.
+    if root.parent == home.parent or any(root == p or os.path.samefile(root, p) for p in (home, *home.parents)):
         return "That folder is too broad. Choose the folder of one project."
     if root.is_relative_to(home):
         inside = [_fold(part) for part in root.relative_to(home).parts]
@@ -98,16 +116,16 @@ def resolve_root(text: str) -> Path:
         path = Path(text).expanduser()
         if not path.is_absolute():
             raise WorkspaceError("Enter the full path of the folder, starting with / or ~.")
-        root = path.resolve(strict=True)
+        root = _true_path(path)
         if not root.is_dir():
             raise WorkspaceError("That is a file. Enter the path of a folder.")
         with os.scandir(root):
             pass
+        problem = _refuse_root(root)
     except PermissionError as exc:
         raise WorkspaceError("Cortex Engine is not allowed to open that folder.") from exc
     except (OSError, RuntimeError, ValueError) as exc:
         raise WorkspaceError("That folder doesn't exist.") from exc
-    problem = _refuse_root(root)
     if problem:
         raise WorkspaceError(problem)
     return root

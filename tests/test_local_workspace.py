@@ -91,7 +91,7 @@ SENSITIVE = [
     ".env", ".ENV", ".env.local", ".env.production", ".env.example", ".env~", ".env-old", ".envrc", "prod.env", "id_rsa", "id_rsa.pub",
     "ID_RSA", "id_ed25519", "server.pem", "server.PEM", "server.pem.bak", "tls.key", "credentials", "credentials.json", "Credentials.yml",
     "aws-credentials.json", ".git/config", ".git/hooks/pre-commit", ".GIT/config", "sub/.git/config", ".ssh/config", ".aws/config", ".netrc",
-    ".npmrc", "client_secret_1.json", "keystore.p12", "id_r\u017fa", "tls.\u212aey",
+    ".npmrc", "client_secret_1.json", "keystore.p12", ".zsh_history", "auth.json", "id_r\u017fa", "tls.\u212aey",
 ]  # fmt: skip
 
 
@@ -140,6 +140,23 @@ def test_broad_system_and_private_folders_can_not_be_attached(tmp_path, monkeypa
     monkeypatch.setenv("HOME", str(home))
     with pytest.raises(WorkspaceError):
         resolve_root(path)
+
+
+@posix_only
+@pytest.mark.parametrize("spell", [lambda p: str(p).upper(), lambda p: str(p).lower(), lambda p: "/.vol/{0.st_dev}/{0.st_ino}".format(p.stat())])
+def test_another_spelling_of_a_private_folder_can_not_be_attached(tmp_path, monkeypatch, spell):
+    """macOS opens /users/me as /Users/me, and also by number, but the text of such a path matches no rule."""
+    home = (tmp_path / "Users" / "Me").resolve()
+    for name in (".config/gh", "Library/Keychains", "Code/App"):
+        (home / name).mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    if not Path(spell(home)).exists():
+        pytest.skip("this system has no other spelling of the path")
+    for private in (home, home.parent, home / ".config" / "gh", home / "Library" / "Keychains"):
+        with pytest.raises(WorkspaceError):
+            resolve_root(spell(private))
+    if ".vol" not in spell(home):
+        assert str(resolve_root(spell(home / "Code" / "App"))) == str(home / "Code" / "App")
 
 
 @posix_only
