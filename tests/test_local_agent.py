@@ -12,7 +12,7 @@ from gpt_project.core.config import resolve_llm_settings
 from gpt_project.core.llm_wrapper import LLMEmptyResponse, LLMError, LLMUnavailable, LLMUnsupported, LLMWrapper, OllamaBackend
 from gpt_project.core.local_agent import MAX_STEPS, TOOLS, run_agent
 from gpt_project.core.local_store import LocalStore
-from gpt_project.core.local_workspace import Workspace
+from gpt_project.core.local_workspace import Workspace, WorkspaceError
 from tests.conftest import unique_email
 
 BUGGY = "def add(a, b):\n    return a - b\n"
@@ -316,7 +316,7 @@ def test_approving_writes_exactly_the_change_and_only_then(local, owner, project
     assert str(folder) not in json.dumps(model.seen)
 
     response = decide(local, owner, change, "approve")
-    assert response.json() == {**change, "status": "applied"}
+    assert response.json() == {**change, "status": "applied", "can_undo": True}
     assert (folder / "calc.py").read_text() == BUGGY.replace("-", "+")
     for again in ("approve", "reject"):
         assert decide(local, owner, change, again).json()["detail"] == "This change was already applied."
@@ -340,6 +340,106 @@ def test_a_conflict_writes_nothing_and_stays_open(local, owner, project, folder,
     assert "sum" in (folder / "calc.py").read_text()
     (folder / "calc.py").write_text(BUGGY)
     assert decide(local, owner, change, "approve").json()["status"] == "applied"
+
+
+# -- undo -------------------------------------------------------------------------------------------
+
+
+def test_an_edit_is_undone_once(local, owner, project, folder, monkeypatch):
+    payload = propose(local, monkeypatch, owner, project)
+    (change,) = payload["agent"]["changes"]
+    assert change["can_undo"] is False and "not applied" in decide(local, owner, change, "undo").json()["detail"]
+    decide(local, owner, change, "approve")
+    assert decide(local, owner, change, "undo").json() == {**change, "status": "undone"}
+    assert (folder / "calc.py").read_text() == BUGGY and [p.name for p in folder.iterdir()] == ["calc.py"]
+    assert [decide(local, owner, change, d).status_code for d in ("undo", "approve", "reject")] == [409] * 3
+    model = script(monkeypatch, "Ok.")
+    chat(local, owner, conversation_id=payload["conversation_id"])
+    assert "calc.py: approved, then undone by the user" in model.seen[0][0][-1]["content"]
+
+
+def test_undo_never_overwrites_later_work(local, owner, project, folder, monkeypatch):
+    new = call("propose_new_file", path="a/new.py", content="x\n", reason="r")
+    changes = propose(local, monkeypatch, owner, project, call("propose_file_edit", **EDIT), new)["agent"]["changes"]
+    for change, path in zip(changes, ("calc.py", "a/new.py")):
+        decide(local, owner, change, "approve")
+        applied = (folder / path).read_text()
+        (folder / path).write_text(applied + "# mine\n")
+        response = decide(local, owner, change, "undo")
+        assert response.status_code == 409 and "has changed since this was applied" in response.json()["detail"]
+        assert (folder / path).read_text() == applied + "# mine\n"
+        (folder / path).write_text(applied)
+        assert decide(local, owner, change, "undo").json()["status"] == "undone"
+    assert (folder / "calc.py").read_text() == BUGGY and not (folder / "a").exists()
+
+
+def test_changes_to_one_file_are_undone_newest_first(local, owner, project, folder, monkeypatch):
+    monkeypatch.setattr("gpt_project.core.local_store.utc_timestamp", lambda: "2026-12-27 12:00:00")  # approved within one second
+    rename = call("propose_file_edit", path="calc.py", old_text="def add", new_text="def plus", reason="r")
+    first, second = propose(local, monkeypatch, owner, project, call("propose_file_edit", **EDIT), rename)["agent"]["changes"]
+    decide(local, owner, second, "approve")  # not in the order they were proposed
+    middle = (folder / "calc.py").read_text()
+    decide(local, owner, first, "approve")
+    assert "Undo that one first" in decide(local, owner, second, "undo").json()["detail"]
+    assert decide(local, owner, first, "undo").json()["status"] == "undone" and (folder / "calc.py").read_text() == middle
+    assert decide(local, owner, second, "undo").json()["status"] == "undone" and (folder / "calc.py").read_text() == BUGGY
+
+
+@pytest.mark.parametrize("decision", ["approve", "undo"])
+def test_a_crash_right_after_the_file_is_written_is_recovered(local, owner, project, folder, monkeypatch, decision):
+    (change,) = propose(local, monkeypatch, owner, project)["agent"]["changes"]
+    if decision == "undo":
+        decide(local, owner, change, "approve")
+    step, write = ("write", Workspace.write) if decision == "approve" else ("restore", Workspace.restore)
+
+    def crash(*args, **kwargs):
+        write(*args, **kwargs)
+        raise WorkspaceError("crash")  # so the status is not saved
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Workspace, step, crash)
+        assert decide(local, owner, change, decision).status_code == 409
+    fixed = BUGGY.replace("-", "+")
+    assert (folder / "calc.py").read_text() == (fixed if decision == "approve" else BUGGY)
+    assert decide(local, owner, change, decision).json()["status"] == ("applied" if decision == "approve" else "undone")
+    if decision == "approve":
+        assert (folder / "calc.py").read_text() == fixed
+        decide(local, owner, change, "undo")
+    assert (folder / "calc.py").read_text() == BUGGY
+
+
+def test_the_original_is_kept_before_anything_is_written(local, owner, project, folder, monkeypatch):
+    (change,) = propose(local, monkeypatch, owner, project)["agent"]["changes"]
+
+    def fail(*_):
+        raise WorkspaceError("no space")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalStore, "save_undo", fail)
+        assert decide(local, owner, change, "approve").status_code == 409
+    assert (folder / "calc.py").read_text() == BUGGY
+    decide(local, owner, change, "approve")
+    with api._local_store().db.connect() as conn:  # applied by the version before Undo
+        conn.execute("DELETE FROM local_undo WHERE change_id = ?", (change["id"],))
+    assert "before Undo existed" in decide(local, owner, change, "undo").json()["detail"]
+    assert api._public_change(api._local_store().get_change(project, change["id"]))["can_undo"] is False
+
+
+def test_undo_has_the_same_limits_as_approve(local, owner, project, folder, tmp_path, monkeypatch):
+    payload = propose(local, monkeypatch, owner, project)
+    (change,) = payload["agent"]["changes"]
+    decide(local, owner, change, "approve")
+    applied = (folder / "calc.py").read_text()
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "calc.py").write_text(applied)
+    assert decide(local, owner, change, "undo", Origin="https://evil.example").status_code == 403
+    url = f"/workspaces/{project}/local-folder"
+    local.put(url, json={"path": str(other)}, headers=owner.headers)
+    assert "another folder" in decide(local, owner, change, "undo").json()["detail"]
+    assert (other / "calc.py").read_text() == (folder / "calc.py").read_text() == applied
+    local.delete(f"/conversations/{payload['conversation_id']}", headers=owner.headers)
+    assert api._local_store().get_undo(change["id"]) is None
 
 
 def test_steps_and_changes_are_there_after_a_reload_and_go_with_the_chat(local, owner, project, monkeypatch):
@@ -474,9 +574,9 @@ def test_hosted_mode_locks_everything(local, owner, project, folder, monkeypatch
             local.put(url, json={"path": str(folder)}, headers=headers),
             local.put(url, json={}, headers=headers),
             local.delete(url, headers=headers),
-            *(local.post(f"/workspaces/{project}/changes/{change['id']}/{d}", headers=headers) for d in ("approve", "reject")),
+            *(local.post(f"/workspaces/{project}/changes/{change['id']}/{d}", headers=headers) for d in ("approve", "reject", "undo")),
         ]
-        assert [r.status_code for r in responses] == [403] * 5
+        assert [r.status_code for r in responses] == [403] * 6
     assert "local_folder" not in local.get(f"/workspaces/{project}", headers=owner.headers).json()
     assert all("agent" not in m for m in local.get(f"/conversations/{payload['conversation_id']}", headers=owner.headers).json()["messages"])
     assert "agent" not in chat(local, owner, workspace_id=project)[-1][1]

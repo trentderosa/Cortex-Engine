@@ -97,6 +97,22 @@ def test_steps_and_a_change_are_shown_and_approved(agent_page, folder, monkeypat
     assert "Agent steps (2)" in page.chat and "Approved and applied" in cards(page)[0]
 
 
+def test_an_applied_change_can_be_undone_also_after_a_reload(agent_page, folder, monkeypatch):
+    page = agent_page  # noqa: F811
+    ask(page, monkeypatch, [call("propose_file_edit", **EDIT)], "Ok.")
+    has_undo = "!!chatEl.querySelector('.undo')"
+    assert page.run(has_undo) is False
+    click(page, "approve")
+    page.run("loadConversation()")
+    (folder / "calc.py").write_text("mine\n")
+    click(page, "undo")
+    assert "it was not undone" in cards(page)[0] and (folder / "calc.py").read_text() == "mine\n"
+    (folder / "calc.py").write_text(BUGGY.replace("-", "+"))
+    click(page, "undo")
+    assert (folder / "calc.py").read_text() == BUGGY
+    assert "Undone. The file is as it was before." in cards(page)[0] and page.run(has_undo) is False
+
+
 def test_changes_are_decided_one_by_one_also_after_a_reload(agent_page, folder, monkeypatch):
     page = agent_page  # noqa: F811
     ask(page, monkeypatch, [call("propose_file_edit", **EDIT), call("propose_new_file", path="n.txt", content="hi\n", reason="r")], "Two.")
