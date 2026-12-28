@@ -73,13 +73,13 @@ class FakeLLM:
         self.chat_call_count = 0
         self.chat_stream_call_count = 0
 
-    def chat(self, messages, temperature=0.2, max_tokens=2048, model=None):
+    def chat(self, messages, temperature=0.2, max_tokens=2048, model=None, effort=None):
         self.chat_call_count += 1
         if self._chat_error:
             raise self._chat_error
         return self._chat_response
 
-    def chat_stream(self, messages, temperature=0.2, max_tokens=2048, model=None):
+    def chat_stream(self, messages, temperature=0.2, max_tokens=2048, model=None, effort=None):
         self.chat_stream_call_count += 1
         if self._stream_error and not self._stream_tokens:
             raise self._stream_error  # fails before producing any token
@@ -95,6 +95,8 @@ class FakeImageLLM:
     provider = "ollama"
     model = "qwen4:35b-a3b"
 
+    has_efforts = False
+
     def __init__(self, image_error: Exception | None = None):
         self._image_error = image_error
 
@@ -103,10 +105,10 @@ class FakeImageLLM:
             raise self._image_error
         return b"fake-image-bytes"
 
-    def chat(self, messages, temperature=0.2, max_tokens=2048, model=None):
+    def chat(self, messages, temperature=0.2, max_tokens=2048, model=None, effort=None):
         return "ok"
 
-    def chat_stream(self, messages, temperature=0.2, max_tokens=2048, model=None):
+    def chat_stream(self, messages, temperature=0.2, max_tokens=2048, model=None, effort=None):
         yield "ok"
 
 

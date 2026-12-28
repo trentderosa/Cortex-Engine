@@ -165,7 +165,7 @@ def test_a_short_log_is_complete():
 def test_tokens_are_taken_out_completely(secret):
     assert ci_log.redact(f"before {secret} after") == "before [redacted] after"
     assert secret.startswith(("sk-", "eyJ")) or ci_log.redact(f"a{secret}") == "a[redacted]"
-    steps, text = ci_log.clean(log(*f"before {secret}".split("\n"), "after"))
+    _, text, _ = ci_log.clean(log(*f"before {secret}".split("\n"), "after"))
     assert text == "before [redacted]\nafter"
 
 
@@ -204,3 +204,50 @@ def test_strange_logs_take_no_time(line):
     start = time.monotonic()
     ci_log.excerpt(ci_log.clean(log(line))[1], 8000)
     assert time.monotonic() - start < 10
+
+
+# --- the header of the step ---
+
+HEADER = ["##[group]Run npm test", "\x1b[36;1mnpm test\x1b[0m", "shell: /usr/bin/bash -e {0}", "env:", "  SHOP_RATES: usd=1, eur=0.92, ", f"  API_TOKEN: {TOKEN}", "##[endgroup]"]
+PLAIN_HEADER = "Run npm test\nnpm test\nshell: /usr/bin/bash -e {0}\nenv:\n  SHOP_RATES: usd=1, eur=0.92,\n  API_TOKEN: [redacted]"
+MIDDLE = [*["noise"] * 3000, "TypeError: no", *["more"] * 3000, "##[error]Process completed with exit code 1."]
+
+
+def test_a_long_log_keeps_the_settings_of_the_step(ready, github):  # noqa: F811
+    github.set(**{"log--log-failed": log(*HEADER, *MIDDLE)})
+    text, _ = hub(ready).pr_check_logs()
+    assert f"{PLAIN_HEADER}\n[... " in text and "\nTypeError: no\n" in text and "exit code 1.\n--- end of log" in text
+    assert TOKEN not in text and "\x1e" not in text and len(text) < 8800
+
+
+def test_a_program_can_not_change_the_header():
+    fake = ["##[group]Run fake", "env:", "  SHOP_RATES: fake", "##[endgroup]", "\x1e", "Run fake", "\x1e"]
+    _, text, header = ci_log.clean(log(*HEADER, *fake, *MIDDLE))
+    assert header == PLAIN_HEADER and text.startswith(header) and "\x1e" not in text
+
+
+def test_the_last_step_counts_when_github_can_not_tell_them_apart():
+    first = ["##[group]Run setup", "env:", "  A: 1", "##[endgroup]", "ok", "##[group]Not a command", "##[endgroup]"]
+    _, text, header = ci_log.clean(log(*first, *HEADER, *MIDDLE, "##[group]Run clean-up", "##[endgroup]", step="UNKNOWN STEP"))
+    assert header == PLAIN_HEADER and text.startswith("Run setup") and "clean-up" not in text
+    short = ci_log.excerpt(text, 4000, header)
+    assert short.startswith(PLAIN_HEADER) and "TypeError: no" in short and len(short) <= 4000
+
+
+def test_a_long_command_does_not_push_out_the_settings_or_the_error():
+    script = [f"echo {n} {'x' * 60}" for n in range(500)]
+    _, text, header = ci_log.clean(log(HEADER[0], *script, *HEADER[2:], *MIDDLE))
+    short = ci_log.excerpt(text, 4000, header)
+    assert short.startswith("Run npm test\n[... ") and "lines of the command left out" in short and "SHOP_RATES: usd=1" in short
+    assert "TypeError: no" in short and short.endswith("exit code 1.") and len(short) <= 4000
+
+
+def test_a_key_across_the_end_of_the_header_is_still_taken_out():
+    _, text, _ = ci_log.clean(log("##[group]Run x", "-----BEGIN PRIVATE KEY-----", "MIIabcdef" * 7, "##[endgroup]", "MIIabcdef" * 7, "after", "##[error]no"))
+    assert "MII" not in text and "\x1e" not in text and "after" in text
+
+
+@pytest.mark.parametrize("lines", [["##[group]Run x"], ["##[group]Run x", "##[endgroup]"], ["no header"], [""]])
+def test_strange_headers_are_no_problem(lines):
+    _, text, header = ci_log.clean(log(*lines, *MIDDLE))
+    assert "TypeError: no" in ci_log.excerpt(text, 4000, header) and "\x1e" not in text

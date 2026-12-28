@@ -313,3 +313,65 @@ def test_the_tool_describes_its_arguments_for_ollama():
     parameters = RUN_COMMAND["function"]["parameters"]
     assert parameters["properties"]["argv"]["type"] == "array" and parameters["properties"]["argv"]["items"] == {"type": "string"}
     assert parameters["required"] == ["argv", "reason"] and json.dumps(RUN_COMMAND)
+
+
+# -- going on after an approval ---------------------------------------------------------------------------------------------------
+
+
+def seen_again(model):
+    """(what the model finds already read, the message of the user) at the start of the turn."""
+    messages = model.seen[0][0]
+    user = max(n for n, m in enumerate(messages) if m["role"] == "user")
+    calls = [c["function"] for m in messages[user + 1 :] for c in m.get("tool_calls") or []]
+    return [(c["name"], c["arguments"], m["content"]) for c, m in zip(calls, messages[user + 2 :], strict=True)], messages[user]["content"]
+
+
+def test_after_an_approval_the_model_still_knows_what_it_read(ready, local, owner, project, folder, monkeypatch):  # noqa: F811
+    read = call("read_file", path="calc.py")
+    replies = [[call("list_files"), read], [call("read_file", path="gone.py")], [read, call("propose_file_edit", **EDIT)], [TESTS], "Ok?"]
+    _, first = ask(local, monkeypatch, owner, project, *replies)
+    ready.does(output="1 passed\n")
+    settle(local, owner, first["agent"]["commands"][0], "run")
+    (folder / "calc.py").write_text("# new\n" + BUGGY)
+    chat_id = first["conversation_id"]
+    model, second = ask(local, monkeypatch, owner, project, [TESTS], "Again?", conversation_id=chat_id)
+    known, message = seen_again(model)
+    assert [(name, arguments) for name, arguments, _ in known] == [("list_files", {}), ("read_file", {"path": "calc.py"})]
+    assert "1\t# new" in known[1][2], "read again, not remembered"
+    assert "the files don't have yet" in message and f"+{EDIT['new_text'].strip()}" in message.replace("+    ", "+")
+    assert [s["tool"] for s in second["agent"]["steps"]] == ["run_command"], "it is not a step of this turn"
+
+    # It is carried on for as long as the turns wait, and then forgotten.
+    model, _ = ask(local, monkeypatch, owner, project, "Done.", conversation_id=chat_id)
+    assert len(seen_again(model)[0]) == 2
+    model, _ = ask(local, monkeypatch, owner, project, "Hello.", conversation_id=chat_id)
+    known, message = seen_again(model)
+    assert known == [] and "the files don't have yet" not in message and api._carried == {}
+
+
+def test_nothing_is_carried_to_another_chat_or_folder(ready, local, owner, project, monkeypatch, tmp_path):  # noqa: F811
+    _, first = ask(local, monkeypatch, owner, project, [call("list_files"), TESTS], "Ok?")
+    model, _ = ask(local, monkeypatch, owner, project, "Hello.")
+    assert seen_again(model)[0] == []
+    other = tmp_path / "other"
+    other.mkdir()
+    local.put(f"/workspaces/{project}/local-folder", json={"path": str(other)}, headers=owner.headers)
+    model, _ = ask(local, monkeypatch, owner, project, "Hello.", conversation_id=first["conversation_id"])
+    assert seen_again(model)[0] == []
+
+
+def test_a_deleted_chat_is_forgotten_and_there_is_a_limit(ready, local, owner, project, monkeypatch):  # noqa: F811
+    api._carried.clear()
+    chats = [ask(local, monkeypatch, owner, project, [call("list_files"), TESTS], "Ok?")[1]["conversation_id"] for _ in range(2)]
+    local.delete(f"/conversations/{chats[0]}", headers=owner.headers)
+    assert list(api._carried) == chats[1:]
+    monkeypatch.setattr(api, "MAX_CARRIED_CHATS", 1)
+    ask(local, monkeypatch, owner, project, [call("list_files"), TESTS], "Ok?")
+    assert len(api._carried) == 1 and chats[1] not in api._carried
+
+
+def test_the_agent_uses_the_chosen_effort(ready, local, owner, project, monkeypatch):  # noqa: F811
+    model, _ = ask(local, monkeypatch, owner, project, "Hello.", effort="low")
+    assert model.efforts == ["low"]
+    model, _ = ask(local, monkeypatch, owner, project, "", "Hello.")
+    assert model.efforts == ["default", None], "after an empty reply it tries without thinking, which may have used up the space"

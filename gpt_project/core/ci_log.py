@@ -6,6 +6,7 @@ import re
 
 MAX_LINE_CHARS = 500
 HEAD_CHARS = 200
+_MARK = "\x1e"  # around the header. _plain() leaves no such character in a line, so a log can't contain it
 
 _TIME = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 _ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]{0,2000}(?:\x07|\x1b\\)|[ -/]{1,3}[0-~]|[@-Z\\^_])")
@@ -59,9 +60,9 @@ def _plain(line: str) -> str:
     return _CONTROL.sub("?", line.replace("\t", "    ")).rstrip()
 
 
-def clean(output: str) -> tuple[list[str], str]:
-    """(names of the steps, their log) from `gh run view --log-failed`, whose lines are: job, step, time and text."""
-    steps, lines, end = [], [], 0
+def clean(output: str) -> tuple[list[str], str, str]:
+    """(names of the steps, their log, the header of the one that failed: its command, shell and settings) from `gh run view --log-failed`, whose lines are: job, step, time and text."""
+    steps, lines, end, start, headers = [], [], 0, None, []
     for row in output.split("\n"):
         parts = row.split("\t", 2)
         if len(parts) == 3:
@@ -70,16 +71,41 @@ def clean(output: str) -> tuple[list[str], str]:
                 steps.append(step)
         text = _plain(_TIME.sub("", _INVISIBLE.sub("", parts[-1]), count=1))
         if text == "##[endgroup]":
+            if start is not None:
+                headers.append((start, len(lines)))
+            start = None
             continue
+        if text.startswith("##[group]"):
+            start = len(lines)
         lines.append(text.replace("##[error]", "Error: ", 1).removeprefix("##[group]"))
         if "##[error]" in text:
             end = len(lines)
     # GitHub's runner says last why the step failed. If gh can't tell the steps apart, later ones and the clean-up follow.
-    return steps, redact("\n".join(lines[: end or None])).strip("\n")
+    lines = lines[: end or None]
+    if len(steps) == 1 and steps[0] != "UNKNOWN STEP":
+        header = next((h for h in headers if h[0] == 0), None)  # GitHub's runner writes it before the program can write anything
+    else:
+        header = next((h for h in reversed(headers) if h[1] <= len(lines) and lines[h[0]].startswith("Run ")), None)
+    if header:
+        lines[header[1]:header[1]] = [_MARK]
+        lines[header[0]:header[0]] = [_MARK]
+    parts = re.split(rf"(?:^|\n){_MARK}(?=\n|$)", redact("\n".join(lines)))
+    # Without both marks, one of them was inside of something that is redacted.
+    return steps, "".join(parts).replace(_MARK, "").strip("\n"), parts[1].strip("\n") if len(parts) == 3 else ""
 
 
-def excerpt(log: str, limit: int) -> str:
-    """At most about `limit` characters: what ran, the first error, and the end."""
+def _short_header(header: str, limit: int) -> list[str]:
+    """Its first line and its end, because the settings (env) come after the command, which can be a long script."""
+    first, *rest = [line if len(line) <= MAX_LINE_CHARS else line[:MAX_LINE_CHARS] + " [...]" for line in header.split("\n")]
+    room, start = limit - len(first) - 50, len(rest)
+    while start and room >= len(rest[start - 1]) + 1:
+        start -= 1
+        room -= len(rest[start]) + 1
+    return [first, *([f"[... {start} lines of the command left out ...]"] if start else []), *rest[start:]]
+
+
+def excerpt(log: str, limit: int, header: str = "") -> str:
+    """At most about `limit` characters: what ran and with which settings, the first error, and the end."""
     lines = [line if len(line) <= MAX_LINE_CHARS else line[:MAX_LINE_CHARS] + " [...]" for line in log.split("\n")]
 
     def size(start: int, end: int) -> int:
@@ -87,8 +113,10 @@ def excerpt(log: str, limit: int) -> str:
 
     if size(0, len(lines)) <= limit:
         return "\n".join(lines)
-    head = lines[0][:HEAD_CHARS]
-    room = limit - len(head) - 100  # for the notes about what is left out
+    head, first = [lines[0][:HEAD_CHARS]], 1
+    if header:
+        head, first = _short_header(header, limit // 4), header.count("\n") + 1 if log.startswith(header) else 0
+    room = limit - sum(len(line) + 1 for line in head) - 100  # for the notes about what is left out
 
     def back(start: int, first: int, space: int) -> int:
         while start > first and space >= len(lines[start - 1]) + 1:
@@ -96,22 +124,22 @@ def excerpt(log: str, limit: int) -> str:
             space -= len(lines[start]) + 1
         return start
 
-    tail = back(len(lines), 1, room * 6 // 10)
-    error = next((i for i in range(1, tail) if _ERROR.search(lines[i])), None)
+    tail = back(len(lines), first, room * 6 // 10)
+    error = next((i for i in range(first, tail) if _ERROR.search(lines[i])), None)
     if error is None:  # nothing to show in the middle
-        start = end = tail = back(len(lines), 1, room)
+        start = end = tail = back(len(lines), first, room)
     else:
         space = room - size(tail, len(lines))
-        start = back(error, 1, space // 3)
+        start = back(error, first, space // 3)
         space -= size(start, error)
         end = error
         while end < tail and space >= len(lines[end]) + 1:
             space -= len(lines[end]) + 1
             end += 1
         if end == tail:  # they meet, so there can be more before
-            start = back(start, 1, space)
+            start = back(start, first, space)
 
     def left_out(count: int) -> list[str]:
         return [f"[... {count} lines left out ...]"] if count else []
 
-    return "\n".join([head, *left_out(start - 1), *lines[start:end], *left_out(tail - end), *lines[tail:]])
+    return "\n".join([*head, *left_out(start - first), *lines[start:end], *left_out(tail - end), *lines[tail:]])

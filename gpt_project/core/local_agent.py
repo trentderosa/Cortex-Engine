@@ -8,10 +8,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import Generator
 
 from .attachments import estimate_tokens
-from .llm_wrapper import LLMEmptyResponse, LLMError
+from .llm_wrapper import LLMEmptyResponse, LLMError, thinking_tokens
 from .local_commands import Command, CommandRunner, limit_seconds, read_argv, report, show, summarize
 from .local_git import GitRepo
 from .local_github import GitAction, GitHub, describe
@@ -28,6 +29,10 @@ MAX_COMMAND_OUTPUT_CHARS = 8000  # that the model gets to see
 MAX_OUTPUT_TOKENS = 6000
 MIN_CONTEXT_TOKENS = 16_384
 TOOL_TOKENS = 14_000  # of the context window, kept free of uploaded files for what the tools return
+CARRIED_TOKENS = 8000  # of what was read before the user approved something, for the turn that goes on from there
+CARRIED_SECONDS = 5  # for reading it again
+MAX_CARRIED = 25
+MAX_WAITING_DIFF_CHARS = 6000
 
 AGENT_PROMPT = """You are Cortex Engine, a careful coding assistant working in one folder on the user's own computer.
 You can use these tools:
@@ -181,6 +186,9 @@ _GITHUB_NAMES = {tool["function"]["name"] for tool in GITHUB_TOOLS}
 _GIT_NAMES = {tool["function"]["name"] for tool in GIT_TOOLS}
 _PARAMETERS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in [*TOOLS, RUN_COMMAND, *GIT_TOOLS, *GITHUB_TOOLS]}
 
+_LOCAL_READS = {"list_files", "read_file", "search_files", *_GIT_NAMES}
+_GITHUB_READS = {"gh_pr_checks", "gh_pr_check_logs"}
+
 _REMOVED = "[Removed to save space. Call the tool again if you still need this.]"
 _WAIT = (
     "[Cortex Engine: that command waits for the user's approval, and tools are off now. Say in one or two sentences what you found so far "
@@ -211,14 +219,19 @@ def build_messages(
     has_git: bool = False,
     has_github: bool = False,
     earlier_git: list[dict] | None = None,
+    goes_on: bool = False,
 ) -> list[dict]:
-    """context: project memory, uploaded files and the like. earlier_...: what this chat proposed before, and what became of it."""
+    """context: project memory, uploaded files and the like. earlier_...: what this chat proposed before, and what became of it.
+    goes_on: this turn continues one that waited for the user, so show the waiting changes in full. The files don't have them yet."""
     system = f"{AGENT_PROMPT.replace('{steps}', str(MAX_STEPS)).replace('{commands}', _COMMANDS if can_run else _NO_COMMANDS).replace('{git}', _GIT.replace('{write}', _GITHUB if has_github else _NO_GITHUB) if has_git else '')}\n\nThe project folder is called '{folder_name}'. Paths are relative to it and don't start with its name." + instructions_block(instructions)
     changes = ""
     if earlier_changes:
         state = {"applied": "approved and written to the file", "rejected": "rejected by the user", "undone": "approved, then undone by the user", "unclear": "interrupted while being applied, so it may or may not be in the file", "pending": "still waiting for approval"}
         rows = [f"- {c['path']}: {state[c['status']]} ({c['reason'][:200]})" for c in earlier_changes[-10:]]
         changes = "Changes you proposed earlier in this chat:\n" + "\n".join(rows) + "\n\n"
+        diffs = "\n".join(c["diff"].rstrip("\n") for c in earlier_changes[-10:] if c["status"] == "pending") if goes_on else ""
+        if diffs:
+            changes += f"The waiting ones, which commands already see but the files don't have yet:\n{diffs[:MAX_WAITING_DIFF_CHARS]}{' [cut]' if len(diffs) > MAX_WAITING_DIFF_CHARS else ''}\n\n"
     if earlier_commands:
         state = {"pending": "still waiting for approval", "rejected": "rejected by the user"}
         # The one that ran last, which need not be the one that was asked for last: the user may go back to an older card.
@@ -371,8 +384,12 @@ def _fit(messages: list[dict], budget: int) -> None:
     """Drop the oldest tool results when the prompt gets too long. Ollama would silently drop its start, with the rules."""
 
     def size() -> int:
-        return sum(estimate_tokens(m.get("content") or "") + estimate_tokens(json.dumps(m.get("tool_calls") or "")) for m in messages)
+        return sum(estimate_tokens(m.get("content") or "") + estimate_tokens(m.get("thinking") or "") + estimate_tokens(json.dumps(m.get("tool_calls") or "")) for m in messages)
 
+    for message in [m for m in messages if m.get("thinking")][:-1]:
+        if size() <= budget:
+            return
+        del message["thinking"]
     results = [m for m in messages if m["role"] == "tool"]
     for message in results[:-1]:
         if size() <= budget:
@@ -385,6 +402,35 @@ def _fit(messages: list[dict], budget: int) -> None:
             arguments = call["function"].get("arguments")
             if isinstance(arguments, dict):
                 call["function"]["arguments"] = {k: v[:200] + "…" if isinstance(v, str) and len(v) > 200 else v for k, v in arguments.items()}
+
+
+def _same(read: dict) -> str:
+    return json.dumps([read["name"], read["arguments"]], sort_keys=True)
+
+
+def _read_again(
+    workspace: Workspace, carried: list[dict], git: GitRepo | None, github: GitHub | None, signal: StopSignal
+) -> list[dict]:
+    """Messages with what the model had read before it had to wait, as if it had just asked again.
+
+    Files are read anew, so that nothing here is out of date and no copy had to be kept. The newest come first when there is not enough room.
+    """
+    found, room, deadline = [], CARRIED_TOKENS, time.monotonic() + CARRIED_SECONDS
+    for read in reversed(carried):
+        signal.check()
+        if read["name"] in _GITHUB_READS:
+            text = read["text"] if github else ""
+        elif time.monotonic() < deadline:
+            text, step = _run_tool(workspace, read["name"], read["arguments"], [], None, [], git)
+            text = text if step["ok"] else ""
+        else:
+            text = ""
+        cost = estimate_tokens(text) + 50
+        if text and cost <= room:
+            room -= cost
+            found.append(({"function": {"name": read["name"], "arguments": read["arguments"]}}, {"role": "tool", "tool_name": read["name"], "content": text}))
+    found.reverse()
+    return [{"role": "assistant", "content": "", "tool_calls": [call for call, _ in found]}, *(result for _, result in found)] if found else []
 
 
 def _valid_calls(calls: list) -> list[dict]:
@@ -400,10 +446,13 @@ def run_agent(
     signal: StopSignal | None = None,
     git: GitRepo | None = None,
     github: GitHub | None = None,
+    effort: str | None = None,
+    carried: list[dict] | None = None,
 ) -> Generator[tuple[str, object], None, None]:
-    """Yields ("token", text), ("step", step) and at the end ("done", {answer, steps, changes, commands, git_actions, stopped}).
+    """Yields ("token", text), ("step", step) and at the end ("done", {answer, steps, changes, commands, git_actions, stopped, carry}).
 
-    Text before a step is the model thinking aloud and not part of the answer.
+    Text before a step is the model thinking aloud and not part of the answer. What it writes as thinking (see effort) is only for itself.
+    carry: when the turn has to wait for the user, what it had read. Give it to the next turn as carried.
     signal: when the user stops the turn, it still ends with "done", with "stopped" set and everything it did so far.
     """
     signal = signal or StopSignal()
@@ -416,7 +465,7 @@ def run_agent(
         raise LLMError(f"Working in a folder needs OLLAMA_NUM_CTX to be at least {MIN_CONTEXT_TOKENS}.")
     max_output = min(MAX_OUTPUT_TOKENS, context // 4)
     tools = [*TOOLS, *([RUN_COMMAND] if runner else []), *(GIT_TOOLS if git else []), *(GITHUB_TOOLS if github else [])]
-    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (1100 if github else 0)  # the tool descriptions are part of the prompt too
+    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (1100 if github else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
     steps: list[dict] = []
     proposed: list[Change] = []
     commands: list[Command] = []
@@ -427,16 +476,20 @@ def run_agent(
     retried = False
     content = ""
     stopped = False
+    reads = list(carried or [])
     try:
+        messages += _read_again(workspace, reads, git, github, signal)
         while True:
             _fit(messages, budget)
-            content, calls, reason, broken = "", [], "", False
+            content, thinking, calls, reason, broken = "", "", [], "", False
             try:
-                for kind, data in llm.chat_tools(messages, [] if stop else tools, max_output, model, signal):
+                for kind, data in llm.chat_tools(messages, [] if stop else tools, max_output, model, signal, effort=None if retried else effort):
                     signal.check()
                     if kind == "content":
                         content += data
                         yield "token", data
+                    elif kind == "thinking":
+                        thinking += data
                     elif kind == "calls":
                         calls += _valid_calls(data)
                     else:
@@ -470,7 +523,7 @@ def run_agent(
                                  "Try once more. If a proposed change was too long, make it smaller.]"})  # fmt: skip
                 continue
 
-            messages.append({"role": "assistant", "content": content, "tool_calls": calls})
+            messages.append({"role": "assistant", "content": content, **({"thinking": thinking} if thinking else {}), "tool_calls": calls})
             content, retried = "", False
             for call in calls:
                 name, raw = call["function"]["name"], call["function"].get("arguments")
@@ -489,6 +542,9 @@ def run_agent(
                         if key in failed:
                             stop = "repeat"
                         failed.add(key)
+                    elif name in _LOCAL_READS | _GITHUB_READS and isinstance(raw, dict):
+                        read = {"name": name, "arguments": raw, **({"text": text} if name in _GITHUB_READS else {})}
+                        reads = [other for other in reads if _same(other) != _same(read)] + [read]
                     elif commands and not commands[-1].result:
                         stop = "approval"  # its output decides what comes next
                     elif git_actions:
@@ -513,4 +569,9 @@ def run_agent(
         content = "\n\n".join(filter(None, [note, _RAW_CALL.sub("", content).strip()]))
         steps.append({"tool": "stop", "target": "", "ok": False, "summary": "Stopped by you"})
         yield "step", steps[-1]
-    yield "done", {"answer": content, "steps": steps, "changes": proposed, "commands": commands, "git_actions": git_actions, "stopped": stopped}
+    carry = reads[-MAX_CARRIED:] if stop in ("approval", "git") and not stopped else []
+    if stop == "git":
+        carry = [read for read in carry if read["name"] not in _GITHUB_READS]  # a push starts new checks
+    yield "done", {
+        "answer": content, "steps": steps, "changes": proposed, "commands": commands, "git_actions": git_actions, "stopped": stopped, "carry": carry,
+    }  # fmt: skip

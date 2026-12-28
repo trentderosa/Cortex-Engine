@@ -35,8 +35,10 @@ class Script:
     def __init__(self, *replies):
         self.replies = list(replies)
         self.seen = []
+        self.efforts = []
 
-    def chat_tools(self, messages, tools, max_tokens, model=None, stop=None):
+    def chat_tools(self, messages, tools, max_tokens, model=None, stop=None, effort=None):
+        self.efforts.append(effort)
         self.seen.append((json.loads(json.dumps(messages)), tools))
         reply = self.replies.pop(0)
         if callable(reply):  # something happens while the model works
@@ -251,7 +253,7 @@ def test_an_error_caused_by_stopping_is_not_shown_as_one(folder):
 
 def test_a_partly_written_answer_is_kept(folder):
     class Writer(Script):
-        def chat_tools(self, *args):
+        def chat_tools(self, *args, **named):
             yield "content", "The bug is "
             signal.stop()
             yield "content", "never shown"
@@ -837,3 +839,43 @@ def test_a_failed_turn_leaves_no_run_behind_and_other_chats_have_none(local, own
     assert chat(local, owner, workspace_id=project)[-1][0] == "error" and api._agent_runs == {}
     monkeypatch.setattr(api.chat_service, "ask_stream", lambda **_: iter([("done", {"answer": "Hi", "hits": [], "web_results": []})]))
     assert list(chat(local, owner)[0][1]) == ["conversation_id"]
+
+
+# -- thinking, and what is carried over ---------------------------------------------------------------------------------------------
+
+
+class Thinker(Script):
+    def chat_tools(self, *args, **named):
+        yield "thinking", "Let me see."
+        yield from super().chat_tools(*args, **named)
+
+
+def turn(folder, *replies, model=Script, **named):
+    model = model(*replies)
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+    events = list(run_agent(model, Workspace(str(folder)), messages, **named))
+    return model, events
+
+
+def test_thinking_goes_back_to_the_model_and_to_nobody_else(folder):
+    model, events = turn(folder, [call("list_files")], "Done.", model=Thinker, effort="high")
+    assert [m.get("thinking") for m in model.seen[1][0] if m["role"] == "assistant"] == ["Let me see."]
+    assert "Let me see" not in json.dumps(events, default=str) and model.efforts == ["high", "high"]
+
+
+def test_old_thinking_goes_first_when_space_runs_out():
+    messages = [{"role": "assistant", "content": "", "thinking": "word " * 4000}, {"role": "tool", "content": "result " * 50}, {"role": "assistant", "content": "", "thinking": "last"}, {"role": "tool", "content": "end"}]
+    local_agent._fit(messages, 1000)
+    assert [m.get("thinking") for m in messages] == [None, None, "last", None] and messages[1]["content"].startswith("result")
+
+
+def test_what_was_read_before_is_limited_and_the_newest_counts(folder):
+    for n in range(6):
+        (folder / f"f{n}.txt").write_text("4821, 4821, 4821\n" * 180)
+    carried = [{"name": "read_file", "arguments": {"path": f"f{n}.txt"}} for n in range(6)]
+    carried += [{"name": "gh_pr_checks", "arguments": {}, "text": "1 failed"}, {"name": "read_file", "arguments": {"path": "../secret"}}]
+    model, _ = turn(folder, "Done.", carried=carried)
+    results = [m["content"] for m in model.seen[0][0] if m["role"] == "tool"]
+    calls = [c["function"]["arguments"]["path"] for m in model.seen[0][0] for c in m.get("tool_calls") or []]
+    assert 0 < len(results) < 6 and calls == [f"f{n}.txt" for n in range(6 - len(calls), 6)] and "1 failed" not in results, "GitHub is not connected"
+    assert sum(map(local_agent.estimate_tokens, results)) <= local_agent.CARRIED_TOKENS

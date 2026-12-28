@@ -1832,6 +1832,7 @@ class ChatService:
         model: str | None = None,
         sources_only: bool = False,
         project_instructions: str | None = None,
+        effort: str | None = None,
     ) -> tuple[str, list[tuple[float, str, str]], list[dict], dict]:
         """With sources_only, workspace_context and uploaded_file_context are all the model may use, and nothing is looked up."""
         normalized_question = question.strip().lower()
@@ -1849,7 +1850,7 @@ class ChatService:
             answer = NO_SOURCES_ANSWER
             if sources:
                 recent = self._trim_history(history if history is not None else self.history)
-                answer = self.llm.chat(messages=build_messages(question, recent, sources, project_instructions), model=model)
+                answer = self.llm.chat(messages=build_messages(question, recent, sources, project_instructions), model=model, effort=effort)
                 answer = self._normalize_response_punctuation(answer)
             if history is None:
                 self.history.append({"role": "user", "content": question})
@@ -1950,7 +1951,7 @@ class ChatService:
             }
         )
 
-        answer = self.llm.chat(messages=messages, model=model)
+        answer = self.llm.chat(messages=messages, model=model, effort=effort)
         if self._looks_like_notes_refusal(answer):
             fallback_messages = [{"role": "system", "content": system_prompt}]
             fallback_messages.extend(self._trim_history(effective_history))
@@ -1971,7 +1972,7 @@ class ChatService:
                     ),
                 }
             )
-            answer = self.llm.chat(messages=fallback_messages, model=model)
+            answer = self.llm.chat(messages=fallback_messages, model=model, effort=effort)
 
         # Universal refusal guard: if the model still produced a live-retrieval refusal, regenerate once.
         if self._looks_like_refusal_output(answer):
@@ -1997,7 +1998,7 @@ class ChatService:
                     ),
                 }
             )
-            answer = self.llm.chat(messages=regen_msgs, model=model)
+            answer = self.llm.chat(messages=regen_msgs, model=model, effort=effort)
 
         if is_fresh and self._looks_stale_current_answer(answer):
             logger.info("stale_answer_detected question_len=%d — rerunning with web context", len(question))
@@ -2024,7 +2025,7 @@ class ChatService:
                             ),
                         }
                     )
-                    answer = self.llm.chat(messages=stale_fix_messages, model=model)
+                    answer = self.llm.chat(messages=stale_fix_messages, model=model, effort=effort)
             else:
                 stale_fix_messages = [{"role": "system", "content": system_prompt}]
                 stale_fix_messages.extend(self._trim_history(effective_history))
@@ -2046,7 +2047,7 @@ class ChatService:
                         ),
                     }
                 )
-                answer = self.llm.chat(messages=stale_fix_messages, model=model)
+                answer = self.llm.chat(messages=stale_fix_messages, model=model, effort=effort)
 
         if self._needs_market_context(question):
             forced = self._market_answer_fallback(market_context=market_context, web_results=web_results, requested_symbols=self._extract_symbols_from_question(question))
@@ -2060,11 +2061,11 @@ class ChatService:
             self.history.append({"role": "assistant", "content": answer})
         return answer, hits, web_results, updated_profile
 
-    def _stream_reply(self, messages: list[dict], model: str | None):
+    def _stream_reply(self, messages: list[dict], model: str | None, effort: str | None = None):
         """Yields the reply's tokens as they arrive and returns the whole reply."""
         streamed: list[str] = []
         try:
-            for token in self.llm.chat_stream(messages=messages, model=model):
+            for token in self.llm.chat_stream(messages=messages, model=model, effort=effort):
                 streamed.append(token)
                 yield ("token", token)
             answer = "".join(streamed).strip()
@@ -2077,7 +2078,7 @@ class ChatService:
             # which sends an SSE error event. Non-LLM exceptions propagate unchanged.
             if streamed or type(exc) not in (LLMError, LLMEmptyResponse):
                 raise
-            answer = self.llm.chat(messages=messages, model=model)
+            answer = self.llm.chat(messages=messages, model=model, effort=effort)
             yield ("replace", answer)
         return answer
 
@@ -2085,7 +2086,7 @@ class ChatService:
                    user_timezone=None, user_utc_offset_minutes=None,
                    user_location_label=None, user_profile=None, uploaded_file_context=None,
                    workspace_context=None,
-                   model=None, sources_only=False, project_instructions=None):
+                   model=None, sources_only=False, project_instructions=None, effort=None):
         normalized_question = question.strip().lower()
         if normalized_question in ACK_MESSAGES:
             short_reply = "Okay."
@@ -2101,7 +2102,7 @@ class ChatService:
             answer = NO_SOURCES_ANSWER
             if sources:
                 recent = self._trim_history(history if history is not None else self.history)
-                answer = yield from self._stream_reply(build_messages(question, recent, sources, project_instructions), model)
+                answer = yield from self._stream_reply(build_messages(question, recent, sources, project_instructions), model, effort)
                 answer = self._normalize_response_punctuation(answer)
             if history is None:
                 self.history.append({"role": "user", "content": question})
@@ -2150,12 +2151,12 @@ class ChatService:
         ) if s_fresh and _effective_web and not live else ""
         # Prompt order: live web context closest to question for maximum grounding weight.
         messages.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+note_blk+weather_ctx+market_ctx+news_ctx+web_ctx+anti_r+anti_s+no_live_push_s+"User question:\n"+question})
-        answer = yield from self._stream_reply(messages, model)
+        answer = yield from self._stream_reply(messages, model, effort)
         if self._looks_like_notes_refusal(answer):
             fbk = [{"role": "system", "content": system_prompt}]
             fbk.extend(self._trim_history(eff_h))
             fbk.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+weather_ctx+market_ctx+news_ctx+web_ctx+"Question: "+question+"\n\n"+self._live_only_instruction(s_fresh)})
-            answer = self.llm.chat(messages=fbk, model=model)
+            answer = self.llm.chat(messages=fbk, model=model, effort=effort)
             yield ("replace", answer)
 
         # Universal refusal guard: if the model produced a live-retrieval refusal, regenerate once.
@@ -2164,7 +2165,7 @@ class ChatService:
             regen = [{"role": "system", "content": system_prompt}]
             regen.extend(self._trim_history(eff_h))
             regen.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+weather_ctx+market_ctx+news_ctx+web_ctx+"Question: "+question+"\n\nGive a direct, concrete, useful answer. Do not say you cannot access real-time or live data. "+self._live_only_instruction(s_fresh)})
-            answer = self.llm.chat(messages=regen, model=model)
+            answer = self.llm.chat(messages=regen, model=model, effort=effort)
             yield ("replace", answer)
         if s_fresh and self._looks_stale_current_answer(answer):
             logger.info("stale_answer_detected_stream question_len=%d — rerunning with web context", len(question))
@@ -2175,13 +2176,13 @@ class ChatService:
                     sf = [{"role": "system", "content": system_prompt}]
                     sf.extend(self._trim_history(eff_h))
                     sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+web_ctx+"Question: "+question+"\n\n"+self._live_only_instruction(s_fresh)})
-                    answer = self.llm.chat(messages=sf, model=model)
+                    answer = self.llm.chat(messages=sf, model=model, effort=effort)
                 yield ("replace", answer)
             else:
                 sf = [{"role": "system", "content": system_prompt}]
                 sf.extend(self._trim_history(eff_h))
                 sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+weather_ctx+market_ctx+news_ctx+web_ctx+"Question: "+question+"\n\nRewrite your answer using the LIVE WEB RESULTS above as the primary source. Do not use training memory for current facts. Do not mention training cutoff dates."})
-                answer = self.llm.chat(messages=sf, model=model)
+                answer = self.llm.chat(messages=sf, model=model, effort=effort)
                 yield ("replace", answer)
         if self._needs_market_context(question):
             forced = self._market_answer_fallback(market_context=market_ctx, web_results=web_results, requested_symbols=self._extract_symbols_from_question(question))

@@ -53,7 +53,7 @@ from .core.config import (
     WEB_SEARCH_PROVIDER,
     WEB_SEARCH_PROVIDER_PRIORITY,
 )
-from .core.llm_wrapper import IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper
+from .core.llm_wrapper import DEFAULT_EFFORT, IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper, thinking_tokens
 from .core.dependencies import Dependencies, read_dependencies
 from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
@@ -382,6 +382,19 @@ def _resolve_model(requested: str | None) -> str:
     return name
 
 
+def _has_efforts() -> bool:
+    return LLM_SETTINGS.local_only and llm.has_efforts
+
+
+def _resolve_effort(requested: str | None) -> str | None:
+    """How much the model thinks about this message. Whether the model has that level is checked when it is called."""
+    if _has_efforts():
+        return (requested or "").strip() or DEFAULT_EFFORT
+    if requested:
+        raise HTTPException(status_code=400, detail="Effort levels are only available with a local model in local-only mode.")
+    return None
+
+
 def _sse_error(detail: str, status: int, partial: bool) -> str:
     return f"event: error\ndata: {json.dumps({'detail': detail, 'status': status, 'partial': partial})}\n\n"
 
@@ -396,6 +409,7 @@ class ChatRequest(BaseModel):
     user_utc_offset_minutes: int | None = None
     user_location_label: str | None = None
     model: str | None = None
+    effort: str | None = Field(default=None, max_length=20)  # how much a local model thinks. None: its default
 
 
 class ChatResponse(BaseModel):
@@ -934,6 +948,11 @@ def _check_local_request(request: Request) -> None:
 _local_stores: dict[int, LocalStore] = {}
 
 
+# By chat: (folder, what the agent had read when it had to wait for the user). Only in memory, and without the contents of files.
+_carried: dict[str, tuple[str, list[dict]]] = {}
+MAX_CARRIED_CHATS = 50
+
+
 def _local_store() -> LocalStore:
     """Made on first use, so its tables never exist in a hosted database."""
     found = _local_stores.get(id(storage.db))
@@ -974,9 +993,12 @@ def _open_local_folder(
 
 def _ask_local_agent(
     folder: Workspace, conversation_id: str, workspace: dict, history: list[dict], memory_context: str, files_text: str, question: str, model: str,
-    signal: StopSignal | None = None,
+    signal: StopSignal | None = None, effort: str | None = None,
 ) -> Generator[tuple[str, object], None, None]:
     store = _local_store()
+    root, carried = _carried.get(conversation_id, ("", []))
+    if root != str(folder.root):
+        carried = []
     runner = _command_runner(folder, str(workspace["id"]), conversation_id)
     git = find_repo(folder)
     connection = store.get_github(str(workspace["id"]), str(folder.root)) if git else None
@@ -995,8 +1017,9 @@ def _ask_local_agent(
         has_git=git is not None,
         has_github=github is not None,
         earlier_git=store.list_git_actions(conversation_id),
+        goes_on=bool(carried),
     )
-    return run_agent(llm, folder, messages, model, runner, signal, git, github)
+    return run_agent(llm, folder, messages, model, runner, signal, git, github, effort, carried)
 
 
 def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) -> CommandRunner | None:
@@ -1018,6 +1041,11 @@ def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversat
     if not folder:
         return None
     _local_store()  # its tables must exist before the transaction starts
+    _carried.pop(conversation_id, None)
+    if result["carry"]:
+        _carried[conversation_id] = (str(folder.root), result["carry"])
+        while len(_carried) > MAX_CARRIED_CHATS:
+            _carried.pop(next(iter(_carried)))
     return lambda conn, message_id: LocalStore.add_turn(
         conn, str(workspace["id"]), conversation_id, message_id, str(folder.root), result["steps"], result["changes"], result["commands"],
         result["git_actions"],
@@ -1931,6 +1959,7 @@ def delete_conversation(conversation_id: str, request: Request) -> dict:
         raise HTTPException(status_code=404, detail="Conversation not found or already deleted.")
     if LLM_SETTINGS.local_only and workspace_id:
         _local_store().forget_conversation(conversation_id)
+        _carried.pop(conversation_id, None)
     return {"deleted": True, "conversation_id": conversation_id}
 
 
@@ -2069,20 +2098,30 @@ def _resolve_chat_scope(user: dict | None, conversation_id: str | None, workspac
     return conversation_id, resolved_workspace
 
 
+def _efforts(model: str) -> tuple[tuple[str, ...], str | None]:
+    try:
+        return llm.efforts(model)
+    except LLMError:
+        return (), None  # the menu of models still works
+
+
 @app.get("/models")
 def list_models() -> dict:
     try:
         models = llm.list_models()
+        found = {model: _efforts(model) for model in models} if _has_efforts() else {}
     except LLMError as exc:
         raise _llm_http_error(exc) from exc
     default = DEFAULT_MODEL
     if default not in models and f"{default}:latest" in models:
         default = f"{default}:latest"  # Ollama lists untagged names as ":latest"
+    efforts = {model: {"levels": levels, "default": usual} for model, (levels, usual) in found.items() if levels}
     return {
         "models": models,
         "default": default,
         "provider": llm.provider,
         "local_only": LLM_SETTINGS.local_only,
+        **({"efforts": efforts} if _has_efforts() else {}),
     }
 
 
@@ -2095,6 +2134,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
 
     # Validate and resolve model selection.
     active_model = _resolve_model(chat_request.model)
+    effort = _resolve_effort(chat_request.effort)
 
     sanitized_message = _sanitize_chat_message(chat_request.message)
     if not sanitized_message:
@@ -2123,7 +2163,8 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
 
     known_profile = _known_profile(user, conversation_id)
     sources_only, history, memory_context, files = _load_prompt_context(
-        chat_request, user, workspace, conversation_id, sanitized_message, known_profile, TOOL_TOKENS if folder else 0
+        chat_request, user, workspace, conversation_id, sanitized_message, known_profile,
+        (TOOL_TOKENS if folder else 0) + (thinking_tokens(LLM_SETTINGS.ollama_num_ctx) if effort not in (None, "off") else 0),
     )
 
     raw_message = sanitized_message
@@ -2181,7 +2222,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
     try:
         agent = None
         if folder:
-            events = _ask_local_agent(folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model)
+            events = _ask_local_agent(folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, effort=effort)
             agent = next(data for kind, data in events if kind == "done")
             answer, hits, web_results = agent["answer"], [], []
         else:
@@ -2198,6 +2239,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
                 model=active_model,
                 sources_only=sources_only,
                 project_instructions=workspace["instructions"] if workspace else None,
+                effort=effort,
             )
     except LLMError as exc:
         logger.warning("chat_llm_error type=%s status=%s", type(exc).__name__, exc.status_code)
@@ -2265,6 +2307,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
     if not chat_rate_limiter.allow(client_key):
         raise HTTPException(status_code=429, detail="Too many chat requests. Please wait a moment.")
     active_model = _resolve_model(chat_request.model)
+    effort = _resolve_effort(chat_request.effort)
     if not sanitized_message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
     conversation_id, workspace = _resolve_chat_scope(user, chat_request.conversation_id, chat_request.workspace_id)
@@ -2288,7 +2331,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
     _record_prompt(user, active_model, sanitized_message)
     known_profile = _known_profile(user, conversation_id)
     sources_only, history, memory_context, files = _load_prompt_context(
-        chat_request, user, workspace, conversation_id, sanitized_message, known_profile, TOOL_TOKENS if folder else 0
+        chat_request, user, workspace, conversation_id, sanitized_message, known_profile,
+        (TOOL_TOKENS if folder else 0) + (thinking_tokens(LLM_SETTINGS.ollama_num_ctx) if effort not in (None, "off") else 0),
     )
 
     chat_request.conversation_id = conversation_id
@@ -2309,7 +2353,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 _agent_runs[run_id] = (str(workspace["id"]), signal)
             yield f"event: meta\ndata: {json.dumps(meta)}\n\n"
             for event_type, event_data in _ask_local_agent(
-                folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, signal
+                folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, signal, effort
             ) if folder else chat_service.ask_stream(
                 question=sanitized_message,
                 history=history,
@@ -2323,6 +2367,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 model=active_model,
                 sources_only=sources_only,
                 project_instructions=workspace["instructions"] if workspace else None,
+                effort=effort,
             ):
                 if event_type == "token":
                     sent_content = True

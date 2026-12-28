@@ -720,7 +720,7 @@ def test_selected_model_reaches_the_backend(client, make_user, monkeypatch):
     from gpt_project import api
 
     seen = []
-    monkeypatch.setattr(api.llm._backend, "chat", lambda m, t, n, model: seen.append(model) or "ok")
+    monkeypatch.setattr(api.llm._backend, "chat", lambda m, t, n, model, **_: seen.append(model) or "ok")
     resp = client.post("/chat", json={"message": "hello", "model": "llama3.2:latest"}, headers=make_user()["headers"])
     assert resp.status_code == 200
     # Answer AND title generation: a title must not load a second model.

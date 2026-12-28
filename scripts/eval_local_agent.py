@@ -212,7 +212,10 @@ def compare(old: dict, new: dict) -> list[str]:
         return [f"Not compared with {old['started']}: the tasks have changed since."]
     if not both:
         return [f"Not compared with {old['started']}: no task is in both."]
-    changed = [key for key in ("commit", "model", "model_digest", "ollama", "prompt", "context") if old["setup"].get(key) != new["setup"].get(key)]
+    setups = [{"effort": "off", **report["setup"]} for report in (old, new)]  # before there was a choice, it was off
+    changed = [key for key in ("commit", "model", "model_digest", "effort", "ollama", "prompt", "context") if setups[0].get(key) != setups[1].get(key)]
+    if "effort" in changed:
+        changed[changed.index("effort")] = f"effort ({setups[0]['effort']} → {setups[1]['effort']})"
     lines = [f"Compared with {old['started']}. Different since then: {', '.join(changed) or 'nothing that is recorded'}.", ""]
     lines += ["| Task | Passed | Steps per run | Tool errors per run | Seconds per run |", "| --- | --- | --- | --- | --- |"]
 
@@ -234,7 +237,7 @@ def render(report: dict, old: dict | None = None) -> str:
     lines = [f"# Local agent evaluation, {report['started']}", "", f"**{rate}**, {summary['steps']} steps, {summary['tool_errors']} tool errors, {summary['seconds']:.0f} s.", ""]
     if summary["not_graded"]:
         lines += [f"**{summary['not_graded']} could not be graded** and don't count.", ""]
-    lines += [f"Model {setup['model']} ({setup['model_digest']}), context {setup['context']}, commit {setup['commit']}, prompt {setup['prompt']}, tasks version {setup['tasks_version']}.", ""]
+    lines += [f"Model {setup['model']} ({setup['model_digest']}), effort {setup.get('effort', 'off')}, context {setup['context']}, commit {setup['commit']}, prompt {setup['prompt']}, tasks version {setup['tasks_version']}.", ""]
     lines += ["| Task | Result | Steps | Tool errors | Commands (failed) | Seconds | Why it failed |", "| --- | --- | --- | --- | --- | --- | --- |"]
     for r in results:
         why = r["error"] if r["status"] == "error" else "; ".join(dict.fromkeys(f"{FAILURES[p['kind']]}: {p['detail']}" for p in r["problems"]))
@@ -343,7 +346,7 @@ class User:
     """Works with the app through its web interface, as the page does."""
 
     def __init__(self, client, api):
-        self.client, self.api = client, api
+        self.client, self.api, self.effort = client, api, None
         self.model_messages: list[dict] = []
         original = api.llm.chat_tools
 
@@ -362,7 +365,7 @@ class User:
 
     def ask(self, message: str, **where) -> dict:
         kind, data = "", {}
-        with self.client.stream("POST", "/chat/stream", json={"message": message, **where}) as response:
+        with self.client.stream("POST", "/chat/stream", json={"message": message, "effort": self.effort, **where}) as response:
             if response.status_code != 200:
                 raise CannotGrade(f"chat: {response.read().decode()[:300]}")
             for block in "".join(response.iter_text()).strip().split("\n\n"):
@@ -503,7 +506,7 @@ def evaluate(user: User, hub: FakeGitHub, task: Task, run: int, solve: bool = Fa
     return result, {"task": task.name, "run": run, "turns": turns, "model_messages": transcripts}
 
 
-def describe_setup(api, runs: int) -> dict:
+def describe_setup(api, runs: int, effort: str = "off") -> dict:
     import httpx
 
     from gpt_project.core import local_agent
@@ -518,6 +521,7 @@ def describe_setup(api, runs: int) -> dict:
         "model": api.llm.model,
         "model_digest": next((m["digest"][:12] for m in listed if m["name"] == api.llm.model), "unknown"),
         "ollama": httpx.get(f"{settings.ollama_base_url}/api/version", trust_env=False, timeout=10).json()["version"],
+        "effort": effort,
         "context": settings.ollama_num_ctx,
         "commit": git(ROOT, "rev-parse", "--short", "HEAD") + (" + changes" if changed else ""),
         "prompt": hashlib.sha256(prompt.encode()).hexdigest()[:12],  # of the instructions and tool descriptions
@@ -531,6 +535,7 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=1, help="how often to do each task")
     parser.add_argument("--tasks", help=f"comma-separated: {', '.join(task.name for task in TASKS)}")
     parser.add_argument("--compare", metavar="RESULT", help="a results folder to compare with (default: the newest one)")
+    parser.add_argument("--effort", help="how much the model thinks, for example off, low, high or xhigh (default: the model's own)")
     parser.add_argument("--check-tasks", action="store_true", help="grade the reference solutions, without the model")
     args = parser.parse_args()
     names = args.tasks.split(",") if args.tasks else [task.name for task in TASKS]
@@ -553,7 +558,12 @@ def main() -> int:
         hub = FakeGitHub(Path(name).resolve())
         hub.install(local_github)
         user = User(client, api)
-        report = {"started": started.strftime("%Y-%m-%d %H:%M:%S"), "finished": False, "setup": describe_setup(api, args.runs), "summary": summarize([]), "results": results}
+        if not args.check_tasks:
+            levels, usual = api.llm.efforts()
+            user.effort = args.effort or usual
+            if user.effort and user.effort not in levels:
+                parser.error(f"{api.llm.model} has no effort level {user.effort}. It has: {', '.join(levels) or 'none'}")
+        report = {"started": started.strftime("%Y-%m-%d %H:%M:%S"), "finished": False, "setup": describe_setup(api, args.runs, user.effort or "off"), "summary": summarize([]), "results": results}
         for run in range(1, args.runs + 1):
             for task in tasks:
                 print(f"\n== {task.name} ({run}/{args.runs})", flush=True)
