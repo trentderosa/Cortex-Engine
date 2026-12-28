@@ -248,13 +248,18 @@ class Workspace:
     def export(self, target: Path) -> int:
         """Copy everything that may be shown into the empty folder target, for the sandbox. Returns how many files had to be left out."""
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        files = size = left_out = 0
-        for number, (entry, is_dir) in enumerate(self._walk(self.root, limit=None)):
+        too_large = WorkspaceError(
+            f"This folder is too large to copy into the sandbox (the limits are {MAX_COPY_FILES:,} files and {MAX_COPY_BYTES // 1_000_000} MB)."
+        )
+        files = folders = size = left_out = 0
+        for entry, is_dir in self._walk(self.root, limit=None):
+            folders, files = folders + is_dir, files + (not is_dir)
+            if max(folders, files) > MAX_COPY_FILES:
+                raise too_large
             to = target / Path(entry.path).relative_to(self.root)
-            if is_dir and number < 2 * MAX_COPY_FILES:
+            if is_dir:
                 to.mkdir()
                 continue
-            files += 1
             try:
                 with open(os.open(entry.path, flags), "rb") as source:
                     info = os.fstat(source.fileno())
@@ -262,11 +267,8 @@ class Workspace:
                         left_out += 1
                         continue
                     size += info.st_size
-                    if is_dir or files > MAX_COPY_FILES or size > MAX_COPY_BYTES:
-                        raise WorkspaceError(
-                            f"This folder is too large to copy into the sandbox (the limits are {MAX_COPY_FILES:,} files and"
-                            f" {MAX_COPY_BYTES // 1_000_000} MB)."
-                        )
+                    if size > MAX_COPY_BYTES:
+                        raise too_large
                     with open(to, "xb") as copy:
                         shutil.copyfileobj(source, copy)
                     to.chmod(0o755 if info.st_mode & 0o100 else 0o644)

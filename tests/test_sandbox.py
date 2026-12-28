@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -155,9 +156,17 @@ def test_a_folder_that_is_too_large_is_refused_and_not_copied_in_part(tmp_path, 
     for name in "abc":
         (root / name).write_text("x")
     (tmp_path / "copy").mkdir()
+    if limit == "MAX_COPY_FILES":
+        (tmp_path / "folders").mkdir()
+        for name in "abc":
+            (tmp_path / "folders" / name).mkdir()
     monkeypatch.setattr(lw, limit, value)
     with pytest.raises(WorkspaceError, match="too large to copy"):
         Workspace(str(root)).export(tmp_path / "copy")
+    if limit == "MAX_COPY_FILES":
+        (tmp_path / "copy2").mkdir()
+        with pytest.raises(WorkspaceError, match="too large to copy"):
+            Workspace(str((tmp_path / "folders").resolve())).export(tmp_path / "copy2")
 
 
 # -- packages ---------------------------------------------------------------------------------------
@@ -203,12 +212,36 @@ def test_requirements_outside_the_folder_are_not_read(tmp_path):
 
 def test_the_npm_lock_is_only_used_when_it_is_public_and_complete(tmp_path):
     manifest = json.dumps({"dependencies": {"a": "1.0.0"}})
-    lock = {"packages": {"": {}, "node_modules/a": {"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}}}
+    lock = {"lockfileVersion": 3, "packages": {"": {}, "node_modules/a": {"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}}}
     names = {"package.json": manifest, "package-lock.json": json.dumps(lock)}
     assert packages(tmp_path, names).lock == json.dumps(lock)
-    lock["packages"]["node_modules/a"]["resolved"] = "https://elsewhere.example/a.tgz"
-    found = packages(tmp_path, {**names, "package-lock.json": json.dumps(lock)})
-    assert found.lock is None and "package-lock.json: not used" in found.left_out[0]
+    elsewhere = {"": {}, "node_modules/a": {"resolved": "https://elsewhere.example/a.tgz"}}
+    for changed in ({"packages": elsewhere}, {"packages": {}}, {"packages": {"": {}}}, {"lockfileVersion": 1}):
+        found = packages(tmp_path, {**names, "package-lock.json": json.dumps({**lock, **changed})})
+        assert found.lock is None and "package-lock.json: not used" in found.left_out[0]
+
+
+@pytest.mark.parametrize("line", ["a" + " " * 200_000 + "@", "x" * 900_000, "-r" + "=" * 900_000 + " x", "a" + " " * 290 + "@", "[" * 900_000])
+def test_hostile_package_files_do_not_hold_up_the_server(tmp_path, line):
+    started = time.monotonic()
+    files = {"requirements.txt": line, "pyproject.toml": f"[project]\ndependencies = [{json.dumps(line)}]", "package.json": json.dumps({"dependencies": {line: line}})}
+    found = packages(tmp_path, files)
+    assert found.python == ["pytest"] and len(json.dumps(found.describe())) < 2000
+    assert packages(tmp_path, {**files, "package.json": line, "pyproject.toml": "a = " + line}).python == ["pytest"]
+    assert time.monotonic() - started < 5
+
+
+def test_an_entry_can_not_smuggle_in_another_line(tmp_path):
+    entries = ["six; python_version>'1'\nextrapkg\n.", "a\rb", "a >=1\n", "ok\t>= 1"]
+    npm = {"a": "1\n2", "b": "1 || 2"}
+    found = packages(tmp_path, {"pyproject.toml": f"[project]\ndependencies = {json.dumps(entries)}", "package.json": json.dumps({"dependencies": npm})})
+    assert found.python == ["a >=1", "ok >= 1", "pytest"]  # spaces around an entry mean nothing
+    assert found.node["dependencies"] == {"b": "1 || 2"} and len(found.left_out) == 3
+
+
+def test_a_long_list_of_left_out_lines_is_cut(tmp_path):
+    left_out = packages(tmp_path, {"requirements.txt": "--x\n" * 80}).describe()["left_out"]
+    assert len(left_out) == 51 and left_out[-1] == "and 30 more"
 
 
 def test_broken_or_missing_files_still_give_a_usable_sandbox(tmp_path):
@@ -218,7 +251,7 @@ def test_broken_or_missing_files_still_give_a_usable_sandbox(tmp_path):
 
 
 def test_setup_installs_without_running_package_code_and_sees_only_the_list(tool):
-    volume = Sandbox().set_up(Dependencies(python=["six"], node={"dependencies": {"a": "1"}}, lock="{}"))
+    volume = Sandbox().set_up(Dependencies(python=["six"], node={"dependencies": {"a": "1"}}, lock="{}"), "me")
     python, node, *checks = tool.runs
     assert "--only-binary=:all:" in python[python.index("-c") + 1] and "npm ci --ignore-scripts" in node[node.index("-c") + 1]
     assert tool.seen[0] == {"requirements.txt": "six\n"} and set(tool.seen[1]) == {"package.json", "package-lock.json"}
@@ -229,7 +262,7 @@ def test_setup_installs_without_running_package_code_and_sees_only_the_list(tool
 def test_a_failed_setup_explains_and_leaves_no_volume(tool):
     tool.does(output="ERROR: No matching distribution found for nope\n", code=1)
     with pytest.raises(SandboxError, match="No matching distribution"):
-        Sandbox().set_up(Dependencies(python=["nope"]))
+        Sandbox().set_up(Dependencies(python=["nope"]), "me")
     (created,) = [c[-1] for c in tool.calls if c[:2] == ["volume", "create"]]
     assert tool.calls[-1] == ["volume", "delete", created]
 
@@ -237,6 +270,24 @@ def test_a_failed_setup_explains_and_leaves_no_volume(tool):
 def test_only_our_own_volumes_are_ever_removed(tool):
     Sandbox().remove("someone-elses")
     assert tool.calls == []
+
+
+def test_a_volume_that_can_not_be_removed_is_reported(tool):
+    tool.does(fails=["volume delete"])
+    with pytest.raises(SandboxError, match="could not be removed"):
+        Sandbox().remove(sb.NAME + "x")
+
+
+def test_a_sweep_removes_only_this_databases_forgotten_volumes(tool):
+    def volume(name, owner):
+        return {"id": name, "configuration": {"name": name, "labels": {sb.OWNER_LABEL: owner} if owner else {}}}
+
+    listed = [volume(sb.NAME + "used", "me"), volume(sb.NAME + "forgotten", "me"), volume(sb.NAME + "theirs", "other"), volume("data", None), volume("mine", "me")]
+    tool.does(volumes=listed)
+    Sandbox().sweep("me", {sb.NAME + "used"})
+    assert [c[-1] for c in tool.calls if c[:2] == ["volume", "delete"]] == [sb.NAME + "forgotten"]
+    tool.does(volumes="nonsense")
+    Sandbox().sweep("me", set())
 
 
 # -- the endpoints ----------------------------------------------------------------------------------
@@ -302,6 +353,8 @@ def test_a_failed_setup_keeps_the_old_sandbox(tool, local, owner, project, url):
     response = set_up(local, owner, url)
     assert response.status_code == 502 and "no such package" in response.json()["detail"]
     assert api._local_store().get_sandbox(project) == before
+    owner_id, known = api._local_store().owner()
+    assert api._local_store().owner() == (owner_id, known) and before["volume"] in known
     assert api._installing.acquire(blocking=False)
     try:
         assert "already being set up" in set_up(local, owner, url).json()["detail"]

@@ -3,6 +3,7 @@
 These tables are created the first time local-only mode uses them. A hosted database never gets them.
 """
 import json
+import uuid
 from typing import Callable
 
 from .database import utc_timestamp
@@ -52,6 +53,8 @@ _TABLES = (
         fingerprint TEXT NOT NULL
     )
     """,
+    # One random name for this database, so that it only ever cleans up its own volumes.
+    "CREATE TABLE IF NOT EXISTS local_owner (id TEXT PRIMARY KEY)",
     """
     CREATE TABLE IF NOT EXISTS local_agent_steps (
         message_id INTEGER PRIMARY KEY,
@@ -86,6 +89,15 @@ class LocalStore:
         with self.db.connect() as conn:
             row = conn.execute("SELECT root, volume, fingerprint FROM local_sandboxes WHERE workspace_id = ?", (workspace_id,)).fetchone()
         return dict(row) if row else None
+
+    def owner(self) -> tuple[str, set[str]]:
+        """(a name for this database, the volumes it knows)"""
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT id FROM local_owner").fetchone()
+            if not row:
+                conn.execute("INSERT INTO local_owner (id) VALUES (?)", (uuid.uuid4().hex,))
+                row = conn.execute("SELECT id FROM local_owner").fetchone()
+            return row["id"], {r["volume"] for r in conn.execute("SELECT volume FROM local_sandboxes").fetchall()}
 
     def set_sandbox(self, workspace_id: str, sandbox: dict | None) -> None:
         with self.db.connect() as conn:

@@ -28,6 +28,7 @@ SETUP_SECONDS = 600
 GRACE_SECONDS = 20  # for starting and stopping the VM, on top of a command's own time
 LIMITS = ("--cpus", "4", "--memory", "4g", "--ulimit", "nproc=256:256", "--ulimit", "nofile=4096:4096")
 NAME = "cortex-sandbox-"  # every container and volume of ours; nothing else is ever touched
+OWNER_LABEL = "cortex-engine"
 _UNSAFE_OUTPUT = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # "$0" is a token, printed once the copy is in place: without it in the output, the command itself never ran.
 _RUN = (
@@ -89,15 +90,15 @@ class Sandbox:
         return Result(137 if code is None else code, timed_out, round(took, 1), output, cut)
 
     # -- packages ------------------------------------------------------------------------------
-    def set_up(self, wanted: Dependencies) -> str:
-        """Download what is needed into a new volume, and return its name. Leaves no volume behind if it fails."""
+    def set_up(self, wanted: Dependencies, owner: str) -> str:
+        """Download what is needed into a new volume, and return its name. owner: whose volume it is, see sweep()."""
         self._start_service()
         for kind in wanted.kinds:
             if not self._has_image(IMAGES[kind]):
                 pull = ["image", "pull", "--progress", "none", IMAGES[kind]]
                 self._must(pull, f"The {kind} image could not be downloaded", SETUP_SECONDS)
         volume = NAME + uuid.uuid4().hex[:12]
-        create = ["volume", "create", "--label", "app=cortex-engine", "-s", "10G", volume]
+        create = ["volume", "create", "--label", f"{OWNER_LABEL}={owner}", "-s", "10G", volume]
         self._must(create, "The sandbox's storage could not be created")
         try:
             for kind in wanted.kinds:
@@ -108,7 +109,10 @@ class Sandbox:
                         raise SandboxError("The sandbox was installed but does not start.")
             return volume
         except BaseException:
-            self.remove(volume)
+            try:
+                self.remove(volume)
+            except SandboxError:
+                pass  # the next sweep() gets it
             raise
 
     def _install(self, kind: str, wanted: Dependencies, volume: str) -> None:
@@ -146,7 +150,22 @@ class Sandbox:
 
     def remove(self, volume: str) -> None:
         if volume.startswith(NAME):
-            self._call(["volume", "delete", volume])
+            self._start_service()
+            self._must(["volume", "delete", volume], "The old sandbox could not be removed")
+
+    def sweep(self, owner: str, keep: set[str]) -> None:
+        """Remove volumes of this owner that are not in use, for example after a crash. Other Cortex databases have their own."""
+        self._start_service()
+        try:
+            volumes = [v.get("configuration", v) for v in json.loads(self._call(["volume", "list", "--format", "json"]).stdout)]
+            left = [v["name"] for v in volumes if (v.get("labels") or {}).get(OWNER_LABEL) == owner and v["name"] not in keep]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return
+        for volume in left:
+            try:
+                self.remove(volume)
+            except SandboxError:
+                pass
 
     # -- the container tool --------------------------------------------------------------------
     def _run_container(self, args: list[str], seconds: float, token: str) -> tuple[int | None, str, bool, float]:

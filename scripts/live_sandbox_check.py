@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gpt_project.core.dependencies import read_dependencies  # noqa: E402
 from gpt_project.core.local_workspace import Workspace  # noqa: E402
-from gpt_project.core.sandbox import MAX_OUTPUT_BYTES, NAME, Sandbox  # noqa: E402
+from gpt_project.core.sandbox import MAX_OUTPUT_BYTES, Sandbox  # noqa: E402
 
 FILES = {
     "requirements.txt": "attrs>=23\n",
@@ -45,6 +45,9 @@ FORK = "import os, time\nn = 0\ntry:\n    while n < 5000:\n        if os.fork() 
 STUBBORN = "import signal, time\nfor s in (1, 2, 15): signal.signal(s, signal.SIG_IGN)\ntime.sleep(60)"
 
 
+OWNER = f"live-check-{os.getpid()}"
+
+
 def main() -> int:
     sandbox, failures = Sandbox(), []
     source = Path(tempfile.mkdtemp(prefix="cortex_sandbox_project_")).resolve()
@@ -55,7 +58,9 @@ def main() -> int:
     folder = Workspace(str(source))
     assert folder.export(copy) == 0
     started = time.monotonic()
-    volume = sandbox.set_up(read_dependencies(folder))
+    volume = sandbox.set_up(read_dependencies(folder), OWNER)
+    forgotten = sandbox.set_up(read_dependencies(Workspace(str(copy))), OWNER)
+    sandbox.sweep(OWNER, {volume})
     print(f"Set up in {time.monotonic() - started:.0f} s.")
     checks = {
         "pytest finds the package and the code": (["pytest", "-q"], 30, lambda r: r.exit_code == 0 and "1 passed" in r.output),
@@ -88,7 +93,7 @@ def main() -> int:
         failures.append("the project folder was changed")
     left = subprocess.run([sandbox.cli, "list", "--all", "--quiet"], capture_output=True, text=True).stdout.split()
     left += subprocess.run([sandbox.cli, "volume", "list", "--quiet"], capture_output=True, text=True).stdout.split()
-    if volume in left or [name for name in left if name.startswith(NAME)]:
+    if {volume, forgotten} & set(left):
         failures.append(f"left behind: {left}")
     print("\nAll checks passed." if not failures else f"\nFAILED: {failures}")
     return 1 if failures else 0

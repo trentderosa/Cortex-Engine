@@ -28,5 +28,7 @@ if args[0] == "run":
     sys.stdout.flush()
     time.sleep(what.get("sleep", 0))
     sys.exit(what.get("code", 0))
+if command == "volume list":
+    print(json.dumps(does.get("volumes", [])))
 if args[0] == "kill":
     os.kill(int((here / args[1]).read_text()), signal.SIGKILL)

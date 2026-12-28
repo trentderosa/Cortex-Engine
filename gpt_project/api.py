@@ -2549,9 +2549,11 @@ def set_up_sandbox(workspace_id: str, body: SandboxRequest, request: Request) ->
     if not _installing.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="A sandbox is already being set up. Wait until it is done.")
     try:
-        volume = Sandbox().set_up(wanted)
+        owner, known = _local_store().owner()
+        Sandbox().sweep(owner, known)
+        volume = Sandbox().set_up(wanted, owner)
         root = str(folder.root)
-        if _local_store().get_folder(workspace_id) != root:
+        if _local_store().get_folder(workspace_id) != root:  # the next sweep removes the volume if this doesn't
             Sandbox().remove(volume)
             raise SandboxError("Another folder was attached meanwhile, so nothing was kept.")
         _remove_sandbox(workspace_id)

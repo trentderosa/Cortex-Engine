@@ -504,7 +504,11 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
   10,000 files and 200 MB, otherwise refused. OneDrive files that are only online are left out and counted.
 - "Set up sandbox" in the project panel: `GET /workspaces/{id}/sandbox` shows the packages and starts nothing, `POST` installs exactly that list
   (by fingerprint), `DELETE` removes it. Packages live in a volume per project (`local_sandboxes`), mounted read-only for commands. A new setup,
-  another folder or detaching removes the old volume.
+  another folder or detaching removes the old volume. Volumes carry a label with this database's random name (`local_owner`), and each setup
+  first removes forgotten ones with that label, for example after a crash. Never remove by name prefix alone: another Cortex database (a live
+  check, for example) has volumes too.
+- Package files are untrusted: entries over 300 characters or with line breaks are left out before any pattern runs (found in review: one long
+  line could hold up the whole server, and a line break could add a package that was not shown).
 - Only names and versions from PyPI and npm are taken over. Addresses, options and local paths are left out and listed. Python packages must
   be ready-made wheels and npm install scripts are off, so no package code runs while there is internet. Not supported: Poetry's own lists,
   npm workspaces, packages that only exist as source.
@@ -581,7 +585,7 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 
 ## Changelog (newest first)
 
-- **2026-12-27 (u)**: Sandbox for commands (Apple `container`) and "Set up sandbox". Suite **1,202 passed** (SQLite and Postgres). See section 0.15.
+- **2026-12-27 (u)**: Sandbox for commands (Apple `container`) and "Set up sandbox". Suite **1,211 passed** (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (t)**: Undo for approved changes; sandbox trial for Phase 2 passed. Suite **1,173 passed** (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (s)**: Pivot to Local Cortex. Phase 1: a project folder with a read/search/propose agent and approval cards, local mode only.
   Suite **1,154 passed** (SQLite and Postgres). See section 0.14.

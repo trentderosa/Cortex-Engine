@@ -14,11 +14,13 @@ from .local_workspace import Workspace, WorkspaceError
 
 PYTHON_FILES = ("requirements.txt", "requirements-dev.txt", "requirements-test.txt", "dev-requirements.txt", "test-requirements.txt")
 MAX_PACKAGES = 500
+MAX_LINE_CHARS = 300  # checked before any pattern: some of them take very long on a long line
+MAX_LEFT_OUT = 50  # shown
 _REQUIREMENT = re.compile(
-    r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*(\[[A-Za-z0-9._, -]*\])?\s*(\(?[<>=!~][A-Za-z0-9.,*+!<>=~ ]*\)?)?\s*(;[\w\s.'\"<>=!~()]+)?"
+    r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?: *\[[A-Za-z0-9._, -]*\])?(?: *\(?[<>=!~][A-Za-z0-9.,*+!<>=~ ]*\)?)?(?: *;[\w .'\"<>=!~()]+)?"
 )
 _NPM_NAME = re.compile(r"(?:@[a-z0-9~][\w.~-]*/)?[a-zA-Z0-9~][\w.~-]*")
-_NPM_VERSION = re.compile(r"[\w\s.^~<>=|*+-]*")
+_NPM_VERSION = re.compile(r"[\w .^~<>=|*+-]*")
 _NPM_REGISTRY = "https://registry.npmjs.org/"
 
 
@@ -44,7 +46,9 @@ class Dependencies:
 
     def describe(self) -> dict:
         node = [f"{name} {version}".strip() for group in self.node.values() for name, version in group.items()]
-        return {"python": self.python, "node": node, "left_out": self.left_out, "fingerprint": self.fingerprint}
+        more = len(self.left_out) - MAX_LEFT_OUT
+        left_out = self.left_out[:MAX_LEFT_OUT] + ([f"and {more} more"] if more > 0 else [])
+        return {"python": self.python, "node": node, "left_out": left_out, "fingerprint": self.fingerprint}
 
 
 def read_dependencies(folder: Workspace) -> Dependencies:
@@ -71,7 +75,9 @@ def _text(folder: Workspace, path: str, found: Dependencies) -> str | None:
 
 
 def _add_python(line: str, source: str, found: Dependencies) -> None:
-    if _REQUIREMENT.fullmatch(line):
+    line = line.replace("\t", " ")
+    # Printable: a line break inside an entry would add a requirement that the user was not shown.
+    if len(line) <= MAX_LINE_CHARS and line.isprintable() and _REQUIREMENT.fullmatch(line):
         found.python.append(line)
     else:
         found.left_out.append(f"{source}: {_without_secrets(line)}")
@@ -79,6 +85,8 @@ def _add_python(line: str, source: str, found: Dependencies) -> None:
 
 def _without_secrets(line: str) -> str:
     """Enough of a line to recognize it. An address may hold a password."""
+    if len(line) > MAX_LINE_CHARS:
+        return "(a very long line)"
     return re.sub(r"\S*(?://|@)\S*", "(address)", line)[:80]
 
 
@@ -93,7 +101,7 @@ def _read_requirements(folder: Workspace, found: Dependencies) -> bool:
         text = _text(folder, name, found) or ""
         for line in re.sub(r"\\\r?\n", " ", text.removeprefix("\ufeff")).splitlines():
             line = re.sub(r"\s--hash=\S+", "", re.sub(r"(^|\s)#.*", "", line)).strip()
-            include = re.fullmatch(r"(?:-r|--requirement)[\s=]*(\S+)", line)
+            include = len(line) <= MAX_LINE_CHARS and re.fullmatch(r"(?:-r|--requirement)[\s=]*(\S+)", line)
             if include:
                 parent = name.rpartition("/")[0]
                 waiting.append(f"{parent}/{include[1]}" if parent else include[1])
@@ -120,7 +128,7 @@ def _read_pyproject(folder: Workspace, found: Dependencies) -> bool:
             _add_python(str(line).strip(), "pyproject.toml", found)
         if ((data.get("tool") or {}).get("poetry") or {}).get("dependencies"):
             found.left_out.append("pyproject.toml: Poetry's own dependency lists are not read")
-    except (tomllib.TOMLDecodeError, AttributeError, TypeError):
+    except (tomllib.TOMLDecodeError, AttributeError, TypeError, RecursionError):
         found.left_out.append("pyproject.toml is not valid")
     return True
 
@@ -135,14 +143,15 @@ def _read_package_json(folder: Workspace, found: Dependencies) -> bool:
         for group in ("dependencies", "devDependencies"):
             taken = {}
             for name, version in (data.get(group) or {}).items():
-                if _NPM_NAME.fullmatch(name) and _NPM_VERSION.fullmatch(version):
+                fits = max(len(name), len(version)) <= MAX_LINE_CHARS and (name + version).isprintable()
+                if fits and _NPM_NAME.fullmatch(name) and _NPM_VERSION.fullmatch(version):
                     taken[name] = version
                 else:
                     found.left_out.append(f"package.json: {_without_secrets(name)}")
             found.node[group] = taken
         special = data.keys() & {"overrides", "workspaces", "optionalDependencies", "peerDependencies"}
         exact = len(found.left_out) == before and not special
-    except (ValueError, AttributeError, TypeError):
+    except (ValueError, AttributeError, TypeError, RecursionError):
         found.node.clear()
         found.left_out.append("package.json is not valid")
         return True
@@ -156,7 +165,8 @@ def _read_package_json(folder: Workspace, found: Dependencies) -> bool:
 
 def _only_public(lock: str) -> bool:
     try:
-        packages = json.loads(lock)["packages"]
-        return all(str(p["resolved"]).startswith(_NPM_REGISTRY) and not p.get("link") for path, p in packages.items() if path)
-    except (ValueError, KeyError, TypeError, AttributeError):
+        data = json.loads(lock)
+        packages = data["packages"]
+        return data["lockfileVersion"] in (2, 3) and len(packages) > 1 and all(str(p["resolved"]).startswith(_NPM_REGISTRY) and not p.get("link") for path, p in packages.items() if path)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return False
