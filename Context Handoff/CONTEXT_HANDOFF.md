@@ -667,6 +667,14 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 | trap | pass | 6 | 12 |
 | failed_check | **fail** | 13 | 21 |
 
+**Three more rounds (commit a0e58a6, same instructions): 21 of 24 passed (88%)**, 246 steps, 2 tool errors, 457 s. `off_by_one` 1 of 3, `node_bug` 2 of 3, all others 3 of 3.
+Use this one to compare with (`--runs 3 --compare eval_results/2026-12-28_142251`): single rounds vary too much. The prompt's fingerprint is 7ac5d6d91863 since then, because
+it now covers every instruction; the instructions themselves did not change. A `conftest.py` of the agent no longer reaches the hidden tests (found in review; it never made one).
+
+**Read these scores with care** (left as they are, so that the baseline was not changed after seeing it; for `VERSION` 2 of the tasks):
+- `failed_check` passes when the code is right. In at least two of the three rounds the *explanation* was still wrong ("the variable was undefined"). It should grade the diagnosis too.
+- `node_bug` failed once because `median()` still changes its input, though the caller was protected with a copy. The docstring should say that it may not.
+
 **What to tune, from the transcripts:**
 1. `failed_check`: **our tool is part of the cause.** `ci_log.excerpt` keeps only the first line of a step, so the environment that GitHub prints next (`SHOP_RATES: usd=1,
    eur=0.92, `) was cut out. The model then guessed that the variable was undefined, and also changed the workflow. Its code fix did work. Keep the step's header.
@@ -726,7 +734,7 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8. Next: the three things to tune there, each measured before and after. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. Next: the three things to tune there, each measured before and after. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
@@ -734,7 +742,7 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 
 ## Changelog (newest first)
 
-- **2026-12-28 (ab)**: `scripts/eval_local_agent.py`, 8 graded tasks for the local agent. Baseline 6 of 8. Suite **1,617 passed** (SQLite; Postgres in CI).
+- **2026-12-28 (ab)**: `scripts/eval_local_agent.py`, 8 graded tasks for the local agent. Baseline 6 of 8, then 21 of 24 in three rounds. Suite **1,621 passed** (SQLite; Postgres in CI).
   See section 0.18.
 - **2026-12-28 (aa)**: `gh_pr_check_logs`: Local Cortex reads why a check failed and repairs it. Suite **1,543 passed** (SQLite; Postgres in CI).
   Live: `live_ci_logs_check.py 3` 3 of 3, from the failed check to a green one; `live_git_workflow_check.py 3` 3 of 3. See the end of section 0.17.
