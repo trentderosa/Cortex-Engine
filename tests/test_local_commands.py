@@ -144,6 +144,35 @@ def test_two_versions_of_one_place_never_mix(tmp_path):
     ]
 
 
+def test_one_file_under_two_spellings_is_one_file(tmp_path):
+    (tmp_path / "m.py").write_text("a = 1\nb = 2\n")
+    if not (tmp_path / "M.py").exists():
+        pytest.skip("this disk tells m.py and M.py apart")
+    edits = [lc.Change("edit", "m.py", "b = 2", "b = 20", "r", ""), lc.Change("edit", "M.py", "a = 1", "a = 10", "r", "")]
+    assert lc._apply(tmp_path.resolve(), edits) == ["It ran with 2 waiting changes applied to the copy."]
+    assert (tmp_path / "m.py").read_text() == "a = 10\nb = 20\n"
+
+
+def test_new_files_that_exclude_each_other_do_not_stop_the_run(tmp_path):
+    news = [lc.Change("new", "pkg/mod.py", "", "x", "r", ""), lc.Change("new", "pkg", "", "y", "r", "")]
+    notes = lc._apply(tmp_path.resolve(), news)
+    assert notes[0].startswith("It ran with 1 waiting change ") and "not included: pkg/mod.py" in notes[1]
+
+
+def test_always_allow_does_not_reach_a_folder_attached_during_the_run(ready, local, owner, project, tmp_path, monkeypatch):  # noqa: F811
+    _, payload = ask(local, monkeypatch, owner, project, [TESTS], "Ok?")
+    (tmp_path / "other").mkdir()
+    run = lc.CommandRunner.run
+
+    def slow(self, command, proposed=None):
+        local.put(f"/workspaces/{project}/local-folder", json={"path": str(tmp_path / "other")}, headers=owner.headers)
+        return run(replace(self, volume=None), command, proposed)
+
+    monkeypatch.setattr(lc.CommandRunner, "run", slow)
+    assert settle(local, owner, payload["agent"]["commands"][0], "always").json()["status"] == "done"
+    assert api._local_store().list_allowed(project) == []
+
+
 def test_the_model_gets_the_output_of_the_command_that_ran_last(ready, local, owner, project, monkeypatch):  # noqa: F811
     _, payload = ask(local, monkeypatch, owner, project, [TESTS], "Ok?")
     chat_id, (first,) = payload["conversation_id"], payload["agent"]["commands"]

@@ -84,32 +84,35 @@ class CommandRunner:
 def _apply(copy: Path, changes: list[Change]) -> list[str]:
     """Put the waiting changes into the copy. Every place is looked up in the files as they are, so two versions of one never mix."""
     workspace = Workspace(str(copy))
-    chosen: dict[str, list[tuple[int, int, Change]]] = {}
+    chosen: dict[object, list[tuple[int, int, Change]]] = {}  # by file, not by path: m.py and M.py can be the same one
     replaced, failed = set(), set()
     for change in reversed(changes):  # the newest first: it counts where two are for the same place
-        taken = chosen.setdefault(change.path, [])
         try:
             workspace.prepare(change)
             start, end = workspace.position(change) if change.kind == "edit" else (0, 0)
-        except WorkspaceError:
+            file = (copy / change.path).stat().st_ino if change.kind == "edit" else change.path.casefold()
+        except (WorkspaceError, OSError):
             failed.add(change.path)
             continue
+        taken = chosen.setdefault(file, [])
         if any(change.kind == "new" or (start < other_end and other_start < end) for other_start, other_end, _ in taken):
             replaced.add(change.path)
             continue
         taken.append((start, end, change))
     applied = 0
-    for path, parts in chosen.items():
-        if not parts:
-            continue
-        if parts[0][2].kind == "new":
-            workspace.apply(parts[0][2])
-        else:
-            before = after = workspace.read_text(path)
-            for start, end, change in sorted(parts, key=lambda part: part[0], reverse=True):
-                after = after[:start] + change.new_text + after[end:]
-            workspace.write(Snapshot(path, before, after, []))
-        applied += len(parts)
+    for parts in chosen.values():
+        path = parts[0][2].path
+        try:
+            if parts[0][2].kind == "new":
+                workspace.apply(parts[0][2])
+            else:
+                before = after = workspace.read_text(path)
+                for start, end, change in sorted(parts, key=lambda part: part[0], reverse=True):
+                    after = after[:start] + change.new_text + after[end:]
+                workspace.write(Snapshot(path, before, after, []))
+            applied += len(parts)
+        except WorkspaceError:  # for example two new files, one of them named like the other's folder
+            failed.add(path)
     notes = [f"It ran with {applied} waiting change{'s' if applied != 1 else ''} applied to the copy."] if applied else []
     if replaced:
         notes.append(f"Older waiting changes for the same place were not included: {', '.join(sorted(replaced))}.")
