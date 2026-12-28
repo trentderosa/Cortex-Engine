@@ -178,7 +178,7 @@ def test_prompt_never_overflows_the_window(api_client, monkeypatch, endpoint):
     assert response.status_code == 200, response.text
     messages = next(m for m in sent if "User question:" in m[-1]["content"])
     total = sum(attachments.estimate_tokens(m["content"]) for m in messages)
-    assert 22_000 < total < 32_768 - 2_048 - 1_500
+    assert 18_000 < total < 32_768 - 2_048 - 1_500 - 4_096  # the model thinks too
     assert "[ONLY PART SHOWN" in messages[-1]["content"] and "[NOT SHOWN: " in messages[-1]["content"]
 
 

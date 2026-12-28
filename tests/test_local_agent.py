@@ -35,8 +35,10 @@ class Script:
     def __init__(self, *replies):
         self.replies = list(replies)
         self.seen = []
+        self.efforts = []
 
-    def chat_tools(self, messages, tools, max_tokens, model=None, stop=None):
+    def chat_tools(self, messages, tools, max_tokens, model=None, stop=None, effort=None):
+        self.efforts.append(effort)
         self.seen.append((json.loads(json.dumps(messages)), tools))
         reply = self.replies.pop(0)
         if callable(reply):  # something happens while the model works
@@ -251,7 +253,7 @@ def test_an_error_caused_by_stopping_is_not_shown_as_one(folder):
 
 def test_a_partly_written_answer_is_kept(folder):
     class Writer(Script):
-        def chat_tools(self, *args):
+        def chat_tools(self, *args, **named):
             yield "content", "The bug is "
             signal.stop()
             yield "content", "never shown"
@@ -837,3 +839,105 @@ def test_a_failed_turn_leaves_no_run_behind_and_other_chats_have_none(local, own
     assert chat(local, owner, workspace_id=project)[-1][0] == "error" and api._agent_runs == {}
     monkeypatch.setattr(api.chat_service, "ask_stream", lambda **_: iter([("done", {"answer": "Hi", "hits": [], "web_results": []})]))
     assert list(chat(local, owner)[0][1]) == ["conversation_id"]
+
+
+# -- thinking, and what is carried over ---------------------------------------------------------------------------------------------
+
+
+class Thinker(Script):
+    def chat_tools(self, *args, **named):
+        yield "thinking", "Let me see."
+        yield from super().chat_tools(*args, **named)
+
+
+def turn(folder, *replies, model=Script, **named):
+    model = model(*replies)
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+    events = list(run_agent(model, Workspace(str(folder)), messages, **named))
+    return model, events
+
+
+def test_thinking_goes_back_to_the_model_and_to_nobody_else(folder):
+    model, events = turn(folder, [call("list_files")], "Done.", model=Thinker, effort="high")
+    assert [m.get("thinking") for m in model.seen[1][0] if m["role"] == "assistant"] == ["Let me see."]
+    assert "Let me see" not in json.dumps(events, default=str) and model.efforts == ["high", "high"]
+
+
+def test_after_a_stop_thinking_can_not_cost_the_answer(folder):
+    class Lost(Script):
+        """At the end it thinks until the space is used up, unless it may not think."""
+
+        def chat_tools(self, messages, tools, max_tokens, model=None, stop=None, effort=None):
+            if tools or not effort:
+                yield from super().chat_tools(messages, tools, max_tokens, model, stop, effort)
+            else:
+                self.efforts.append(effort)
+                yield "thinking", "Hmm"
+                yield "done", "length"
+
+    gone = [call("read_file", path="gone.py")]
+    model, events = turn(folder, gone, gone, "The file is missing.", model=Lost, effort="high")
+    assert events[-1][1]["answer"] == "The file is missing." and model.efforts == ["high"] * 3 + [None]
+    assert model.seen[-1][1] == [], "the tools stay off"
+
+
+def test_even_the_last_thinking_goes_before_the_rules_do():
+    messages = [{"role": "system", "content": "rules"}, {"role": "assistant", "content": "", "thinking": "word " * 8000}, {"role": "tool", "content": "end"}]
+    local_agent._fit(messages, 1000)
+    assert "thinking" not in messages[1] and messages[0]["content"] == "rules" and messages[2]["content"] == "end"
+
+
+class Connected:
+    def __init__(self, repo):
+        self.connection = {"repo": repo}
+
+    def pr_checks(self):
+        return "1 failed", "1 fail"
+
+    def propose(self, name, arguments, waiting):
+        return local_agent.GitAction("branch", "r", {"branch": "fix/x"})
+
+
+def test_what_github_said_is_kept_for_the_same_repository_until_a_push(folder):
+    ask_checks, wait = call("gh_pr_checks"), {"function": {"name": "git_create_branch", "arguments": {"name": "fix/x", "reason": "r"}}}
+    runner = type("Runner", (), {"allowed": []})()
+    command = call("run_command", argv=["pytest"], reason="r")
+    _, events = turn(folder, [ask_checks, call("list_files"), command], "Ok?", github=Connected("a/b"), runner=runner)
+    carry = events[-1][1]["carry"]
+    assert [read["name"] for read in carry] == ["gh_pr_checks", "list_files"]
+
+    def known(github):
+        model, _ = turn(folder, "Done.", github=github, carried=carry)
+        return [m["content"] for m in model.seen[0][0] if m["role"] == "tool"]
+
+    assert known(Connected("a/b"))[0] == "1 failed" and len(known(Connected("a/b"))) == 2
+    assert len(known(Connected("a/other"))) == len(known(None)) == 1
+
+    _, events = turn(folder, [ask_checks, call("list_files"), wait], "Ok?", github=Connected("a/b"))
+    assert [read["name"] for read in events[-1][1]["carry"]] == ["list_files"]
+    assert turn(folder, [call("list_files")], "Done.")[1][-1][1]["carry"] is None
+
+
+def test_stop_while_it_reads_again(folder):
+    signal = StopSignal()
+    signal.stop()
+    model, events = turn(folder, carried=[{"name": "list_files", "arguments": {}}], signal=signal)
+    assert events[-1][1]["stopped"] and events[-1][1]["carry"] is None and model.seen == []
+
+
+def test_old_thinking_goes_first_when_space_runs_out():
+    messages = [{"role": "assistant", "content": "", "thinking": "word " * 4000}, {"role": "tool", "content": "result " * 50}, {"role": "assistant", "content": "", "thinking": "last"}, {"role": "tool", "content": "end"}]
+    local_agent._fit(messages, 1000)
+    assert [m.get("thinking") for m in messages] == [None, None, "last", None] and messages[1]["content"].startswith("result")
+
+
+def test_what_was_read_before_is_limited_and_the_newest_counts(folder):
+    for n in range(6):
+        (folder / f"f{n}.txt").write_text("4821, 4821, 4821\n" * 180)
+    carried = [{"name": "read_file", "arguments": {"path": f"f{n}.txt"}} for n in range(6)]
+    carried += [{"name": "gh_pr_checks", "arguments": {}, "text": "1 failed", "repo": "a/b"}, {"name": "read_file", "arguments": {"path": "../secret"}}]
+    model, _ = turn(folder, "Done.", carried=carried)
+    results = [m["content"] for m in model.seen[0][0] if m["role"] == "tool"]
+    calls = [c["function"]["arguments"]["path"] for m in model.seen[0][0] for c in m.get("tool_calls") or []]
+    assert 0 < len(results) < 6 and calls == [f"f{n}.txt" for n in range(6 - len(calls), 6)] and "1 failed" not in results, "GitHub is not connected"
+    assert sum(map(local_agent.estimate_tokens, results)) <= local_agent.CARRIED_TOKENS

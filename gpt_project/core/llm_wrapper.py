@@ -108,6 +108,23 @@ class Backend(Protocol):
 # ---------------------------------------------------------------------------------------------
 # Ollama (local, default)
 # ---------------------------------------------------------------------------------------------
+def thinking_tokens(num_ctx: int) -> int:
+    """What thinking may use besides the space for the answer. Whoever builds a long prompt keeps this free too."""
+    return min(4096, num_ctx // 8)
+
+
+def _read_efforts(info: dict) -> tuple[tuple[str, ...], str | None]:
+    """(levels, default) from /api/show. No levels when a model can't think, can only switch it on or off, or doesn't say."""
+    thinking = info.get("thinking")
+    values = thinking.get("values") if isinstance(thinking, dict) else None
+    named = ["off" if value is False else value for value in values if value is False or isinstance(value, str)] if isinstance(values, list) else []
+    levels = tuple(dict.fromkeys(name for name in named if re.fullmatch(r"[a-z]{1,20}", name)))
+    if not set(levels) - {"off"}:
+        return (), None
+    default = "off" if thinking.get("default") is False else thinking.get("default")
+    return levels, default if default in levels else levels[0]
+
+
 _DATA_URL_RE = re.compile(r"^data:image/[A-Za-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$")
 
 
@@ -128,6 +145,7 @@ class OllamaBackend:
             transport=transport,
         )
         self._verified_models: set[str] = set()
+        self._efforts: dict[str, tuple[tuple[str, ...], str | None]] = {}
 
     # -- helpers -------------------------------------------------------------------------------
     def _post(self, path: str, payload: dict, timeout=httpx.USE_CLIENT_DEFAULT) -> httpx.Response:
@@ -190,66 +208,92 @@ class OllamaBackend:
         if info.get("remote_host") or info.get("remote_model"):
             raise LLMRemoteModelRefused(model)
         self._verified_models.add(model)
+        self._efforts[model] = _read_efforts(info)
 
-    def _payload(self, messages: list[dict], temperature: float, max_tokens: int, model: str, stream: bool) -> dict:
+    def efforts(self, model: str) -> tuple[tuple[str, ...], str | None]:
+        """(levels of thinking that the model offers, its default). ((), None) if there is nothing to choose."""
+        self._ensure_model(model, timeout=10)
+        return self._efforts.get(model, ((), None))
+
+    def _think(self, model: str, effort: str | None) -> str | bool:
+        """The value for Ollama. It takes any text and ignores what it doesn't know, so an unknown level is refused here."""
+        levels, _ = self._efforts.get(model, ((), None))
+        if effort is not None and effort not in levels:
+            raise LLMBadRequest(f"The model '{model}' has no effort level '{effort[:20]}'." + (f" It has: {', '.join(levels)}." if levels else ""))
+        return False if effort in (None, "off") else effort
+
+    def _payload(
+        self, messages: list[dict], temperature: float, max_tokens: int, model: str, stream: bool, think: str | bool = False
+    ) -> dict:
         return {
             "model": model,
             "messages": messages,
             "stream": stream,
-            "think": False,
+            "think": think,
             "options": {
                 "temperature": temperature,
-                "num_predict": max_tokens,
+                "num_predict": max_tokens + (thinking_tokens(self._settings.ollama_num_ctx) if think else 0),
                 "num_ctx": self._settings.ollama_num_ctx,
             },
         }
 
-    def _complete(self, messages: list[dict], temperature: float, max_tokens: int, model: str) -> str:
+    def _complete(self, messages: list[dict], temperature: float, max_tokens: int, model: str, effort: str | None = None) -> str:
         self._ensure_model(model)
-        resp = self._post("/api/chat", self._payload(messages, temperature, max_tokens, model, stream=False))
+        think = self._think(model, effort)
+        resp = self._post("/api/chat", self._payload(messages, temperature, max_tokens, model, stream=False, think=think))
         self._raise_for_status(resp, model)
         data = self._json_object(resp)
         self._check_body(data, model)
         self._warn_if_context_full(data)
         message = data.get("message")
-        if not isinstance(message, dict):
-            return ""
-        return (message.get("content") or "").strip()
+        content = (message.get("content") or "").strip() if isinstance(message, dict) else ""
+        if not content and think and data.get("done_reason") == "length":
+            return self._complete(messages, temperature, max_tokens, model)  # it thought until the space was used up
+        return content
 
     # -- public API ----------------------------------------------------------------------------
-    def chat(self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None) -> str:
+    def chat(
+        self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None, effort: str | None = None
+    ) -> str:
+        """effort: one of the model's levels of thinking (see efforts), or None for no thinking."""
         model = model or self._settings.model
-        content = self._complete(messages, temperature, max_tokens, model)
+        content = self._complete(messages, temperature, max_tokens, model, effort)
         if not content:
             raise LLMEmptyResponse()
         return content
 
     def chat_stream(
-        self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None
+        self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None, effort: str | None = None
     ) -> Generator[str, None, None]:
         model = model or self._settings.model
         self._ensure_model(model)
-        produced = False
-        for obj in self._stream(self._payload(messages, temperature, max_tokens, model, stream=True), model):
+        think = self._think(model, effort)
+        produced, reason = False, None
+        for obj in self._stream(self._payload(messages, temperature, max_tokens, model, stream=True, think=think), model):
+            reason = obj.get("done_reason") or reason
             message = obj.get("message")
             content = message.get("content") if isinstance(message, dict) else None
             if content:
                 produced = True
                 yield content
-        if not produced:
+        if not produced and think and reason == "length":
+            yield from self.chat_stream(messages, temperature, max_tokens, model)  # it thought until the space was used up
+        elif not produced:
             raise LLMEmptyResponse()
 
     def chat_tools(
-        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None, stop: StopSignal | None = None
+        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None, stop: StopSignal | None = None,
+        effort: str | None = None,
     ) -> Generator[tuple[str, object], None, None]:
-        """One round with native tool calling: ("content", text) as it is written, ("calls", list), then ("done", why it ended).
+        """One round with native tool calling: ("thinking", text) and ("content", text) as they are written, ("calls", list), then
+        ("done", why it ended).
 
         Unlike chat_stream, an empty reply is not an error here. The caller decides what to do about it.
         stop closes the connection, also while Ollama still reads the prompt. That ends its work, and is an LLMError here.
         """
         model = model or self._settings.model
         self._ensure_model(model)
-        payload = self._payload(messages, 0.2, max_tokens, model, stream=True)
+        payload = self._payload(messages, 0.2, max_tokens, model, stream=True, think=self._think(model, effort))
         if tools:
             payload["tools"] = tools
         reason = ""
@@ -257,6 +301,8 @@ class OllamaBackend:
             for obj in self._stream(payload, model, stop):
                 message = obj.get("message")
                 if isinstance(message, dict):
+                    if message.get("thinking"):
+                        yield "thinking", message["thinking"]
                     if message.get("content"):
                         yield "content", message["content"]
                     if isinstance(message.get("tool_calls"), list) and message["tool_calls"]:
@@ -505,21 +551,36 @@ class LLMWrapper:
         else:
             raise LLMConfigError(f"Unknown LLM provider {self.provider!r}.")
 
-    def chat(self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None) -> str:
-        return self._backend.chat(messages, temperature, max_tokens, model or self.model)
+    @property
+    def has_efforts(self) -> bool:
+        """Levels of thinking are a feature of the local app only."""
+        return self.settings.local_only and isinstance(self._backend, OllamaBackend)
+
+    def efforts(self, model: str | None = None) -> tuple[tuple[str, ...], str | None]:
+        """(levels of thinking that the model offers, its default), or ((), None)."""
+        return self._backend.efforts(model or self.model) if self.has_efforts else ((), None)
+
+    def _extra(self, effort: str | None) -> dict:
+        return {"effort": effort} if effort and self.has_efforts else {}
+
+    def chat(
+        self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None, effort: str | None = None
+    ) -> str:
+        return self._backend.chat(messages, temperature, max_tokens, model or self.model, **self._extra(effort))
 
     def chat_stream(
-        self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None
+        self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None, effort: str | None = None
     ) -> Generator[str, None, None]:
-        yield from self._backend.chat_stream(messages, temperature, max_tokens, model or self.model)
+        yield from self._backend.chat_stream(messages, temperature, max_tokens, model or self.model, **self._extra(effort))
 
     def chat_tools(
-        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None, stop: StopSignal | None = None
+        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None, stop: StopSignal | None = None,
+        effort: str | None = None,
     ) -> Generator[tuple[str, object], None, None]:
         """Local-only: the tools read files of this machine, so their results may never go to a hosted model."""
         if not self.settings.local_only or not isinstance(self._backend, OllamaBackend):
             raise LLMUnsupported("The local agent works only with a local model.")
-        yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model, stop)
+        yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model, stop, effort)
 
     def analyze_image(self, image_data_url: str, instruction: str | None = None) -> str:
         return self._backend.analyze_image(image_data_url, instruction, self.model)

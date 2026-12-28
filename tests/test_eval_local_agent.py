@@ -203,6 +203,14 @@ def test_before_and_after():
     assert "the tasks have changed" in ev.compare(report(tasks_version=0), new)[0] and "no task is in both" in ev.compare(report(result("z", "pass")), new)[0]
 
 
+def test_the_effort_is_part_of_the_report_and_the_comparison():
+    old, new = report(result("a", "pass")), report(result("a", "pass"), effort="xhigh")
+    before = copy.deepcopy(old)
+    text = ev.render(new, old)
+    assert "effort xhigh" in text and "Different since then: effort (off → xhigh)." in text and old == before
+    assert "effort off" in ev.render(old)  # a report from before there was a choice
+
+
 def test_reports_are_saved_and_the_newest_finished_one_is_found(tmp_path):
     first, second = report(result("a", "pass")), {**report(result("a", "fail")), "finished": False}
     ev.save(tmp_path / "2026-12-28_100000", first, None)

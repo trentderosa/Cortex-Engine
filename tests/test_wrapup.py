@@ -203,7 +203,7 @@ def test_uploaded_pptx_text_reaches_the_model(client, make_user, monkeypatch, co
     assert up.json()["extracted_preview"] == "Slide 1: Apollo launch\nNotes: Budget is 90k"
 
     sent = []
-    monkeypatch.setattr(api.llm._backend, "chat", lambda messages, *a: sent.append(str(messages)) or "ok")
+    monkeypatch.setattr(api.llm._backend, "chat", lambda messages, *a, **_: sent.append(str(messages)) or "ok")
     client.post("/chat", json={"message": "Summarise the deck", "conversation_id": up.json()["conversation_id"]}, headers=headers)
     assert "Budget is 90k" in sent[0]
 
@@ -235,8 +235,8 @@ def over_limit(monkeypatch):
     """Every account and anonymous client has already used far more than the free allowance."""
     monkeypatch.setattr(api.storage, "usage_count_last_hour", lambda *a, **k: 10_000)
     monkeypatch.setattr(api.anon_input_hour_limiter, "allow", lambda key: False)
-    monkeypatch.setattr(api.llm._backend, "chat", lambda *a: "ok")
-    monkeypatch.setattr(api.llm._backend, "chat_stream", lambda *a: iter(["ok"]))
+    monkeypatch.setattr(api.llm._backend, "chat", lambda *a, **_: "ok")
+    monkeypatch.setattr(api.llm._backend, "chat_stream", lambda *a, **_: iter(["ok"]))
 
 
 @pytest.fixture()
@@ -386,8 +386,8 @@ def test_real_asyncio_errors_log_no_text(caplog):
 @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
 def test_crash_while_saving_a_message_logs_no_text(make_user, monkeypatch, caplog, path):
     headers = make_user()["headers"]
-    monkeypatch.setattr(api.llm._backend, "chat", lambda *a: "ok")
-    monkeypatch.setattr(api.llm._backend, "chat_stream", lambda *a: iter(["ok"]))
+    monkeypatch.setattr(api.llm._backend, "chat", lambda *a, **_: "ok")
+    monkeypatch.setattr(api.llm._backend, "chat_stream", lambda *a, **_: iter(["ok"]))
 
     def explode(conversation_id, question, *_):
         raise RuntimeError(f"database rejected: {question}")

@@ -816,6 +816,7 @@
       font-size: 12px;
       color: var(--muted);
     }
+    .model-select-wrap label { min-width: 38px; }
     .model-select-wrap select {
       font-size: 12px;
       padding: 6px 8px;
@@ -905,6 +906,10 @@
         <div class="model-select-wrap">
           <label for="modelSelect">Model</label>
           <select id="modelSelect" disabled><option value="">Loading models…</option></select>
+        </div>
+        <div id="effortWrap" class="model-select-wrap" style="display:none">
+          <label for="effortSelect">Effort</label>
+          <select id="effortSelect" title="How long the model thinks before it answers. More can be more accurate, and is slower."></select>
         </div>
         <div style="display:flex;gap:8px;">
           <button id="newChat" class="btn" type="button" style="flex:1;">New Chat</button>
@@ -1072,6 +1077,8 @@
     let shownInstructions = { projectId: null, text: "" }; // as last loaded, to tell what is typed but not saved
     let webAvailable = false; // stays false until /health says this server may use the web
     const modelSelectEl = document.getElementById("modelSelect");
+    const effortWrapEl = document.getElementById("effortWrap");
+    const effortSelectEl = document.getElementById("effortSelect");
     const MODEL_DISPLAY = {
       "gpt-6-luna": "Cortex 1 (fast)",
     };
@@ -1101,6 +1108,8 @@
     const SIDEBAR_KEY = "cortex_sidebar_hidden";
     const DARK_KEY = "cortex_dark_mode";
     const MODEL_KEY = "cortex_model";
+    const EFFORT_KEY = "cortex_effort:"; // and the model's name: each model has its own levels
+    const EFFORT_DISPLAY = { off: "Off", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
     const PROJECT_KEY = "cortex_active_workspace_id";
 
     let conversationId = localStorage.getItem(KEY) || null;
@@ -1811,9 +1820,25 @@
 
     // The model menu lists exactly what the server will accept (see GET /models).
     let modelsLoaded = false;
+    let modelEfforts = {}; // only from Local Cortex, and only the models that offer levels
+    function showEfforts() {
+      const found = modelEfforts[modelSelectEl.value];
+      effortWrapEl.style.display = found ? "" : "none";
+      effortSelectEl.replaceChildren(...(found ? found.levels : []).map(level =>
+        new Option((EFFORT_DISPLAY[level] || level) + (level === found.default ? " (default)" : ""), level)));
+      if (found) {
+        const saved = localStorage.getItem(EFFORT_KEY + modelSelectEl.value);
+        effortSelectEl.value = found.levels.includes(saved) ? saved : found.default;
+      }
+    }
+    effortSelectEl.addEventListener("change", () => {
+      localStorage.setItem(EFFORT_KEY + modelSelectEl.value, effortSelectEl.value);
+    });
     function setModelPlaceholder(text) {
       modelSelectEl.replaceChildren(new Option(text, ""));
       modelSelectEl.disabled = true;
+      modelEfforts = {};
+      showEfforts();
     }
     async function loadModels() {
       try {
@@ -1829,6 +1854,8 @@
         modelSelectEl.value = wanted || data.models[0];
         modelSelectEl.disabled = false;
         modelSelectEl.title = "";
+        modelEfforts = data.efforts || {};
+        showEfforts();
         modelsLoaded = true;
       } catch (err) {
         setModelPlaceholder("Models unavailable");
@@ -1837,6 +1864,7 @@
     }
     modelSelectEl.addEventListener("change", () => {
       localStorage.setItem(MODEL_KEY, modelSelectEl.value);
+      showEfforts();
     });
 
     function applyWebAvailability(runtime) {
@@ -2478,6 +2506,7 @@
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
             model: modelSelectEl.value || null,
+            effort: modelEfforts[modelSelectEl.value] ? effortSelectEl.value : null,
           })
         });
         if (!res.ok) {

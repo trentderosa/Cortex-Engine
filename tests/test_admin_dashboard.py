@@ -52,8 +52,8 @@ def store(tmp_path):
 
 @pytest.fixture()
 def fake_llm(monkeypatch):
-    monkeypatch.setattr(api.llm._backend, "chat", lambda *a: "ok")
-    monkeypatch.setattr(api.llm._backend, "chat_stream", lambda *a: iter(["ok"]))
+    monkeypatch.setattr(api.llm._backend, "chat", lambda *a, **_: "ok")
+    monkeypatch.setattr(api.llm._backend, "chat_stream", lambda *a, **_: iter(["ok"]))
 
 
 def _ago(**delta):

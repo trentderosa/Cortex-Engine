@@ -22,10 +22,10 @@ class FakeLLM:
     provider = "ollama"
     model = "qwen4:35b-a3b"
 
-    def chat(self, messages, temperature=0.2, max_tokens=2048, model=None):
+    def chat(self, messages, temperature=0.2, max_tokens=2048, model=None, effort=None):
         return "local answer"
 
-    def chat_stream(self, messages, temperature=0.2, max_tokens=2048, model=None):
+    def chat_stream(self, messages, temperature=0.2, max_tokens=2048, model=None, effort=None):
         yield "local "
         yield "answer"
 
