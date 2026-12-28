@@ -57,6 +57,7 @@ from .core.dependencies import Dependencies, read_dependencies
 from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
 from .core.local_agent import TOOL_TOKENS, build_messages, run_agent
+from .core.local_commands import Command, CommandRunner, show
 from .core.local_store import LocalStore
 from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_root, text_fingerprint
 from .core.pptx_text import PptxError, extract_pptx_text
@@ -970,15 +971,33 @@ def _open_local_folder(
 def _ask_local_agent(
     folder: Workspace, conversation_id: str, workspace: dict, history: list[dict], memory_context: str, files_text: str, question: str, model: str
 ) -> Generator[tuple[str, object], None, None]:
+    store = _local_store()
+    runner = _command_runner(folder, str(workspace["id"]), conversation_id)
     messages = build_messages(
         question=question,
         history=chat_service._trim_history(history),
         folder_name=folder.root.name,
         context=memory_context + files_text,
-        earlier_changes=_local_store().list_changes(conversation_id),
+        earlier_changes=store.list_changes(conversation_id),
         instructions=workspace["instructions"],
+        earlier_commands=store.list_commands(conversation_id),
+        can_run=runner is not None,
     )
-    return run_agent(llm, folder, messages, model)
+    return run_agent(llm, folder, messages, model, runner)
+
+
+def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) -> CommandRunner | None:
+    """None if the sandbox is not set up for this folder."""
+    store = _local_store()
+    sandbox = store.get_sandbox(workspace_id)
+    if not sandbox or sandbox["root"] != str(folder.root):
+        return None
+    waiting = [_as_change(c) for c in store.list_changes(conversation_id) if c["status"] == "pending" and c["root"] == str(folder.root)]
+    return CommandRunner(folder, sandbox["volume"], sandbox["fingerprint"], store.list_allowed(workspace_id), waiting)
+
+
+def _as_change(row: dict) -> Change:
+    return Change(**{key: row[key] for key in Change.__dataclass_fields__})
 
 
 def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversation_id: str, result: dict):
@@ -987,7 +1006,7 @@ def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversat
         return None
     _local_store()  # its tables must exist before the transaction starts
     return lambda conn, message_id: LocalStore.add_turn(
-        conn, str(workspace["id"]), conversation_id, message_id, str(folder.root), result["steps"], result["changes"]
+        conn, str(workspace["id"]), conversation_id, message_id, str(folder.root), result["steps"], result["changes"], result["commands"]
     )
 
 
@@ -996,12 +1015,19 @@ def _public_change(change: dict) -> dict:
     return {**shown, "can_undo": change["status"] == "applied" and change["undo_id"] is not None}
 
 
+def _public_command(command: dict) -> dict:
+    shown = {key: command[key] for key in ("id", "workspace_id", "conversation_id", "reason", "seconds", "status", "result")}
+    return {**shown, "command": show(command["argv"]), "with_changes": bool(command["with_changes"])}
+
+
 def _agent_work(conversation_id: str) -> dict[int, dict]:
     """The steps and changes of each answer in a chat, by message id."""
     store = _local_store()
-    work = {message_id: {"steps": steps, "changes": []} for message_id, steps in store.get_steps(conversation_id).items()}
+    work = {message_id: {"steps": steps, "changes": [], "commands": []} for message_id, steps in store.get_steps(conversation_id).items()}
     for change in store.list_changes(conversation_id):
         work[change["message_id"]]["changes"].append(_public_change(change))
+    for command in store.list_commands(conversation_id):
+        work[command["message_id"]]["commands"].append(_public_command(command))
     return work
 
 
@@ -2467,7 +2493,9 @@ def _describe_local_folder(workspace_id: str) -> dict | None:
         problem = ""
     except WorkspaceError as exc:
         problem = str(exc)
-    return {"path": path, "problem": problem, "sandbox": _local_store().get_sandbox(workspace_id) is not None}
+    store = _local_store()
+    allowed = [{"argv": argv, "command": show(argv)} for argv in store.list_allowed(workspace_id)]
+    return {"path": path, "problem": problem, "sandbox": store.get_sandbox(workspace_id) is not None, "allowed_commands": allowed}
 
 
 def _own_local_project(workspace_id: str, request: Request) -> None:
@@ -2488,6 +2516,7 @@ def attach_local_folder(workspace_id: str, body: LocalFolderRequest, request: Re
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if _local_store().get_folder(workspace_id) != str(root):
         _remove_sandbox(workspace_id)
+        _local_store().disallow(workspace_id)
     _local_store().set_folder(workspace_id, str(root))
     return {"local_folder": _describe_local_folder(workspace_id)}
 
@@ -2497,6 +2526,7 @@ def detach_local_folder(workspace_id: str, request: Request) -> dict:
     """Cortex Engine forgets the folder. Nothing in it is touched."""
     _own_local_project(workspace_id, request)
     _local_store().set_folder(workspace_id, None)
+    _local_store().disallow(workspace_id)
     _remove_sandbox(workspace_id)
     return {"local_folder": None}
 
@@ -2572,6 +2602,53 @@ def remove_sandbox(workspace_id: str, request: Request) -> dict:
     return {"local_folder": _describe_local_folder(workspace_id)}
 
 
+_running_commands: set[int] = set()  # only here and not in the database: after a crash a command simply waits again
+_running_lock = threading.Lock()
+
+
+@app.post("/workspaces/{workspace_id}/commands/{command_id}/{decision}", dependencies=[Depends(_check_local_request)])
+def decide_command(workspace_id: str, command_id: int, decision: Literal["run", "always", "reject"], request: Request) -> dict:
+    """Runs a command the agent asked for, exactly as the user saw it. always: and from now on without asking, in this project."""
+    _own_local_project(workspace_id, request)
+    store = _local_store()
+    with _running_lock:
+        command = store.get_command(workspace_id, command_id)
+        if not command:
+            raise HTTPException(status_code=404, detail="Command not found.")
+        if command["status"] != "pending" or command_id in _running_commands:
+            raise HTTPException(status_code=409, detail="This command is running or was already decided.")
+        if decision == "reject":
+            store.settle_command(command_id, "rejected")
+            return _public_command(store.get_command(workspace_id, command_id) or command)
+        _running_commands.add(command_id)
+    try:
+        if store.get_folder(workspace_id) != command["root"]:
+            raise WorkspaceError("This command was meant for another folder than the one attached now, so it was not run.")
+        runner = _command_runner(Workspace(command["root"]), workspace_id, command["conversation_id"])
+        if not runner:
+            raise WorkspaceError("The sandbox is not set up for this folder. Use Set up sandbox in the project panel first.")
+        result = runner.run(Command(command["argv"], command["reason"], command["seconds"], bool(command["with_changes"])))
+        store.settle_command(command_id, "done", result)
+        if decision == "always" and store.get_folder(workspace_id) == command["root"]:  # it may have changed during the run
+            store.allow(workspace_id, command["argv"])
+    except (WorkspaceError, SandboxError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        _running_commands.discard(command_id)
+    return _public_command(store.get_command(workspace_id, command_id) or {**command, "status": "done", "result": result})
+
+
+class AllowedCommandRequest(BaseModel):
+    argv: list[str] = Field(max_length=50)
+
+
+@app.delete("/workspaces/{workspace_id}/allowed-commands", dependencies=[Depends(_check_local_request)])
+def disallow_command(workspace_id: str, body: AllowedCommandRequest, request: Request) -> dict:
+    _own_local_project(workspace_id, request)
+    _local_store().disallow(workspace_id, body.argv)
+    return {"local_folder": _describe_local_folder(workspace_id)}
+
+
 _changing_files = threading.Lock()
 
 
@@ -2591,7 +2668,7 @@ def _settle_interrupted(store: LocalStore, change: dict, undo: dict, decision: s
 
 def _approve_change(store: LocalStore, change: dict) -> None:
     folder = Workspace(change["root"])
-    snapshot = folder.prepare(Change(**{key: change[key] for key in Change.__dataclass_fields__}))
+    snapshot = folder.prepare(_as_change(change))
     store.save_undo(change["id"], snapshot)
     try:
         store.decide(change["id"], "applied", lambda: folder.write(snapshot))

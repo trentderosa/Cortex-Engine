@@ -209,3 +209,54 @@ def test_the_sandbox_is_set_up_after_its_packages_were_shown(agent_page, folder,
     assert "no such package" in page.run("byId('sandboxStatus').textContent") and "Sandbox: ready" in page.run("byId('sandboxText').textContent")
     page.run("byId('removeSandboxBtn').click()")
     assert "not set up" in page.run("byId('sandboxText').textContent")
+
+
+RUN = call("run_command", argv=["pytest", "-q"], reason="See <b>if</b> it works.")
+
+
+@pytest.fixture
+def command_page(agent_page, tool):  # noqa: F811
+    agent_page.run("byId('showSandboxBtn').click()")
+    agent_page.run("byId('installSandboxBtn').click()")
+    (tool.folder / "calls").unlink()
+    return agent_page
+
+
+def test_a_command_runs_after_a_click_and_the_agent_goes_on(command_page, tool, monkeypatch):  # noqa: F811
+    page = command_page  # noqa: F811
+    ask(page, monkeypatch, [RUN], "Shall I?", "All tests pass.")
+    (card,) = cards(page)
+    for text in ("Run this command?", "$ pytest -q", "without internet", "Run once", "Always allow in this project", "Reject"):
+        assert text in card
+    assert page.run("chatEl.querySelector('.change-reason').html") == "See <b>if</b> it works." and tool.runs == []
+    tool.does(output="3 passed\u202e <i>x</i>\n")
+    page.run("pendingFiles = [{ name: 'for-later.txt' }]")
+    click(page, "run")
+    assert page.run("pendingFiles.length") == 1  # chosen for the user's own next message
+    assert len(tool.runs) == 1 and "Finished with exit code 0" in cards(page)[0] and "Run once" not in cards(page)[0]
+    assert page.run("chatEl.querySelector('.command-output').html") == "3 passed⟨U+202E⟩ <i>x</i>\n"
+    assert "The command has run: pytest -q" in page.chat and "All tests pass." in page.chat
+    page.run("loadConversation()")
+    assert "3 passed" in cards(page)[0]
+
+
+def test_always_allow_is_shown_and_can_be_taken_back(command_page, tool, monkeypatch):  # noqa: F811
+    page = command_page  # noqa: F811
+    listed = "byId('allowedCommands').children.map(li => li.children[0].textContent)"
+    ask(page, monkeypatch, [RUN], "Shall I?", "Fine.", [RUN], "Ran it again.")
+    click(page, "always")
+    assert page.run(listed) == ["pytest -q"] and "Fine." in page.chat
+    page.send("Again")
+    assert len(tool.runs) == 2 and "Ran it again." in page.chat and "Run this command?" not in page.chat
+    page.run("byId('allowedCommands').children[0].children[1].click()")
+    assert page.run(listed) == []
+
+
+def test_a_command_that_can_not_run_explains_and_can_be_tried_again(command_page, tool, monkeypatch):  # noqa: F811
+    page = command_page  # noqa: F811
+    ask(page, monkeypatch, [RUN], "Shall I?")
+    tool.does(broken=True)
+    click(page, "run")
+    assert "could not start the command" in cards(page)[0] and page.run("chatEl.querySelector('.run').disabled") is False
+    click(page, "reject")
+    assert "Rejected. It was not run." in cards(page)[0] and "The command has run" not in page.chat

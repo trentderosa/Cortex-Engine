@@ -745,6 +745,10 @@
     .change-actions .approve { background: var(--brand); border-color: var(--brand); color: #fff; }
     .dark .change-actions .approve { color: #0d1117; }
     .change-actions button:disabled { opacity: 0.5; cursor: default; }
+    .change-actions span:empty { display: none; }
+    .command-line { margin: 0 10px 6px 10px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .command-output { padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .allowed-command { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .change-problem { color: var(--error); }
     .workspace-chat-list {
       list-style: none;
@@ -982,6 +986,8 @@
                 <button id="cancelSandboxBtn" class="auth-secondary" type="button">Cancel</button>
                 <button id="removeSandboxBtn" class="auth-secondary" type="button">Remove sandbox</button>
               </div>
+              <div id="allowedCommandsTitle" class="project-instructions-status" style="margin-top:6px;">These run without asking, also on changes you have not approved yet:</div>
+              <ul id="allowedCommands" class="sandbox-packages"></ul>
               <div id="sandboxStatus" class="project-instructions-status" style="white-space:pre-wrap;overflow-wrap:anywhere;" role="status"></div>
             </div>
           </details>
@@ -1272,6 +1278,24 @@
         item.textContent = showHidden(row);
         list.appendChild(item);
       }
+      const allowedList = document.getElementById("allowedCommands");
+      allowedList.innerHTML = "";
+      const allowed = folder?.allowed_commands || [];
+      for (const { argv, command } of allowed) {
+        const item = document.createElement("li");
+        const text = document.createElement("span");
+        text.textContent = showHidden(command);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "section-toggle-btn";
+        remove.textContent = "Remove";
+        remove.setAttribute("aria-label", "Ask again before running " + showHidden(command));
+        remove.addEventListener("click", () => useSandbox("DELETE", { argv }, "", "Cortex asks again before running it.", "allowed-commands"));
+        item.className = "allowed-command";
+        item.append(text, remove);
+        allowedList.appendChild(item);
+      }
+      show("allowedCommandsTitle", allowed.length > 0);
       show("sandboxPackages", !!packages);
       show("showSandboxBtn", !packages);
       show("installSandboxBtn", !!packages);
@@ -1281,7 +1305,7 @@
       for (const id of ["showSandboxBtn", "installSandboxBtn", "cancelSandboxBtn", "removeSandboxBtn"]) document.getElementById(id).disabled = sandboxBusy;
     }
 
-    async function useSandbox(method, body, busyText, doneText) {
+    async function useSandbox(method, body, busyText, doneText, what = "sandbox") {
       const projectId = activeProjectId;
       if (sandboxBusy || !projectId || shownFolderProjectId !== projectId) return;
       const render = () => { if (activeProjectId === projectId) renderSandbox(projects.find(p => p.id === projectId)?.local_folder); };
@@ -1290,7 +1314,7 @@
       sandboxStatusEl.textContent = busyText;
       render();
       try {
-        const res = await apiFetch(`/workspaces/${projectId}/sandbox`, body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method });
+        const res = await apiFetch(`/workspaces/${projectId}/${what}`, body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method });
         const data = await res.json();
         if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
         if (method === "GET") {
@@ -1336,7 +1360,7 @@
     }
 
     const STEP_LABELS = {
-      list_files: "Listed", read_file: "Read", search_files: "Searched for", propose_file_edit: "Proposed an edit to", propose_new_file: "Proposed a new file",
+      list_files: "Listed", read_file: "Read", search_files: "Searched for", propose_file_edit: "Proposed an edit to", propose_new_file: "Proposed a new file", run_command: "Command",
     };
 
     // Everything below comes from the model or from files, so it is only ever set with textContent.
@@ -1433,6 +1457,86 @@
       if (agent.steps.length) bubble.insertBefore(renderAgentSteps(agent.steps), content);
       const actions = bubble.querySelector(".bubble-actions");
       for (const change of agent.changes) bubble.insertBefore(renderChangeCard(change), actions);
+      for (const command of agent.commands) bubble.insertBefore(renderCommandCard(command), actions);
+    }
+
+    function renderCommandCard(command) {
+      const card = document.createElement("div");
+      card.className = "change-card command-card";
+      const add = (className, text) => {
+        const part = document.createElement("div");
+        part.className = className;
+        part.textContent = text;
+        card.appendChild(part);
+        return part;
+      };
+      const result = command.result;
+      add("change-head", command.status === "pending" ? "Run this command?" : "Command");
+      add("change-reason", showHidden(command.reason));
+      add("command-line", showHidden("$ " + command.command));
+      add("change-reason", result ? showHidden(result.notes.join(" ")) : `In a Linux sandbox without internet, on a copy of the folder${command.with_changes ? " that includes any waiting changes" : ""}. At most ${command.seconds} seconds.`);
+      if (result) {
+        const output = add("change-diff command-output", showHidden(result.output) || "(no output)");
+        output.setAttribute("tabindex", "0");
+        output.setAttribute("role", "region");
+        output.setAttribute("aria-label", "Output of " + showHidden(command.command));
+      }
+      const actions = add("change-actions", "");
+      const state = document.createElement("span");
+      state.textContent = command.status === "rejected" ? "Rejected. It was not run."
+        : !result ? ""
+        : result.timed_out ? "\u2717 Stopped: it took too long"
+        : (result.exit_code === 0 ? "\u2713 Finished" : "\u2717 Failed") + ` with exit code ${result.exit_code} after ${result.seconds} s`;
+      const problem = document.createElement("span");
+      problem.className = "change-problem";
+      problem.setAttribute("role", "alert");
+      const choices = command.status === "pending" ? [["run", "Run once"], ["always", "Always allow in this project"], ["reject", "Reject"]] : [];
+      const buttons = choices.map(([decision, label]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = decision === "run" ? "run approve" : decision;
+        button.textContent = label;
+        button.addEventListener("click", async () => {
+          buttons.forEach(b => (b.disabled = true));
+          problem.textContent = "";
+          state.textContent = decision === "reject" ? "" : "Running...";
+          try {
+            const res = await apiFetch(`/workspaces/${command.workspace_id}/commands/${command.id}/${decision}`, { method: "POST" });
+            const data = await res.json();
+            if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+            if (card.parentNode) {
+              card.parentNode.insertBefore(renderCommandCard(data), card);
+              card.remove();
+            }
+            if (decision === "always") await refreshLocalFolder(command.workspace_id);
+            if (decision !== "reject") await continueAfterCommand(data);
+          } catch (err) {
+            state.textContent = "";
+            problem.textContent = err.message;
+            buttons.forEach(b => (b.disabled = false));
+          }
+        });
+        return button;
+      });
+      actions.append(state, ...buttons, problem);
+      return card;
+    }
+
+    // The agent goes on with the output, as an ordinary message that the user can see. Not if the user is doing something else by now.
+    async function continueAfterCommand(command) {
+      if (conversationId !== command.conversation_id || sendEl.disabled) return;
+      const message = `The command has run: ${command.command.slice(0, 300)}\nContinue with its result.`;
+      lastUserMessage = message;
+      addBubble(message, "user");
+      await sendMessage(message, true, false); // files chosen for the user's own next message stay where they are
+    }
+
+    async function refreshLocalFolder(projectId) {
+      const res = await apiFetch(`/workspaces/${projectId}`);
+      if (!res.ok) return;
+      const { local_folder } = await res.json();
+      projects = projects.map(p => (p.id === projectId ? { ...p, local_folder } : p));
+      if (activeProjectId === projectId) renderLocalFolder(projects.find(p => p.id === projectId));
     }
 
     function addSourcesOnlyBadge(actions, citations) {
@@ -2117,7 +2221,7 @@
       });
     }
 
-    async function sendMessage(message, retryOnConversationError = true) {
+    async function sendMessage(message, retryOnConversationError = true, withFiles = true) {
       const signedIn = !!currentUser;
       sendEl.disabled = true;
       attachBtnEl.disabled = true;
@@ -2126,7 +2230,7 @@
       showThinking();
       try {
         // Upload selected files first so they can be used in this turn.
-        if (pendingFiles.length) {
+        if (withFiles && pendingFiles.length) {
           for (const file of pendingFiles) {
             const formData = new FormData();
             formData.append("file", file);
