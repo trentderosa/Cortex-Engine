@@ -1419,6 +1419,7 @@
       list_files: "Listed", read_file: "Read", search_files: "Searched for", propose_file_edit: "Proposed an edit to", propose_new_file: "Proposed a new file", run_command: "Command",
       git_status: "Checked git", git_diff: "Looked at the changes in",
       git_create_branch: "Asked to create the branch", git_commit_and_push: "Asked to commit and push to",
+      gh_open_pr: "Asked to open a pull request for", gh_pr_checks: "Checked the pull request",
     };
 
     // Everything below comes from the model or from files, so it is only ever set with textContent.
@@ -1538,21 +1539,26 @@
       };
       const waiting = action.status === "pending";
       const made = isCommit && details.commit; // committed, but not pushed yet
-      add("change-head", isCommit ? (waiting ? "Commit and push to GitHub?" : "Commit and push") : (waiting ? "Create this branch?" : "New branch"));
-      add("change-reason", showHidden(action.reason));
-      if (isCommit) {
+      const isPr = action.kind === "pr";
+      const visibility = details.public ? "PUBLIC: everyone can see this" : "private";
+      const addFacts = (rows) => {
         const facts = add("git-facts", "", "ul");
-        for (const row of [
-          `Repository: ${details.repo} (${details.public ? "PUBLIC: everyone can see this" : "private"})`,
-          `Branch: ${details.branch}`,
-          `Author: ${details.author}, pushed as ${details.account}`,
-          `Files (${details.files.length}): ${details.files.join(", ")}`,
-          ...(details.earlier.length ? [`Also pushed: ${details.earlier.length} earlier ${details.earlier.length === 1 ? "commit" : "commits"}, shown at the end`] : []),
-        ]) {
+        for (const row of rows) {
           const item = document.createElement("li");
           item.textContent = showHidden(row);
           facts.appendChild(item);
         }
+      };
+      add("change-head", isPr ? (waiting ? "Open this pull request?" : "Pull request") : isCommit ? (waiting ? "Commit and push to GitHub?" : "Commit and push") : (waiting ? "Create this branch?" : "New branch"));
+      add("change-reason", showHidden(action.reason));
+      if (isCommit) {
+        addFacts([
+          `Repository: ${details.repo} (${visibility})`,
+          `Branch: ${details.branch}`,
+          `Author: ${details.author}, pushed as ${details.account}`,
+          `Files (${details.files.length}): ${details.files.join(", ")}`,
+          ...(details.earlier.length ? [`Also pushed: ${details.earlier.length} earlier ${details.earlier.length === 1 ? "commit" : "commits"}, shown at the end`] : []),
+        ]);
         if (details.workflows) add("git-warning", "This changes files in .github, which can run programs on GitHub with access to the repository.");
         if (details.hooks) add("git-warning", "This repository has git hooks. They are not run for this commit.");
         add("command-line", showHidden(details.message));
@@ -1564,6 +1570,14 @@
           if (c.not_shown.length) add("git-warning", showHidden(`The content of these files can't be shown here: ${c.not_shown.join(", ")}`));
           if (c.diff) fillDiff(add("change-diff", ""), c.diff, "Changes in the earlier commit " + c.id.slice(0, 9));
         }
+      } else if (isPr) {
+        addFacts([
+          `Repository: ${details.repo} (${visibility})`,
+          `From ${details.branch} into ${details.base}${details.draft ? ", as a draft" : ""}, opened as ${details.account}`,
+          ...details.commits.map(c => `Commit: ${c}`),
+          ...(details.uncommitted ? [`Not included: ${details.uncommitted} files with uncommitted changes`] : []),
+        ]);
+        add("command-line", showHidden(`${details.title}\n\n${details.body}`));
       } else {
         add("command-line", showHidden(details.branch));
         add("change-reason", showHidden(`From the latest ${details.base} of ${details.repo}. Your uncommitted work stays as it is.`));
@@ -1573,11 +1587,18 @@
       state.textContent = action.result ? showHidden((action.status === "done" ? "\u2713 " : "") + action.result.summary)
         : action.status === "rejected" ? "Rejected. Nothing was done."
         : made ? `Commit ${details.commit.slice(0, 9)} was made on this computer, but is not pushed yet.` : "";
+      const link = document.createElement("a");
+      if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(action.result?.url || "")) {
+        link.href = action.result.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "Open on GitHub";
+      }
       const problem = document.createElement("span");
       problem.className = "change-problem";
       problem.setAttribute("role", "alert");
       problem.textContent = showHidden(action.problem || "");
-      const choices = !waiting ? [] : [["approve", made ? "Retry push" : isCommit ? "Commit & Push" : "Create branch"], ["reject", made ? "Don't push" : "Reject"]];
+      const choices = !waiting ? [] : [["approve", made ? "Retry push" : isPr ? "Open pull request" : isCommit ? "Commit & Push" : "Create branch"], ["reject", made ? "Don't push" : "Reject"]];
       const buttons = choices.map(([decision, label]) => {
         const button = document.createElement("button");
         button.type = "button";
@@ -1596,7 +1617,7 @@
               card.parentNode.insertBefore(renderGitCard(data), card);
               card.remove();
             }
-            if (data.status === "done") await continueAfter(data, `Approved. ${data.result.summary}\nContinue if there is more to do.`);
+            if (data.status === "done") await continueAfter(data, `Approved. ${[data.result.summary, data.result.url].filter(Boolean).join(" ")}\nContinue if there is more to do.`);
           } catch (err) {
             state.textContent = before;
             problem.textContent = showHidden(err.message);
@@ -1605,7 +1626,7 @@
         });
         return button;
       });
-      actions.append(state, ...buttons, problem);
+      actions.append(state, ...(link.href ? [link] : []), ...buttons, problem);
       return card;
     }
 

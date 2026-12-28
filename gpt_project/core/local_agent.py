@@ -61,9 +61,10 @@ _GIT = """
    {write}"""
 _NO_GITHUB = """You can't commit, push or make branches, and never say that you did. If that is needed, the user can choose
    "Connect GitHub" under Local Folder in the project panel."""
-_GITHUB = """git_create_branch and git_commit_and_push ask the user with a card: nothing happens until the user approves it, so make one
+_GITHUB = """git_create_branch, git_commit_and_push and gh_open_pr ask the user with a card: nothing happens until the user approves it, so make one
    such call, as the last one of your message. The usual order is: make a branch, propose edits and test them, wait until the user has
-   approved the edits, then commit exactly the files that belong to the task. You can never commit to the main branch."""
+   approved the edits, commit exactly the files that belong to the task, then open a pull request. gh_pr_checks shows whether the tests
+   on GitHub passed. If they are still running, say so and end your answer. You can never commit to the main branch or merge."""
 
 
 def _tool(name: str, description: str, required: dict[str, str], optional: dict[str, tuple[str, str]] | None = None) -> dict:
@@ -155,6 +156,17 @@ GITHUB_TOOLS = [
             "reason": "One sentence for the user: what this commit does.",
         },
     ),
+    _tool(
+        "gh_open_pr",
+        "Ask the user to open a pull request on GitHub from the current branch into the main branch. Everything must be pushed first.",
+        {
+            "title": "Short title of the pull request.",
+            "body": "Description in Markdown: what changed and why, and how it was tested. Only results you have seen.",
+            "reason": "One sentence for the user: why open it now.",
+        },
+        {"draft": ("boolean", "Open it as a draft. Default false.")},
+    ),
+    _tool("gh_pr_checks", "Show the current branch's pull request on GitHub and the results of its checks (CI).", {}),
 ]
 GITHUB_TOOLS[1]["function"]["parameters"]["properties"]["files"].update(type="array", items={"type": "string"})
 _GITHUB_NAMES = {tool["function"]["name"] for tool in GITHUB_TOOLS}
@@ -210,7 +222,7 @@ def build_messages(
         changes += "Commands you asked for earlier in this chat:\n" + "\n".join(rows) + "\n\n"
     if earlier_git:
         state = {"pending": "still waiting for approval", "rejected": "rejected by the user"}
-        rows = [f"- {describe(a['kind'], a['details'])}: {a['result']['summary'] if a['result'] else state[a['status']]}" for a in earlier_git[-8:]]
+        rows = [f"- {describe(a['kind'], a['details'])}: {' '.join(a['result'].values()) if a['result'] else state[a['status']]}" for a in earlier_git[-8:]]
         changes += "What you asked for with git earlier in this chat:\n" + "\n".join(rows) + "\n\n"
     return [{"role": "system", "content": system}, *history, {"role": "user", "content": f"{context}{changes}User message:\n{question}"}]
 
@@ -324,10 +336,13 @@ def _run_tool(
         elif name in _GITHUB_NAMES:
             if github is None:
                 raise WorkspaceError("GitHub is not connected for this project. The user can choose Connect GitHub in the project panel.")
-            action = github.propose(name, arguments, {change.path for change in proposed})
-            step["target"] = action.details["branch"][:200]
-            git_actions.append(action)
-            text, step["summary"] = "Not done yet: the user has to approve this first.", "waiting for your approval"
+            if name == "gh_pr_checks":
+                text, step["summary"] = github.pr_checks()
+            else:
+                action = github.propose(name, arguments, {change.path for change in proposed})
+                step["target"] = action.details["branch"][:200]
+                git_actions.append(action)
+                text, step["summary"] = "Not done yet: the user has to approve this first.", "waiting for your approval"
         elif name.startswith("propose_"):
             text, step["summary"] = _propose(workspace, name, arguments, proposed, runner is not None)
         else:
@@ -391,7 +406,7 @@ def run_agent(
         raise LLMError(f"Working in a folder needs OLLAMA_NUM_CTX to be at least {MIN_CONTEXT_TOKENS}.")
     max_output = min(MAX_OUTPUT_TOKENS, context // 4)
     tools = [*TOOLS, *([RUN_COMMAND] if runner else []), *(GIT_TOOLS if git else []), *(GITHUB_TOOLS if github else [])]
-    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (600 if github else 0)  # the tool descriptions are part of the prompt too
+    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (900 if github else 0)  # the tool descriptions are part of the prompt too
     steps: list[dict] = []
     proposed: list[Change] = []
     commands: list[Command] = []

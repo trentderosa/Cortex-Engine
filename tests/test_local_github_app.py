@@ -8,7 +8,7 @@ from gpt_project import api
 from gpt_project.core.local_agent import GITHUB_TOOLS
 from tests.test_local_agent import EDIT, User, call, chat, decide, local, owner, script  # noqa: F401
 from tests.test_local_git import git
-from tests.test_local_github import CONNECTION, NAME, folder, github, head, pytestmark  # noqa: F401
+from tests.test_local_github import CONNECTION, NAME, folder, github, head, pushed, pytestmark  # noqa: F401
 
 
 @pytest.fixture
@@ -72,6 +72,23 @@ def test_the_whole_way_from_branch_to_push(local, owner, project, folder, github
     assert "was pushed to fix/add" in model.seen[0][0][-1]["content"] and "example.invalid" not in json.dumps(model.seen)
     local.delete(f"/conversations/{talk}", headers=owner.headers)
     assert api._local_store().list_git_actions(talk) == []
+
+
+def test_a_pull_request_from_the_chat(local, owner, project, folder, github, monkeypatch):  # noqa: F811
+    pushed(folder)
+    connect(local, owner, project)
+    script(monkeypatch, [call("gh_open_pr", title="Fix add", body="It subtracted.", reason="Ready.")], "Please approve.")
+    payload = chat(local, owner, workspace_id=project)[-1][1]
+    (action,) = payload["agent"]["git_actions"]
+    assert action["details"]["commits"] and "head" not in action["details"] and not (github.state / "created").exists()
+    done = click(local, owner, action, "approve").json()
+    assert done["result"] == {"summary": "Pull request #12 is open.", "url": f"https://github.com/{NAME}/pull/12"}
+    github.pull_request()
+    github.set(checks='[{"name": "Tests", "bucket": "pass"}]')
+    model = script(monkeypatch, [call("gh_pr_checks")], "They passed.")
+    payload = chat(local, owner, conversation_id=payload["conversation_id"])[-1][1]
+    assert payload["agent"]["steps"][0]["summary"] == "#12 open, 1 pass" and payload["agent"]["git_actions"] == [] and "pass: Tests" in model.results[0]
+    assert "Pull request #12 is open. https://github.com/trent/shop/pull/12" in model.seen[0][0][-1]["content"]
 
 
 def test_waiting_edits_of_earlier_turns_count_too(local, owner, project, folder, github, monkeypatch):  # noqa: F811

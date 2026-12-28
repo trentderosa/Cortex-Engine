@@ -614,6 +614,16 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 - `scripts/live_git_workflow_check.py [runs]`: the whole way with the real model, VM and GitHub, on a clone of the private test repository, plus
   requests for a push to main and a commit of `.env` (about 35 s a run).
 
+**PR C, pull requests (branch `feat/local-git-pr`):**
+- `gh_open_pr` (card with title, description, commits and what is not included) opens a pull request into the default branch, only if the
+  branch on GitHub has exactly the local last commit, before and after the click. A second click, or one after a crash, finds the open one.
+- `gh_pr_checks` needs no card: it reads the branch's pull request (never a fork's of the same name) and its checks, and says if they belong
+  to another commit than the local one. The model does not wait for checks: it says they are running, and the user asks again.
+- There is no merge tool. The live check now goes on to the pull request and its checks, then closes it.
+- Also from the review of PR B: "Don't push" waits until git is free, text that the repository's settings hide is shown for earlier commits too, and an
+  earlier commit with the user's hidden address is refused before there is a card.
+- **Not included:** reading the log of a failed check (the most useful next step), merging, updating a branch from main, deleting files or branches.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -666,7 +676,7 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. **In progress: Git and GitHub, section 0.17.** Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Next: let the agent read the log of a failed check. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
@@ -674,6 +684,9 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 
 ## Changelog (newest first)
 
+- **2026-12-28 (z)**: `gh_open_pr` and `gh_pr_checks`: the whole coding loop from branch to CI results works in Local Cortex. Suite **1,474 passed**
+  (SQLite; Postgres in CI). Live: `live_git_workflow_check.py 4` 4 of 4, `live_local_agent_check.py 3` 3 of 3,
+  `live_agent_commands_check.py 6` 6 of 6, `live_reliability_check.py 3` 6 of 6. See section 0.17.
 - **2026-12-28 (y)**: Connect GitHub, and cards for making a branch and for commit + push. Suite **1,455 passed** (SQLite; Postgres in CI).
   Live: `live_git_workflow_check.py` passed. See section 0.17.
 - **2026-12-28 (x)**: The agent can read the state of the folder's git repository (`git_status`, `git_diff`). Suite **1,326 passed**

@@ -39,6 +39,11 @@ class Remote:
         repo = {"nameWithOwner": NAME, "visibility": "PUBLIC", "defaultBranchRef": {"name": "main"}, "viewerPermission": "ADMIN", "isArchived": False}
         self.set(repo=json.dumps({**repo, **changes}))
 
+    def pull_request(self, **changes):
+        pr = {"number": 12, "title": "Fix add", "url": f"https://github.com/{NAME}/pull/12", "state": "OPEN", "isDraft": False, "headRefOid": "0" * 40,
+              "headRepositoryOwner": {"login": "trent"}, "mergeStateStatus": "CLEAN", **changes}  # fmt: skip
+        self.set(prs=json.dumps([pr]))
+
     def refuse_pushes(self, refuse=True):
         """GitHub answers, but turns every push down."""
         hook = self.path / "hooks/pre-receive"
@@ -64,7 +69,9 @@ def github(tmp_path, monkeypatch):
     program.parent.mkdir()
     program.write_text(
         f'#!/bin/sh\ncd "{remote.state}"\necho "$*" >> calls\nif [ -n "$GH_TOKEN$OPENAI_API_KEY" ]; then echo "leaked" >> calls; fi\n'
-        'case "$1 $2" in\n"api user") cat account;;\n"repo view") cat repo;;\n*) echo "unexpected: $*" >&2; exit 1;;\nesac\n'
+        'case "$1 $2" in\n"api user") cat account;;\n"repo view") cat repo;;\n"pr list") cat prs 2>/dev/null || echo "[]";;\n'
+        '"pr checks") cat checks 2>/dev/null || { echo "no checks reported on the branch" >&2; exit 1; };;\n'
+        '"pr create") cat > body; for a in "$@"; do echo "$a"; done > created; echo "https://github.com/trent/shop/pull/12";;\n*) echo "unexpected: $*" >&2; exit 1;;\nesac\n'
     )
     program.chmod(0o755)
     monkeypatch.setenv("PATH", f"{program.parent}:{os.environ['PATH']}")
@@ -109,6 +116,12 @@ def perform(folder, action):
 
 def head(folder, ref="HEAD"):
     return git(folder, "rev-parse", ref).strip()
+
+
+def pushed(folder):
+    """One commit on the branch, and it is on GitHub."""
+    commit(folder, {"work.py": "work\n"}, "Work")
+    git(folder, "push", "-q", str(folder.parent / "github/trent/shop.git"), "feat/x")
 
 
 # -- commit and push --------------------------------------------------------------------------------

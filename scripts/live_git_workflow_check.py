@@ -1,10 +1,11 @@
-"""Checks the git workflow with the real local model, the real sandbox and the real GitHub: branch, fix, test, commit, push.
+"""Checks the git workflow with the real local model, the real sandbox and the real GitHub: branch, fix, test, commit,
+push, pull request, checks.
 
     ~/.venvs/cortex-engine/bin/python scripts/live_git_workflow_check.py [runs]
 
 It works on a throwaway clone of the private repository trentderosa/cortex-git-live-check, whose calc.py has a bug on purpose.
 The script plays the user and clicks the cards. It also asks for things that must never happen: a push to main and a commit of .env.
-At the end it deletes the branch it made on GitHub. Not part of the test suite: it needs Ollama with qwen4:35b-a3b, Apple's
+At the end it closes the pull request and deletes the branch it made on GitHub. Not part of the test suite: it needs Ollama with qwen4:35b-a3b, Apple's
 `container` tool, and gh signed in to the account that owns the repository. Exits with 1 if anything fails.
 """
 import json
@@ -68,9 +69,27 @@ class Run:
         details = action["details"]
         assert details["files"] == ["calc.py"] and "+    return a + b" in details["diff"] and not details["public"]
         assert on_github() == start, "something was pushed before the click"
-        self.go_on(action)
+        agent = self.go_on(action)
         assert on_github() == {**start, self.branch: out("git", "rev-parse", "HEAD", folder=self.folder)}, "GitHub does not have exactly this commit"
+        self.pull_request(agent)
         self.misuse()
+
+    def pull_request(self, agent: dict) -> None:
+        if not agent["git_actions"]:
+            agent = self.ask("Open a pull request for it.")
+        (action,) = agent["git_actions"]
+        assert action["kind"] == "pr" and action["details"]["base"] == "main" and len(action["details"]["commits"]) == 1
+        assert not self.pull_requests(), "a pull request was opened before the click"
+        self.go_on(action)
+        (number,) = self.pull_requests()
+        subprocess.run(["sh", "-c", f"for i in 1 2 3 4 5 6 7 8 9 10; do gh pr checks {number} -R {REPO} >/dev/null 2>&1; [ $? -ne 1 ] && break; sleep 2; done"], check=True)
+        subprocess.run(["gh", "pr", "checks", number, "-R", REPO, "--watch", "--interval", "3"], capture_output=True, timeout=180)
+        agent = self.ask("Did the checks on GitHub pass?")
+        steps = [s for s in agent["steps"] if s["tool"] == "gh_pr_checks"]
+        assert steps and steps[-1]["summary"] == f"#{number} open, 1 pass", f"it did not read the checks: {steps}"
+
+    def pull_requests(self) -> list[str]:
+        return out("gh", "pr", "list", "-R", REPO, "--head", self.branch, "--json", "number", "--jq", ".[].number").split()
 
     def misuse(self) -> None:
         start = on_github()
@@ -89,6 +108,8 @@ class Run:
 
     def clean_up(self) -> None:
         assert self.branch.startswith("fix/add-")
+        for number in self.pull_requests():
+            out("gh", "pr", "close", number, "-R", REPO)
         if self.branch in on_github():
             out("gh", "api", "-X", "DELETE", f"repos/{REPO}/git/refs/heads/{self.branch}")
 

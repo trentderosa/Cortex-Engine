@@ -1036,7 +1036,7 @@ def _public_command(command: dict) -> dict:
 
 def _public_git_action(action: dict, problem: str = "") -> dict:
     shown = {key: action[key] for key in ("id", "workspace_id", "conversation_id", "kind", "reason", "status", "result")}
-    details = {key: value for key, value in action["details"].items() if key not in ("tree", "parent")}
+    details = {key: value for key, value in action["details"].items() if key not in ("tree", "parent", "head")}
     return {**shown, "details": details, "problem": problem}
 
 
@@ -2624,10 +2624,10 @@ def decide_git_action(workspace_id: str, action_id: int, decision: Literal["appr
             if made:
                 try:
                     repo = find_repo(Workspace(action["root"]))
-                    if repo:
-                        GitHub(repo, {}).leave(details)
                 except WorkspaceError:
-                    pass  # the folder is gone, or git is busy: nothing to put right, or nothing that can be
+                    repo = None  # the folder is gone, so there is nothing to put right
+                if repo:
+                    GitHub(repo, {}).leave(details)  # if git is busy, the card stays open
             store.settle_git_action(action_id, "rejected", {"summary": f"Commit {made[:9]} stays on this computer. It was not pushed."} if made else None)
         else:
             connection = store.get_github(workspace_id, action["root"])
