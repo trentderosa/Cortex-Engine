@@ -59,6 +59,7 @@ from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
 from .core.local_agent import TOOL_TOKENS, build_messages, run_agent
 from .core.local_commands import Command, CommandRunner, show
+from .core.local_git import find_repo
 from .core.local_store import LocalStore
 from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_root, text_fingerprint
 from .core.pptx_text import PptxError, extract_pptx_text
@@ -976,6 +977,7 @@ def _ask_local_agent(
 ) -> Generator[tuple[str, object], None, None]:
     store = _local_store()
     runner = _command_runner(folder, str(workspace["id"]), conversation_id)
+    git = find_repo(folder)
     messages = build_messages(
         question=question,
         history=chat_service._trim_history(history),
@@ -985,8 +987,9 @@ def _ask_local_agent(
         instructions=workspace["instructions"],
         earlier_commands=store.list_commands(conversation_id),
         can_run=runner is not None,
+        has_git=git is not None,
     )
-    return run_agent(llm, folder, messages, model, runner, signal)
+    return run_agent(llm, folder, messages, model, runner, signal, git)
 
 
 def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) -> CommandRunner | None:

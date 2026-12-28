@@ -568,6 +568,25 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
   Starting Apple's service and copying a large folder can't be interrupted, so Stop then takes effect right after them. If the VM can't be killed
   within about 5 s, its own time limit ends it.
 
+## 0.17 Local Cortex, Step 2: Git and GitHub on this Mac (plan approved by Trent, 2026-12-28)
+
+Three PRs: **A** `git_status` and `git_diff`, **B** Connect GitHub, `git_create_branch`, `git_commit_and_push`, **C** `gh_open_pr`,
+`gh_pr_checks`, live check.
+
+**Decided:** Git and `gh` run on the Mac, never in the VM, which gets no `.git` and no credentials. The model fills in fields and never writes
+a command. Every branch, commit + push and PR needs a click on a card, without "always allow". Never: `main`/`master`/the default branch,
+force-push, `reset --hard`, secret files. There is no merge tool. Everything only with `LOCAL_ONLY=true`. GitHub is contacted only in projects
+where the owner switched on Connect GitHub. Trent also approved a private test repository, `trentderosa/cortex-git-live-check`
+(`gh` here can't delete repositories, so it stays).
+
+**PR A, read-only (branch `feat/local-git-read-tools`):**
+- `core/local_git.py`: `GitRepo` runs fixed git commands with a time limit, an output limit, Stop, and an environment without this app's keys.
+  The tools exist only if the attached folder itself has a `.git`. No network.
+- **A repository's settings can run programs**, even for `git status` (`core.fsmonitor`; tried out). Hooks and fsmonitor are switched off, but
+  that does not cover filters, so `.git/config` may only have settings from a list of harmless ones (`_HARMLESS`). Anything else is refused by
+  name. The user's global settings are not read. Worktrees, submodules and repositories that share objects are refused.
+- Files that may hold secrets are counted, not named, and never appear in a diff. Renames are switched off so that every file is checked by its own name.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -620,7 +639,7 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. **In progress: Git and GitHub, section 0.17.** Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
@@ -628,6 +647,8 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 
 ## Changelog (newest first)
 
+- **2026-12-28 (x)**: The agent can read the state of the folder's git repository (`git_status`, `git_diff`). Suite **1,312 passed**
+  (SQLite; Postgres in CI). See section 0.17.
 - **2026-12-28 (w)**: Agent turns of up to 25 steps, a Stop button, `list_files` as a tree, and code blocks that render correctly.
   Suite **1,275 passed** (SQLite; Postgres in CI). Live: `live_reliability_check.py 4` 7 of 7, `live_agent_commands_check.py 6` 6 of 6,
   `live_local_agent_check.py 3` 3 of 3. See section 0.16.
