@@ -90,6 +90,7 @@ def test_diff_of_uncommitted_work_and_of_the_branch(folder):
     assert summary == "2 changed files" and "-one\n+two" in text and "+++ b/src/new.py" in text and "+fresh" in text and "b.py" not in text
     text, summary = repo(folder).git_diff(path="src")
     assert summary == "1 changed files" and "+fresh" in text and "two" not in text
+    assert repo(folder).git_diff(path="SRC")[1] == summary or not (folder / "SRC").exists()  # as macOS sees it
     text, summary = repo(folder).git_diff(scope="branch")
     assert summary == "1 changed files" and "+++ b/src/b.py" in text and "fresh" not in text and "two" not in text
 
@@ -103,6 +104,41 @@ def test_secrets_are_neither_shown_nor_named(folder):
     for path in (".env", "../outside", ".git/config", "/etc/hosts"):
         with pytest.raises(WorkspaceError):
             repo(folder).git_diff(path=path)
+
+
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("secret_goes", [False, True])
+def test_a_file_swapped_with_a_folder_does_not_uncover_the_secret_in_it(folder, committed, secret_goes):
+    """Git takes the name of a file to mean everything below it as well."""
+    git(folder, "switch", "-q", "main")
+    before, after = ({"deploy/.env": "TOKEN=hunter2\n"}, {"deploy": "plain\n"})[:: 1 if secret_goes else -1]
+    commit(folder, before, "Before")
+    git(folder, "push", "-q", "origin", "main")
+    git(folder, "switch", "-q", "-c", "swap")
+    git(folder, "rm", "-q", *before)
+    for name, content in after.items():
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_text(content)
+        git(folder, "add", "-f", name)
+    if committed:
+        git(folder, "commit", "-qm", "Swap")
+    text, _ = repo(folder).git_diff(scope="branch" if committed else "uncommitted")
+    assert "plain" in text and "TOKEN" not in text and ".env" not in text and "1 more may hold secrets" in text
+
+
+def test_a_refused_setting_does_not_show_a_token_in_its_name(folder):
+    git(folder, "config", "url.https://x:hunter2@github.com/.insteadOf", "https://github.com/")
+    with pytest.raises(GitError) as refused:
+        repo(folder).git_status()
+    assert "'url...insteadof'" in str(refused.value) and "hunter2" not in str(refused.value)
+
+
+@pytest.mark.parametrize("name", ["objects", "refs", "index", "HEAD", "info", "objects/pack", "refs/heads"])
+def test_a_repository_with_links_inside_is_refused(folder, tmp_path, name):
+    (folder / ".git" / name).rename(tmp_path / "elsewhere")
+    (folder / ".git" / name).symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(GitError, match="another folder"):
+        repo(folder).git_status()
 
 
 def test_a_long_diff_is_cut_and_says_so(folder, monkeypatch):
@@ -120,7 +156,7 @@ def test_a_long_diff_is_cut_and_says_so(folder, monkeypatch):
     "key",
     ["filter.x.clean", "filter.x.process", "diff.external", "diff.x.textconv", "diff.x.command", "core.sshCommand", "core.worktree", "core.attributesFile",
      "include.path", "includeIf.gitdir:/.path", "url.https://evil.example/.insteadOf", "remote.origin.pushurl", "remote.origin.uploadpack", "remote.origin.promisor",
-     "remote.origin.proxy", "gpg.program", "credential.helper", "http.proxy", "alias.status", "extensions.worktreeConfig", "core.gitProxy", "submodule.x.update"],
+     "remote.origin.proxy", "gpg.program", "gc.recentObjectsHook", "credential.helper", "http.proxy", "alias.status", "extensions.worktreeConfig", "core.gitProxy", "submodule.x.update"],
 )  # fmt: skip
 def test_settings_that_could_run_or_redirect_something_are_refused(folder, key):
     git(folder, "config", key, "false")
@@ -179,8 +215,14 @@ def test_only_an_ordinary_repository_at_the_top_of_the_folder(folder, tmp_path):
         repo((tmp_path / "shared").resolve()).git_status()
 
 
+def test_a_file_with_only_a_new_time_is_not_a_change(folder):
+    os.utime(folder / "calc.py", (1, 1))
+    assert repo(folder).git_diff()[1] == "0 changed files" == repo(folder).git_status()[1].removeprefix("feat/x, ")
+
+
 def test_reading_changes_nothing(folder):
     (folder / "calc.py").write_text("two\n")
+    os.utime(folder / "src/a.py", (1, 1))  # same content, other time: git would like to note that in its index
     index, listing = (folder / ".git/index").read_bytes(), sorted(p.name for p in (folder / ".git").iterdir())
     repo(folder).git_status(), repo(folder).git_diff(), repo(folder).git_diff(scope="branch")
     assert (folder / ".git/index").read_bytes() == index and sorted(p.name for p in (folder / ".git").iterdir()) == listing

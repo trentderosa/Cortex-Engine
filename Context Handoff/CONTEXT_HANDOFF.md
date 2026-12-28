@@ -584,8 +584,11 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
   The tools exist only if the attached folder itself has a `.git`. No network.
 - **A repository's settings can run programs**, even for `git status` (`core.fsmonitor`; tried out). Hooks and fsmonitor are switched off, but
   that does not cover filters, so `.git/config` may only have settings from a list of harmless ones (`_HARMLESS`). Anything else is refused by
-  name. The user's global settings are not read. Worktrees, submodules and repositories that share objects are refused.
+  name. The user's global settings are not read. Worktrees, submodules and repositories that share objects or have links inside `.git` are refused.
 - Files that may hold secrets are counted, not named, and never appear in a diff. Renames are switched off so that every file is checked by its own name.
+- Found in review, all reproduced and tested: to git a path also means everything below it, so a file that replaced a folder uncovered the
+  folder's `.env`; a refused setting can have a token in its name, so only its ends are shown; `git diff` rewrites the index, so it gets a copy
+  (which must keep its timestamp, or git misses very recent edits).
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -647,7 +650,7 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 
 ## Changelog (newest first)
 
-- **2026-12-28 (x)**: The agent can read the state of the folder's git repository (`git_status`, `git_diff`). Suite **1,312 passed**
+- **2026-12-28 (x)**: The agent can read the state of the folder's git repository (`git_status`, `git_diff`). Suite **1,326 passed**
   (SQLite; Postgres in CI). See section 0.17.
 - **2026-12-28 (w)**: Agent turns of up to 25 steps, a Stop button, `list_files` as a tree, and code blocks that render correctly.
   Suite **1,275 passed** (SQLite; Postgres in CI). Live: `live_reliability_check.py 4` 7 of 7, `live_agent_commands_check.py 6` 6 of 6,

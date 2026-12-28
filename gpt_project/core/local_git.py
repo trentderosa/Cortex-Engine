@@ -29,9 +29,9 @@ _HARMLESS = re.compile(
     r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|precomposeunicode|autocrlf|eol|safecrlf"
     r"|quotepath|abbrev|longpaths|trustctime|checkstat|preloadindex|untrackedcache|commitgraph|fsmonitor|hookspath)"  # the last two: see _FIXED
     r"|remote\..+\.(url|fetch|prune|tagopt|gh-resolved)"
-    r"|branch\..+\.(remote|merge|rebase|description|vscode-merge-base|gh-merge-base|github-pr-owner-number|github-pr-base-branch)"
-    r"|user\.(name|email)|init\.defaultbranch|pull\.(rebase|ff)|push\.(default|autosetupremote)|fetch\.prune|merge\.(ff|conflictstyle)"
-    r"|(color|advice|gc|rerere)\..+"
+    r"|branch\..+\.(remote|merge|rebase|description|vscode-merge-base|gh-merge-base|gk-merge-base|github-pr-owner-number|github-pr-base-branch)"
+    r"|remote\.pushdefault|user\.(name|email)|init\.defaultbranch|pull\.(rebase|ff)|push\.(default|autosetupremote)|fetch\.prune|merge\.(ff|conflictstyle)"
+    r"|(color|advice|rerere)\..+|gc\.(auto|autodetach|autopacklimit|pruneexpire)"
 )
 _FIXED = ["-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "core.quotePath=false", "-c", "color.ui=false"]
 _DIFF = ["--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all"]  # no renames: every file is checked by its own name
@@ -78,7 +78,7 @@ class GitRepo:
         self.stop = stop
 
     # -- running git ---------------------------------------------------------------------------
-    def _run(self, args: list[str], ok: tuple[int, ...] = (0,), limit: int | None = None) -> tuple[int, str, bool]:
+    def _run(self, args: list[str], ok: tuple[int, ...] = (0,), limit: int | None = None, extra: dict[str, str] | None = None) -> tuple[int, str, bool]:
         """(exit code, output, whether it was cut off at the limit)"""
         command = [shutil.which("git") or "git", "--no-pager", *_FIXED, f"--git-dir={self.dir}", f"--work-tree={self.folder.root}", *args]
         stop = self.stop or StopSignal()
@@ -86,7 +86,7 @@ class GitRepo:
         with tempfile.TemporaryFile() as problems:
             try:
                 process = subprocess.Popen(
-                    command, cwd=self.folder.root, env=_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=problems
+                    command, cwd=self.folder.root, env={**_environment(), **(extra or {})}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=problems
                 )
             except OSError as exc:
                 raise GitError("Git could not be started.") from exc
@@ -125,10 +125,12 @@ class GitRepo:
         """Raises GitError unless the folder is the top of an ordinary repository whose settings are harmless."""
         if self.dir.is_symlink() or not self.dir.is_dir():
             raise GitError("This folder is a git worktree or submodule. Git only works here if the folder has its own .git folder.")
-        if any(os.path.lexists(self.dir / name) for name in ("commondir", "objects/info/alternates")):
+        # A link would make git read, and later write, somewhere else.
+        inside = [entry for name in (".", "objects", "objects/info", "refs", "refs/remotes", "info") for entry in self._entries(name)]
+        if any(entry.is_symlink() for entry in inside) or any(os.path.lexists(self.dir / name) for name in ("commondir", "objects/info/alternates")):
             raise GitError("This repository keeps part of its data in another folder, so it can't be used here.")
         config = self.dir / "config"
-        if config.is_symlink() or not config.is_file():
+        if not config.is_file():
             raise GitError("This repository's settings can't be read.")
         # Read as a plain file: nothing it says is followed or run.
         for line in _paths(self._git("config", "--file", str(config), "--no-includes", "--list", "-z")):
@@ -136,10 +138,19 @@ class GitRepo:
             section, _, rest = key.partition(".")
             name, dot, last = rest.rpartition(".")
             if not _HARMLESS.fullmatch(f"{section.lower()}.{name}{dot}{last.lower()}") or (key.lower() == "core.bare" and value.lower() != "false"):
+                # Without the part in the middle, which can be an address with a password.
+                shown = _one_line(f"{section}{'...' if name else '.'}{last}")[:100]
                 raise GitError(
-                    f"This repository has the setting '{_one_line(key)[:100]}' in .git/config, which could run a program or use another place. "
+                    f"This repository has the setting '{shown}' in .git/config, which could run a program or use another place. "
                     "Cortex only works with repositories that have none of these."
                 )
+
+    def _entries(self, name: str) -> list[os.DirEntry]:
+        try:
+            with os.scandir(self.dir / name) as found:
+                return list(found)
+        except OSError:
+            return []
 
     # -- what is where -------------------------------------------------------------------------
     def branch(self) -> str | None:
@@ -233,11 +244,12 @@ class GitRepo:
             if not start:
                 raise GitError("There is no main branch from GitHub to compare with.")
             base, end, title = start, ["HEAD"], f"Commits on this branch since origin/{default}"
-        found = _paths(self._git("diff", *_DIFF, "--name-only", "-z", base, *end, "--"))
+        found = self._changed_between([base, *end])
         new = [] if end else _paths(self._git("ls-files", "-z", "--others", "--exclude-standard"))
 
         def chosen(paths: list[str]) -> list[str]:
-            return [p for p in paths if wanted == "." or p == wanted or p.startswith(f"{wanted}/")]
+            within = wanted.casefold()  # on a Mac, SRC and src are the same folder
+            return [p for p in paths if wanted == "." or p.casefold() == within or p.casefold().startswith(f"{within}/")]
 
         found, new = chosen(found), chosen(new)
         tracked, untracked = [p for p in found if _may_show(p)], [p for p in new if _may_show(p)]
@@ -251,7 +263,7 @@ class GitRepo:
             lines.append(f"  [{hidden} more may hold secrets, so they are not shown]")
         text, cut = "", len(names) > MAX_PATHS
         if tracked:
-            _, text, too_long = self._run(["diff", *_DIFF, base, *end, "--", *tracked[:MAX_PATHS]], limit=MAX_DIFF_CHARS * 4)
+            text, too_long = self._show_diff([base, *end], tracked[:MAX_PATHS], [p for p in found if not _may_show(p)])
             cut = cut or too_long
         for name in untracked[:MAX_PATHS]:
             if len(text) > MAX_DIFF_CHARS:
@@ -263,3 +275,25 @@ class GitRepo:
         if cut or len(text) > MAX_DIFF_CHARS:
             text = text[:MAX_DIFF_CHARS] + "\n[Cut off here. Use path to see one file or folder.]"
         return "\n".join(lines) + (f"\n\n{text}" if text else ""), f"{len(names)} changed files"
+
+    def _compare(self, args: list[str], limit: int | None = None) -> tuple[str, bool]:
+        """git diff on a copy of the index, because it updates the index it uses."""
+        with tempfile.TemporaryDirectory(prefix="cortex-git-") as folder:
+            index = Path(folder) / "index"
+            if (self.dir / "index").exists():
+                shutil.copy2(self.dir / "index", index)  # with its time, by which git sees which files it must look into
+            _, text, cut = self._run(["diff", *_DIFF, *args], limit=limit, extra={"GIT_LITERAL_PATHSPECS": "0", "GIT_INDEX_FILE": str(index)})
+        return text, cut
+
+    def _changed_between(self, between: list[str]) -> list[str]:
+        text, cut = self._compare(["--name-only", "-z", *between, "--"])
+        if cut:
+            raise GitError("This repository has too many files or changes for this.")
+        return _paths(text)
+
+    def _show_diff(self, between: list[str], paths: list[str], hidden: list[str]) -> tuple[str, bool]:
+        """(the diff of these files, whether it was cut off)"""
+        # To git, a name also means everything below it: where a file replaced a folder, the folder's secrets have to be left out by name.
+        below = [h for h in hidden if any(h.startswith(f"{p}/") for p in paths)]
+        chosen = [*(f":(top,literal){p}" for p in paths), *(f":(top,exclude,literal){h}" for h in below)]
+        return self._compare([*between, "--", *chosen], limit=MAX_DIFF_CHARS * 4)
