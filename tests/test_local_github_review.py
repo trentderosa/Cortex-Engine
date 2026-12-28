@@ -155,6 +155,30 @@ def test_earlier_commits_are_shown_completely(folder):  # noqa: F811
     assert "+109" in many["diff"] and details["workflows"] and many["not_shown"] == [] and logo["not_shown"] == ["logo.png"]
 
 
+def test_text_that_git_hides_in_an_earlier_commit_is_shown(folder):  # noqa: F811
+    commit(folder, {".gitattributes": "*.lock -diff\n", "x.lock": "hidden text\n"}, "Lock")
+    (folder / "x.lock").unlink()
+    git(folder, "commit", "-qam", "Gone")
+    (folder / "calc.py").write_text("fixed\n")
+    lock, gone = propose(folder, "calc.py").details["earlier"]
+    assert "+hidden text" in lock["diff"] and lock["not_shown"] == [] and gone["not_shown"] == ["x.lock"]
+
+
+@pytest.mark.parametrize("public", [None, "trent@example.invalid"])
+def test_an_earlier_commit_with_a_hidden_address(folder, github, public):  # noqa: F811
+    github.sign_in(email=public)
+    (folder / "b.py").write_text("b\n")
+    git(folder, "add", "b.py")
+    git(folder, "commit", "-qm", "Mine", "--author", "Trent Tester <trent@example.invalid>")
+    (folder / "calc.py").write_text("fixed\n")
+    if public:
+        assert propose(folder, "calc.py").details["earlier"][0]["author"] == "Trent Tester <trent@example.invalid>, committed by Test <t@example.invalid>"
+        return
+    with pytest.raises(GitError, match="hidden on GitHub") as refused:
+        propose(folder, "calc.py")
+    assert "trent@example.invalid" not in str(refused.value) and "7+trent@users.noreply.github.com" in str(refused.value)
+
+
 def test_earlier_commits_that_do_not_fit_on_a_card_are_refused(folder):  # noqa: F811
     commit(folder, {"big.txt": "line\n" * 60_000}, "Big")
     (folder / "calc.py").write_text("fixed\n")
@@ -201,3 +225,21 @@ def test_a_submodule_is_not_committed(folder, tmp_path):  # noqa: F811
     git(folder, "rm", "-q", "--cached", "lib")
     with pytest.raises(GitError):
         propose(folder, "lib")
+
+
+def test_leaving_a_commit_waits_until_git_is_free(folder, github, monkeypatch):  # noqa: F811
+    (folder / "calc.py").write_text("fixed\n")
+    action = propose(folder, "calc.py")
+    broken = hub(folder)
+    monkeypatch.setattr(broken, "_settle_index", lambda details: (_ for _ in ()).throw(GitError("crash")))
+    with pytest.raises(GitError):
+        broken.perform("commit", action.details, lambda d: None)
+    (folder / ".git/index.lock").touch()
+    with pytest.raises(GitError, match="index.lock"):
+        hub(folder).leave(action.details)
+    (folder / ".git/index.lock").unlink()
+    hub(folder).leave(action.details)
+    assert git(folder, "status", "--porcelain") == ""
+    git(folder, "config", "filter.x.clean", "false")
+    with pytest.raises(GitError, match="could run a program"):
+        hub(folder).leave(action.details)

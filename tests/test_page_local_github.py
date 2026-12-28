@@ -5,7 +5,7 @@ import pytest
 
 from tests.test_local_agent import call
 from tests.test_local_git import commit, git
-from tests.test_local_github import NAME, folder, github, head  # noqa: F401
+from tests.test_local_github import NAME, folder, github, head, pushed  # noqa: F401
 from tests.test_local_github_app import BRANCH, COMMIT
 from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401
 from tests.test_page_local_agent import ask, attach, cards, click, local_only  # noqa: F401
@@ -105,3 +105,19 @@ def test_a_two_file_diff_is_colored_right(connected, folder, monkeypatch):  # no
     rows = "chatEl.querySelectorAll('.git-card')[0].querySelectorAll('.{}').map(r => r.textContent)"
     assert connected.run(rows.format("added")) == ["+fixed", "+b"]
     assert json.dumps(connected.run(rows.format("removed"))) == json.dumps(["-def add(a, b):", "-    return a - b", "-a"])
+
+
+def test_a_pull_request_card_and_its_link(connected, folder, github, monkeypatch):  # noqa: F811
+    pushed(folder)
+    pr = call("gh_open_pr", title="Fix add", body="It subtracted.", reason="Ready.", draft=True)
+    ask(connected, monkeypatch, [pr], "Please approve.", "The tests are running.")
+    (card,) = cards(connected)
+    for text in ("Open this pull request?", "trent/shop (PUBLIC", "From feat/x into main, as a draft, opened as trent", " Work", "Fix add\n\nIt subtracted."):
+        assert text in card, text
+    assert connected.run("chatEl.querySelector('.git-card').querySelector('.approve').textContent") == "Open pull request"
+    click(connected, "approve")
+    (card,) = cards(connected)
+    assert "Pull request #12 is open." in card and "Open on GitHub" in card and "The tests are running." in connected.run("chatEl.textContent")
+    links = "renderGitCard({...%s, result: {summary: 's', url: %s}}).textContent.includes('Open on GitHub')"
+    action = json.dumps({"kind": "branch", "reason": "r", "status": "done", "details": {"branch": "b", "base": "main", "repo": NAME}})
+    assert [connected.run(links % (action, json.dumps(u))) for u in ("https://github.com/a/b/pull/1", "javascript:alert(1)//https://github.com/a/b/pull/1", "https://evil.example/a/b/pull/1")] == [True, False, False]

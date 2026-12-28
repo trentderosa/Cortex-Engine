@@ -1,7 +1,7 @@
-"""What the local agent may do with git and GitHub after a click: make a branch, and commit and push files.
+"""What the local agent may do with git and GitHub after a click: make a branch, commit and push files, and open a pull request.
 
 propose_...() checks a request and returns what the card shows. perform() runs after the click, checks everything again, and does exactly
-what was shown. Pushing uses the user's own sign-in in `gh`, which Cortex never reads. There is no way to push to the main branch, to
+what was shown. Only pr_checks() needs no click: it reads. Pushing uses the user's own sign-in in `gh`, which Cortex never reads. There is no way to push to the main branch, to
 overwrite commits on GitHub, or to throw work away: no function here does that, and the model can't add options.
 """
 from __future__ import annotations
@@ -28,7 +28,10 @@ MAX_FILES = 100
 MAX_FILE_BYTES = 5_000_000
 MAX_MESSAGE_CHARS = 5000
 MAX_CARD_DIFF_CHARS = 200_000  # a larger commit can't be judged on a card
+MAX_TITLE_CHARS = 200
+MAX_BODY_CHARS = 20_000
 MAX_EARLIER_COMMITS = 30
+MAX_CHECKS = 50
 MAX_SCANNED_BYTES = 20_000_000
 
 _PROTECTED = {"main", "master"}
@@ -145,11 +148,15 @@ class GitHub:
         """A tool call of the model. proposed: files with edits it proposed in this turn."""
         if name == "git_create_branch":
             return self.propose_branch(**arguments)
+        if name == "gh_open_pr":
+            return self.propose_pr(**arguments)
         return self.propose_commit(**arguments, waiting=self.waiting | proposed)
 
     def perform(self, kind: str, details: dict, save: Callable[[dict], None]) -> dict:
         """After the click."""
-        return self.make_branch(details) if kind == "branch" else self.commit_and_push(details, save)
+        if kind == "branch":
+            return self.make_branch(details)
+        return self.open_pr(details) if kind == "pr" else self.commit_and_push(details, save)
 
     def look(self) -> dict:
         """Checks that everything is still as it was when the user connected GitHub, and returns how GitHub looks now."""
@@ -235,7 +242,7 @@ class GitHub:
         self._only_these(parent, tree, files)
         diff = self._diff(parent, tree)
         self.fetch(now["default"])
-        earlier = self._earlier(parent)
+        earlier = self._earlier(parent, now)
         self._scan(["diff-tree", "-r", "-p", "--text", *local_git.DIFF, parent, tree], "These changes")
         touched = files + [path for commit in earlier for path in commit["files"]]
         return GitAction("commit", reason, {
@@ -322,12 +329,13 @@ class GitHub:
         given = "\n".join([commit, *(f"^{sha}" for sha in sorted(known) if _COMMIT_ID.fullmatch(sha))]) + "\n"
         return self.repo.run(["rev-list", "--reverse", "--topo-order", "--ignore-missing", "--stdin"], given=given)[1].split()
 
-    def _earlier(self, parent: str) -> list[dict]:
+    def _earlier(self, parent: str, now: dict) -> list[dict]:
         """Commits that would be pushed along, as the card shows them. Each is checked, so a secret that was deleted later is still found."""
         ids = self._outgoing(parent)
         first = "The user has to push the earlier commits first: they"
         if len(ids) > MAX_EARLIER_COMMITS:
             raise GitError(f"{first} are more than {MAX_EARLIER_COMMITS}, too many for a card.")
+        own = self._identity()[1]
         earlier, size = [], 0
         for commit in ids:
             compare = ["diff-tree", "--root", "-r", "-c", "--no-commit-id"]  # -c: of a merge only what it changed itself
@@ -338,20 +346,35 @@ class GitHub:
                 except GitError as exc:
                     raise GitError(f"The earlier commit {commit[:9]}, which is not on GitHub yet, contains a file that may hold secrets or private data. The user has to take it out first.") from exc
             self._scan([*compare, "-p", "--text", *local_git.DIFF, commit], f"The changes of the earlier commit {commit[:9]}")
-            author, _, message = self.repo.git("show", "-s", "--no-show-signature", "--format=%an <%ae>%n%B", commit).strip().partition("\n")
+            about = self.repo.git("show", "-s", "--no-show-signature", "--format=%an <%ae>%n%cn <%ce>%n%B", commit).strip()
+            author, committer, message = (about.split("\n", 2) + [""])[:3]
+            if self._is_hidden(own, now) and f"<{own}>".casefold() in f"{author}{committer}".casefold():
+                raise GitError(
+                    f"The earlier commit {commit[:9]} has the user's email address, which is hidden on GitHub, so GitHub would refuse it. The user "
+                    f"can set the address {now['noreply']} with git config user.email, and then renew the author of the commits that are not pushed yet."
+                )
+            author += "" if committer == author else f", committed by {committer}"
             if secret := _find_secret("\n".join([author, message, *paths])):
                 raise GitError(f"The earlier commit {commit[:9]} has a message or file name with what looks like {secret}.")
             _, diff, cut = self.repo.run([*compare, "-p", *local_git.DIFF, commit], limit=MAX_CARD_DIFF_CHARS)
+            not_shown = self._not_shown(compare, commit)
+            if text := [path for path in not_shown if self._is_text(commit, path)]:  # only the repository's settings hide these
+                _, more, cut_more = self.repo.run([*compare, "-p", "--text", *local_git.DIFF, commit, "--", *text], limit=MAX_CARD_DIFF_CHARS)
+                diff, cut, not_shown = diff + more, cut or cut_more, [path for path in not_shown if path not in text]
             size += len(diff) + len(message) + sum(map(len, paths))
             if cut or size > MAX_CARD_DIFF_CHARS:
                 raise GitError(f"{first} are too large for a card.")
-            earlier.append({"id": commit, "message": message, "author": author, "files": paths, "not_shown": self._not_shown(compare, commit), "diff": diff})
+            earlier.append({"id": commit, "message": message, "author": author, "files": paths, "not_shown": not_shown, "diff": diff})
         return earlier
 
     def _not_shown(self, compare: list[str], commit: str) -> list[str]:
         """Files of which the diff doesn't show the content: pictures and the like."""
         rows = split_paths(self.repo.git(*(part for part in compare if part != "-c"), "-m", "--first-parent", "--numstat", "--no-renames", "-z", commit))
         return [row[4:] for row in rows if row.startswith("-\t-\t")]
+
+    def _is_text(self, commit: str, path: str) -> bool:
+        code, text, cut = self.repo.run(["cat-file", "blob", f"{commit}:{path}"], ok=(0, 128))  # 128: deleted in this commit
+        return code == 0 and not cut and "\0" not in text and "\ufffd" not in text
 
     def _entries(self, output: str) -> dict[str, str]:
         """path: mode and content, from ls-files -s or ls-tree"""
@@ -382,6 +405,7 @@ class GitHub:
 
     def leave(self, details: dict) -> None:
         """The user decided not to push a commit that was made."""
+        self.repo.check()
         if self.repo.git("rev-parse", "HEAD").strip() == details["commit"]:
             self._settle_index(details)
 
@@ -393,22 +417,28 @@ class GitHub:
         if secret := _find_secret(added):
             raise GitError(f"{what} contain what looks like {secret}, so nothing is committed or pushed. Tell the user, and don't repeat its value.")
 
-    def _author(self, now: dict) -> str:
-        """As in the user's own commits: from the repository, or else from the user's settings. The card shows it.
-
-        Someone who hides their address on GitHub doesn't want it in a commit there, and GitHub refuses such a push (GH007). So then it is
-        the address that GitHub made for this.
-        """
+    def _identity(self) -> tuple[str, str]:
+        """Name and address as in the user's own commits: from the repository, or else from the user's settings."""
         values = []
         for key in ("user.name", "user.email"):
             value = self.repo.find("config", "--file", str(self.repo.dir / "config"), "--no-includes", "--get", key) or _global_setting(key)
             if not value or re.search(r"[<>\x00-\x1f]", value):
                 raise GitError("Git doesn't know who you are. Set user.name and user.email with git config first.")
             values.append(value)
-        name, email = values
-        if email.casefold() != (now["email"] or "").casefold() and not email.casefold().endswith("@users.noreply.github.com"):
-            email = now["noreply"]
-        return f"{name} <{email}>"
+        return values[0], values[1]
+
+    @staticmethod
+    def _is_hidden(email: str, now: dict) -> bool:
+        return email.casefold() != (now["email"] or "").casefold() and not email.casefold().endswith("@users.noreply.github.com")
+
+    def _author(self, now: dict) -> str:
+        """The author of a new commit. The card shows it.
+
+        Someone who hides their address on GitHub doesn't want it in a commit there, and GitHub refuses such a push (GH007). So then it is
+        the address that GitHub made for this.
+        """
+        name, email = self._identity()
+        return f"{name} <{now['noreply'] if self._is_hidden(email, now) else email}>"
 
     def _has_hooks(self) -> bool:
         """Whether the user's own commits would run something first, such as a formatter."""
@@ -465,6 +495,92 @@ class GitHub:
         self.repo.git("update-ref", "--create-reflog", "-m", f"commit: {subject}", f"refs/heads/{details['branch']}", details["commit"], parent)
 
 
+    # -- pull requests -------------------------------------------------------------------------
+    def _pushed(self, branch: str) -> str | None:
+        """The commit that a branch has on GitHub now."""
+        return _network(self.repo, "ls-remote", ADDRESS.format(self.connection["repo"]), f"refs/heads/{branch}").partition("\t")[0].strip() or None
+
+    def _pull_requests(self, branch: str) -> list[dict]:
+        """This branch's own ones, the newest first. A fork can have a branch of the same name."""
+        fields = "number,title,url,state,isDraft,headRefOid,headRepositoryOwner,mergeStateStatus"
+        found = gh_json(["pr", "list", f"--repo={self.connection['repo']}", f"--head={branch}", "--state=all", "--limit=20", f"--json={fields}"], self.repo.stop)
+        owner = self.connection["repo"].partition("/")[0].casefold()
+        return [pr for pr in found if ((pr.get("headRepositoryOwner") or {}).get("login") or "").casefold() == owner]
+
+    def _open_one(self, branch: str) -> dict | None:
+        return next((pr for pr in self._pull_requests(branch) if pr["state"] == "OPEN"), None)
+
+    def propose_pr(self, title: str, body: str, reason: str, draft: bool = False) -> GitAction:
+        now = self.look()
+        branch = self._work_branch(now)
+        title = " ".join(check_text(title, "title", MAX_TITLE_CHARS).split())
+        body = check_text(body, "description", MAX_BODY_CHARS)
+        head = self.repo.git("rev-parse", "HEAD").strip()
+        if self._pushed(branch) != head:
+            raise GitError(f"The last commit of '{branch}' is not on GitHub yet. Use git_commit_and_push first.")
+        if found := self._open_one(branch):
+            raise GitError(f"This branch already has an open pull request: {found['url']}. New commits on the branch are added to it by themselves.")
+        base = self.fetch(now["default"])
+        commits = split_paths(self.repo.git("log", "-z", "--no-show-signature", f"--max-count={MAX_EARLIER_COMMITS}", "--format=%h %s", f"{base}..{head}"))
+        if not commits:
+            raise GitError(f"This branch has no commits that {now['default']} doesn't have, so there is nothing to open a pull request for.")
+        return GitAction("pr", reason, {
+            "branch": branch, "base": now["default"], "title": title, "body": body, "draft": draft, "head": head, "commits": [one_line(c)[:200] for c in commits],
+            "uncommitted": len(self.repo.changed_files()), **{key: now[key] for key in ("repo", "account", "public")},
+        })  # fmt: skip
+
+    def open_pr(self, details: dict) -> dict:
+        now = self.look()
+        if any(now[key] != details[key] for key in ("repo", "account", "public")) or now["default"] != details["base"]:
+            raise GitError("The repository, account or main branch on GitHub has changed since this was shown. Ask for a new card.")
+        branch = details["branch"]
+        if self._is_protected(branch, now):
+            raise GitError(f"'{branch}' is a protected branch.")
+        if self._pushed(branch) != details["head"]:
+            raise GitError(f"'{branch}' has other commits on GitHub than when this was shown. Ask for a new card.")
+        if found := self._open_one(branch):  # opened just before a crash, or by the user
+            return {"summary": f"Pull request #{found['number']} is open.", "url": self._checked_url(found["url"])}
+        args = ["pr", "create", f"--repo={details['repo']}", f"--head={branch}", f"--base={details['base']}", f"--title={details['title']}", "--body-file=-"]
+        url = self._checked_url(gh([*args, *(["--draft"] if details["draft"] else [])], self.repo.stop, given=details["body"]).strip())
+        return {"summary": f"Pull request #{url.rpartition('/')[2]} is open.", "url": url}
+
+    def _checked_url(self, url: str) -> str:
+        if not re.fullmatch(rf"https://github\.com/{re.escape(self.connection['repo'])}/pull/[0-9]+", url, re.IGNORECASE):
+            raise GitError("GitHub's answer could not be read. Look on GitHub whether the pull request was opened.")
+        return url
+
+    def pr_checks(self) -> tuple[str, str]:
+        """(text for the model, short summary for the user)"""
+        now = self.look()
+        branch = self.repo.branch()
+        if not branch or self._is_protected(branch, now):
+            raise GitError("Pull requests belong to a branch of their own, and none is checked out.")
+        found = self._pull_requests(branch)
+        pr = next((p for p in found if p["state"] == "OPEN"), found[0] if found else None)
+        if not pr:
+            return f"The branch {branch} has no pull request yet.", "no pull request"
+        state = "draft" if pr["isDraft"] and pr["state"] == "OPEN" else pr["state"].lower()
+        lines = [f"Pull request #{pr['number']} ({state}): {one_line(pr['title'])[:200]}", self._checked_url(pr["url"])]
+        if pr["state"] == "OPEN" and pr["mergeStateStatus"] == "DIRTY":
+            lines.append("It has conflicts with the main branch. The user has to solve them.")
+        if pr["headRefOid"] != self.repo.git("rev-parse", "HEAD").strip():
+            lines.append(f"Its last commit is {pr['headRefOid'][:9]}, which is not the last commit on this computer.")
+        try:
+            checks = gh_json(["pr", "checks", str(pr["number"]), f"--repo={self.connection['repo']}", "--json=name,bucket"], self.repo.stop, ok=(0, 8))  # 8: some are still running
+        except GitError as exc:
+            if "no checks reported" not in str(exc):
+                raise
+            checks = []
+        lines.append("Checks:" if checks else "No checks have been reported yet. They can take a moment to start.")
+        # Failed ones first, in case the list is cut.
+        checks.sort(key=lambda check: ("fail", "cancel", "pending").index(check["bucket"]) if check["bucket"] in ("fail", "cancel", "pending") else 9)
+        lines += [f"  {check['bucket']}: {one_line(check['name'])[:100]}" for check in checks[:MAX_CHECKS]]
+        if len(checks) > MAX_CHECKS:
+            lines.append(f"  [and {len(checks) - MAX_CHECKS} more]")
+        counts = {bucket: sum(check["bucket"] == bucket for check in checks) for bucket in ("fail", "cancel", "pending", "pass", "skipping")}
+        return "\n".join(lines), f"#{pr['number']} {state}, " + (", ".join(f"{count} {bucket}" for bucket, count in counts.items() if count) or "no checks yet")
+
+
 def _global_setting(key: str) -> str | None:
     kept = {name: os.environ[name] for name in ("HOME", "USER", "PATH", "TMPDIR", "XDG_CONFIG_HOME") if name in os.environ}
     try:
@@ -476,4 +592,6 @@ def _global_setting(key: str) -> str | None:
 
 def describe(kind: str, details: dict) -> str:
     """One line for the model and for the steps."""
+    if kind == "pr":
+        return f"open a pull request for {details['branch']}"
     return f"create the branch {details['branch']}" if kind == "branch" else f"commit {len(details['files'])} files and push them to {details['branch']}"
