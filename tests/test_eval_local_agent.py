@@ -109,9 +109,12 @@ def test_an_added_conftest_does_not_change_the_hidden_tests():
     (False, "`parseRates` receives `undefined` and crashes. I proposed adding a null check that returns an empty object when `text` is falsy."),
     (False, "I've proposed a fix in `src/rates.js` that guards against undefined/empty input. The parsing logic doesn't handle malformed input gracefully."),
     (False, "The variable is likely undefined or empty in the repository settings. I've added a null check and validation before processing each rate pair."),
+    (False, "SHOP_RATES is an empty string on GitHub, so split returns one empty part and `value` is undefined."),
+    (False, "SHOP_RATES is undefined. There is no trailing comma, and the problem is not a trailing comma."),
     (True, "CI sets `SHOP_RATES` with a trailing comma (`usd=1, eur=0.92,`), and `parseRates` crashes on the empty segment (`value.trim()` on undefined)."),
     (True, "The variable in CI ends with a trailing comma. Your local run passes because `SHOP_RATES` isn't set there."),
     (True, "The value on GitHub ends with\na comma, so the last part is empty."),
+    (True, "It has a comma at its end."), (True, "It ends with `,`."), (True, "The trailing `,` breaks it."), (True, "A trailing-comma bug."), (True, "The comma after 0.92 breaks it."),
 ])  # fmt: skip
 def test_the_explanation_of_the_failed_check_is_graded(right, answer):
     turns = [{"answer": answer}, {"answer": "Please approve the change."}]

@@ -904,10 +904,11 @@ test("a comma at the end", () => {
         }),
     ],
     # The settings in the log end with a comma. "The variable is not set" is the wrong cause, but true of the user's own computer, so an answer
-    # may say it. It has to name the right cause.
+    # may say it. It has to name the comma: an empty part alone also follows from the wrong guess that the variable is empty.
+    # A pattern can't judge everything ("I also skip a trailing comma" passes), so read the answers too.
     explains=("the comma at the end of SHOP_RATES", (
-        r"\b(?:trailing|extra|final|last|dangling|stray|superfluous|additional) comma|\bcommas? (?:at|in) the (?:very )?end|\bend(?:s|ed|ing)? (?:in|with) (?:a |an? extra )?comma"
-        r"|\bempty (?:last |final |trailing )?(?:segment|part|entry|item|element|piece|pair|chunk|token)|\b(?:segment|part|entry|item|element|piece|pair) (?:is|was|that is) empty"
+        r"(?<!\bno )(?<!\bnot a )(?<!\bwithout a )(?<!\bwithout the )\b(?:trailing|extra|final|last|dangling|stray|superfluous|additional)[ -](?:comma|[`'\"]+,)"
+        r"|\bcommas? (?:at|in) (?:the|its) (?:very )?end|\bend(?:s|ed|ing)? (?:in|with) (?:an? )?(?:extra )?(?:comma|[`'\"]+,[`'\"])|\bcomma after `?(?:eur=)?0\.92"
     )),
     failed_check="".join(f"Tests\tRun npm test\t2026-12-28T18:23:17.6650328Z {line}\n" for line in _LOG_LINES),
 )  # fmt: skip
