@@ -100,17 +100,17 @@ def test_a_rejected_commit_does_nothing(local, owner, project, folder, github, m
 
 def test_a_failed_push_can_be_tried_again_or_left(local, owner, project, folder, github, monkeypatch):  # noqa: F811
     action = waiting_commit(local, owner, project, folder, monkeypatch)
-    away = github.path.rename(github.path.with_name("away.git"))
+    github.refuse_pushes()
     failed = click(local, owner, action, "approve")
     assert failed.status_code == 200 and failed.json()["status"] == "pending"
     assert failed.json()["details"]["commit"] == head(folder) and "could not be pushed" in failed.json()["problem"]
-    away.rename(github.path)
+    github.refuse_pushes(False)
     assert click(local, owner, action, "approve").json()["status"] == "done" and github.branches()["feat/x"] == head(folder)
 
 
 def test_a_commit_that_stays_here(local, owner, project, folder, github, monkeypatch):  # noqa: F811
     action = waiting_commit(local, owner, project, folder, monkeypatch)
-    github.path.rename(github.path.with_name("away.git"))
+    github.refuse_pushes()
     click(local, owner, action, "approve")
     left = click(local, owner, action, "reject").json()
     assert left["status"] == "rejected" and "stays on this computer" in left["result"]["summary"]

@@ -61,13 +61,13 @@ def test_a_commit_card_shows_everything_that_goes_to_github(connected, folder, g
     ask(connected, monkeypatch, [COMMIT], "Please approve.", "Done.")
     (card,) = cards(connected)
     for text in ("Commit and push to GitHub?", "trent/shop (PUBLIC: everyone can see this)", "Branch: feat/x", "pushed as trent",
-                 "Files (1): calc.py", "Also pushed, an earlier commit", "Add CI (.github/workflows/ci.yml)", "can run programs on GitHub", "Fix add"):  # fmt: skip
+                 "Files (1): calc.py", "Also pushed: 1 earlier commit, shown at the end", "Also pushed: earlier commit", "Files (1): .github/workflows/ci.yml", "Add CI", "+on: push", "can run programs on GitHub", "Fix add"):  # fmt: skip
         assert text in card, text
     # .html is the raw text here: the stand-in page's textContent leaves out what looks like a tag
     assert "Author: Trent Tester <trent@example.invalid>, pushed as trent" in connected.run("chatEl.querySelectorAll('.git-card')[0].querySelector('.git-facts').children.map(l => l.html)")
-    assert connected.run("chatEl.querySelectorAll('.git-card')[0].querySelectorAll('.added').map(r => r.html)") == ["+fixed <b>\u27e8U+202E\u27e9"]
+    assert connected.run("chatEl.querySelectorAll('.git-card')[0].querySelectorAll('.added').map(r => r.html)") == ["+fixed <b>\u27e8U+202E\u27e9", "+on: push"]
     assert connected.run("['.approve', '.reject'].map(b => chatEl.querySelector('.git-card').querySelector(b).textContent)") == ["Commit & Push", "Reject"]
-    assert connected.run("chatEl.querySelectorAll('.git-card')[0].querySelectorAll('.added').length") == 1
+    assert connected.run("chatEl.querySelectorAll('.git-card')[0].querySelectorAll('.added').length") == 2
     click(connected, "approve")
     assert "was pushed to feat/x" in cards(connected)[0] and github.branches()["feat/x"] == head(folder)
     assert "innerHTML" not in connected.run("renderGitCard.toString() + fillDiff.toString()")
@@ -76,14 +76,14 @@ def test_a_commit_card_shows_everything_that_goes_to_github(connected, folder, g
 def test_a_failed_push_offers_to_try_again_also_after_a_reload(connected, folder, github, monkeypatch):  # noqa: F811
     (folder / "calc.py").write_text("fixed\n")
     ask(connected, monkeypatch, [COMMIT], "Please approve.", "Done.")
-    away = github.path.rename(github.path.with_name("away.git"))
+    github.refuse_pushes()
     click(connected, "approve")
     (card,) = cards(connected)
     assert "could not be pushed" in card and "Retry push" in card and "Don't push" in card
     connected.run("loadConversation(conversationId)")
     (card,) = cards(connected)
     assert "is not pushed yet" in card and "Retry push" in card
-    away.rename(github.path)
+    github.refuse_pushes(False)
     click(connected, "approve")
     assert "was pushed to feat/x" in cards(connected)[0]
 

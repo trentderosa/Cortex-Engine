@@ -115,11 +115,12 @@ class GitRepo:
 
     # -- running git ---------------------------------------------------------------------------
     def run(
-        self, args: list[str], ok: tuple[int, ...] = (0,), limit: int | None = None, extra: dict[str, str] | None = None, seconds: float | None = None
+        self, args: list[str], ok: tuple[int, ...] = (0,), limit: int | None = None, extra: dict[str, str] | None = None, seconds: float | None = None,
+        given: str = "",
     ) -> tuple[int, str, bool]:
         """(exit code, output, whether it was cut off at the limit)"""
         command = [shutil.which("git") or "git", "--no-pager", *_FIXED, f"--git-dir={self.dir}", f"--work-tree={self.folder.root}", *args]
-        return run_program("Git", command, self.folder.root, {**_environment(), **(extra or {})}, seconds or SECONDS, limit or MAX_OUTPUT_BYTES, self.stop, ok)
+        return run_program("Git", command, self.folder.root, {**_environment(), **(extra or {})}, seconds or SECONDS, limit or MAX_OUTPUT_BYTES, self.stop, ok, given)
 
     def git(self, *args: str) -> str:
         _, output, cut = self.run(list(args))
@@ -166,7 +167,9 @@ class GitRepo:
     # -- what is where -------------------------------------------------------------------------
     def branch(self) -> str | None:
         """None when no branch is checked out."""
-        return self.find("symbolic-ref", "-q", "--short", "HEAD")
+        # Not --short: with a tag of the same name that gives heads/main.
+        ref = self.find("symbolic-ref", "-q", "HEAD")
+        return ref.removeprefix("refs/heads/") if ref else None
 
     def has_commits(self) -> bool:
         return self.find("rev-parse", "--verify", "-q", "HEAD^{commit}") is not None

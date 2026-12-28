@@ -1547,7 +1547,7 @@
           `Branch: ${details.branch}`,
           `Author: ${details.author}, pushed as ${details.account}`,
           `Files (${details.files.length}): ${details.files.join(", ")}`,
-          ...details.earlier.map(c => `Also pushed, an earlier commit: ${c.id} ${c.subject} (${c.files.join(", ")})`),
+          ...(details.earlier.length ? [`Also pushed: ${details.earlier.length} earlier ${details.earlier.length === 1 ? "commit" : "commits"}, shown at the end`] : []),
         ]) {
           const item = document.createElement("li");
           item.textContent = showHidden(row);
@@ -1557,6 +1557,13 @@
         if (details.hooks) add("git-warning", "This repository has git hooks. They are not run for this commit.");
         add("command-line", showHidden(details.message));
         fillDiff(add("change-diff", details.diff ? "" : "  (only empty files)"), details.diff, "Changes in this commit");
+        for (const c of details.earlier) {
+          add("change-head", `Also pushed: earlier commit ${c.id.slice(0, 9)}`);
+          add("change-reason", showHidden(`By ${c.author}. Files (${c.files.length}): ${c.files.join(", ")}`));
+          add("command-line", showHidden(c.message));
+          if (c.not_shown.length) add("git-warning", showHidden(`The content of these files can't be shown here: ${c.not_shown.join(", ")}`));
+          if (c.diff) fillDiff(add("change-diff", ""), c.diff, "Changes in the earlier commit " + c.id.slice(0, 9));
+        }
       } else {
         add("command-line", showHidden(details.branch));
         add("change-reason", showHidden(`From the latest ${details.base} of ${details.repo}. Your uncommitted work stays as it is.`));

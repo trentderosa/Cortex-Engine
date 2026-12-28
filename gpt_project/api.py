@@ -2621,6 +2621,13 @@ def decide_git_action(workspace_id: str, action_id: int, decision: Literal["appr
         details = action["details"]
         if decision == "reject":
             made = details.get("commit")
+            if made:
+                try:
+                    repo = find_repo(Workspace(action["root"]))
+                    if repo:
+                        GitHub(repo, {}).leave(details)
+                except WorkspaceError:
+                    pass  # the folder is gone, or git is busy: nothing to put right, or nothing that can be
             store.settle_git_action(action_id, "rejected", {"summary": f"Commit {made[:9]} stays on this computer. It was not pushed."} if made else None)
         else:
             connection = store.get_github(workspace_id, action["root"])

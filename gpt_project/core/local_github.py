@@ -114,6 +114,9 @@ def _network(repo: GitRepo, *args: str) -> str:
 
 
 def _find_secret(text: str) -> str | None:
+    if "SQLite format 3\0" in text:
+        return "a database"
+    text = text.replace("\0", "")  # as in UTF-16
     return next((name for name, pattern in _SECRET_PATTERNS.items() if pattern.search(text)), None)
 
 
@@ -188,6 +191,8 @@ class GitHub:
         usable = usable and self.repo.run(["check-ref-format", f"refs/heads/{name}"], ok=(0, 1))[0] == 0
         if not usable:
             raise GitError(f"'{one_line(name)[:100]}' is not a usable branch name. Use for example feat/short-name.")
+        if secret := _find_secret(name):
+            raise GitError(f"The branch name contains what looks like {secret}.")
         if self._is_protected(name, now):
             raise GitError(f"'{name}' is the name of a protected branch.")
         taken = self.repo.git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads").split()
@@ -200,13 +205,13 @@ class GitHub:
     def make_branch(self, details: dict) -> dict:
         now = self.look()
         name = details["branch"]
+        if now["default"] != details["base"] or now["repo"] != details["repo"]:
+            raise GitError("The repository or its main branch on GitHub has changed since this was shown. Ask for a new card.")
         if self.repo.branch() == name:
             return {"summary": f"You are on the new branch {name}."}  # made just before a crash
-        if now["default"] != details["base"]:
-            raise GitError("The main branch on GitHub has changed since this was shown. Ask for a new card.")
         base = self.fetch(now["default"])
         self._check_new_branch(name, now)
-        self.repo.run(["switch", "--quiet", "--no-guess", "--no-track", "-c", name, base], seconds=NETWORK_SECONDS)
+        self.repo.run(["switch", "--quiet", "--no-overwrite-ignore", "--no-guess", "--no-track", "-c", name, base], seconds=NETWORK_SECONDS)
         return {"summary": f"You are on the new branch {name}, made from the latest {now['default']}."}
 
     def fetch(self, branch: str) -> str:
@@ -224,10 +229,12 @@ class GitHub:
         files = self._check_files(files, waiting)
         parent = self.repo.git("rev-parse", "HEAD").strip()
         tree = self._tree(parent, files)
+        self._refuse_partly_staged(files, parent, tree)
         if tree == self.repo.git("rev-parse", "HEAD^{tree}").strip():
             raise GitError("These files are the same as in the last commit, so there is nothing to commit.")
         self._only_these(parent, tree, files)
         diff = self._diff(parent, tree)
+        self.fetch(now["default"])
         earlier = self._earlier(parent)
         self._scan(["diff-tree", "-r", "-p", "--text", *local_git.DIFF, parent, tree], "These changes")
         touched = files + [path for commit in earlier for path in commit["files"]]
@@ -242,6 +249,8 @@ class GitHub:
             raise GitError(f"files must name 1 to {MAX_FILES} files.")
         changed = self.repo.changed_files()
         checked = []
+        if secret := _find_secret("\n".join(files)):
+            raise GitError(f"A file name contains what looks like {secret}.")
         for file in files:
             path = self.repo.folder.locate(file)  # refuses secrets, and everything outside the folder
             full = self.repo.folder.root / path
@@ -257,12 +266,23 @@ class GitHub:
                 raise GitError(f"'{path}' is not an ordinary file, so it can't be committed from here.")
             if full.is_file() and full.stat().st_size > MAX_FILE_BYTES:
                 raise GitError(f"'{path}' is too large to commit from here (the limit is {MAX_FILE_BYTES:,} bytes).")
+            if full.is_file():
+                self._refuse_binary(full, path)
             if path not in checked:
                 checked.append(path)
         attributes = split_paths(self.repo.git("check-attr", "-z", "filter", "--", *checked))
         if any(value not in ("unspecified", "unset") for value in attributes[2::3]):
             raise GitError("These files are stored through a git filter, such as Git LFS. The user has to commit them.")
         return checked
+
+    @staticmethod
+    def _refuse_binary(full: Path, path: str) -> None:
+        """A card can't show what is in such a file."""
+        try:
+            if "\0" in full.read_bytes().decode("utf-8"):
+                raise ValueError
+        except (OSError, ValueError) as exc:
+            raise GitError(f"'{path}' is not a text file (UTF-8), so a card can't show what is in it. The user has to commit it.") from exc
 
     @staticmethod
     def _refuse_kind(path: str) -> None:
@@ -286,31 +306,84 @@ class GitHub:
             raise GitError(f"This would also change {one_line(', '.join(more[:5]))}. Name those files too.")
 
     def _diff(self, parent: str, tree: str) -> str:
-        _, diff, cut = self.repo.run(["diff-tree", "-r", "-p", *local_git.DIFF, parent, tree], limit=MAX_CARD_DIFF_CHARS)
+        # --text: the repository can tell git not to show some kinds of files.
+        _, diff, cut = self.repo.run(["diff-tree", "-r", "-p", "--text", *local_git.DIFF, parent, tree], limit=MAX_CARD_DIFF_CHARS)
         if cut:
             raise GitError("These changes are too large to show on one card. Commit fewer files at a time.")
         return diff
 
+    def _outgoing(self, commit: str) -> list[str]:
+        """The commits that pushing this one would add to GitHub, oldest first.
+
+        GitHub is asked what it has. What this repository remembers of it can be of another repository, or of branches that are gone there.
+        """
+        listed = _network(self.repo, "ls-remote", "--heads", ADDRESS.format(self.connection["repo"]))
+        known = {line.partition("\t")[0] for line in listed.splitlines()}
+        given = "\n".join([commit, *(f"^{sha}" for sha in sorted(known) if _COMMIT_ID.fullmatch(sha))]) + "\n"
+        return self.repo.run(["rev-list", "--reverse", "--topo-order", "--ignore-missing", "--stdin"], given=given)[1].split()
+
     def _earlier(self, parent: str) -> list[dict]:
-        """Commits that are not on GitHub yet and would be pushed too. Each is checked, so a secret that was deleted later is still found."""
-        outgoing = [parent, "--not", "--remotes=origin"]
-        ids = self.repo.git("rev-list", "--reverse", f"--max-count={MAX_EARLIER_COMMITS + 1}", *outgoing).split()
+        """Commits that would be pushed along, as the card shows them. Each is checked, so a secret that was deleted later is still found."""
+        ids = self._outgoing(parent)
+        first = "The user has to push the earlier commits first: they"
         if len(ids) > MAX_EARLIER_COMMITS:
-            raise GitError(f"More than {MAX_EARLIER_COMMITS} earlier commits are not on GitHub yet. The user has to push those first.")
-        earlier = []
+            raise GitError(f"{first} are more than {MAX_EARLIER_COMMITS}, too many for a card.")
+        earlier, size = [], 0
         for commit in ids:
-            paths = split_paths(self.repo.git("diff-tree", "--root", "-r", "-c", "--no-commit-id", "--name-only", "--no-renames", "-z", commit))
+            compare = ["diff-tree", "--root", "-r", "-c", "--no-commit-id"]  # -c: of a merge only what it changed itself
+            paths = split_paths(self.repo.git(*compare, "--name-only", "--no-renames", "-z", commit))
             for path in paths:
                 try:
                     self._refuse_kind(path)
                 except GitError as exc:
                     raise GitError(f"The earlier commit {commit[:9]}, which is not on GitHub yet, contains a file that may hold secrets or private data. The user has to take it out first.") from exc
-            self._scan(["diff-tree", "--root", "-r", "-c", "-p", "--text", "--no-commit-id", *local_git.DIFF, commit], f"The earlier commit {commit[:9]}")
-            message = self.repo.git("show", "-s", "--no-show-signature", "--format=%B", commit).strip()
-            if secret := _find_secret(message):
-                raise GitError(f"The message of the earlier commit {commit[:9]} contains what looks like {secret}.")
-            earlier.append({"id": commit[:9], "subject": one_line(message.partition("\n")[0])[:200], "files": paths[:MAX_FILES]})
+            self._scan([*compare, "-p", "--text", *local_git.DIFF, commit], f"The changes of the earlier commit {commit[:9]}")
+            author, _, message = self.repo.git("show", "-s", "--no-show-signature", "--format=%an <%ae>%n%B", commit).strip().partition("\n")
+            if secret := _find_secret("\n".join([author, message, *paths])):
+                raise GitError(f"The earlier commit {commit[:9]} has a message or file name with what looks like {secret}.")
+            _, diff, cut = self.repo.run([*compare, "-p", *local_git.DIFF, commit], limit=MAX_CARD_DIFF_CHARS)
+            size += len(diff) + len(message) + sum(map(len, paths))
+            if cut or size > MAX_CARD_DIFF_CHARS:
+                raise GitError(f"{first} are too large for a card.")
+            earlier.append({"id": commit, "message": message, "author": author, "files": paths, "not_shown": self._not_shown(compare, commit), "diff": diff})
         return earlier
+
+    def _not_shown(self, compare: list[str], commit: str) -> list[str]:
+        """Files of which the diff doesn't show the content: pictures and the like."""
+        rows = split_paths(self.repo.git(*(part for part in compare if part != "-c"), "-m", "--first-parent", "--numstat", "--no-renames", "-z", commit))
+        return [row[4:] for row in rows if row.startswith("-\t-\t")]
+
+    def _entries(self, output: str) -> dict[str, str]:
+        """path: mode and content, from ls-files -s or ls-tree"""
+        rows = (row.partition("\t") for row in split_paths(output))
+        return {path: " ".join(part for part in about.split() if part not in ("blob", "commit", "tree", "0")) for about, _, path in rows}
+
+    def _staged(self, files: list[str]) -> dict[str, str]:
+        return self._entries(self.repo.git("ls-files", "-s", "-z", "--", *files))
+
+    def _committed(self, commit: str, files: list[str]) -> dict[str, str]:
+        return self._entries(self.repo.git("ls-tree", "-r", "-z", commit, "--", *files))
+
+    def _refuse_partly_staged(self, files: list[str], parent: str, tree: str) -> None:
+        staged, before, after = self._staged(files), self._committed(parent, files), self._committed(tree, files)
+        for file in files:
+            if any((entries.get(file) or "").startswith(("160000", "120000")) for entries in (before, after)):
+                raise GitError(f"'{file}' is a link or a submodule. The user has to commit it.")
+            if staged.get(file) not in (before.get(file), after.get(file)):
+                raise GitError(f"'{file}' is partly staged: the user chose only some of its changes for a commit. The user has to finish that first.")
+
+    def _settle_index(self, details: dict) -> None:
+        """Without this the old content would count as staged, and the user's next commit would take the work back. Leaves later work alone."""
+        files = details["files"]
+        staged, before, after = self._staged(files), self._committed(details["parent"], files), self._committed(details["commit"], files)
+        behind = [file for file in files if staged.get(file) == before.get(file) != after.get(file)]
+        if behind:
+            self.repo.run(["reset", "--quiet", "--", *behind])
+
+    def leave(self, details: dict) -> None:
+        """The user decided not to push a commit that was made."""
+        if self.repo.git("rev-parse", "HEAD").strip() == details["commit"]:
+            self._settle_index(details)
 
     def _scan(self, args: list[str], what: str) -> None:
         _, text, cut = self.repo.run(args, limit=MAX_SCANNED_BYTES)
@@ -351,24 +424,34 @@ class GitHub:
         if self._work_branch(now) != details["branch"]:
             raise GitError(f"This was meant for the branch {details['branch']}, which is not checked out now. Nothing was done.")
         head = self.repo.git("rev-parse", "HEAD").strip()
+        if head not in (details["commit"], details["parent"]):
+            raise GitError("There are newer commits on this branch than when this was shown. Ask for a new card.")
+        self.fetch(now["default"])
+        if set(self._outgoing(details["parent"])) - {commit["id"] for commit in details["earlier"]}:
+            raise GitError("By now more commits would be pushed than this card shows, because GitHub no longer has some of them. Ask for a new card.")
         if head != details["commit"]:
-            if head != details["parent"]:
-                raise GitError("There are newer commits on this branch than when this was shown. Ask for a new card.")
             self._commit(details, save)
+        self._settle_index(details)
         commit, branch = details["commit"], details["branch"]
         try:
             # Without force: GitHub refuses this if it would replace anything there.
             _network(self.repo, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", ADDRESS.format(details["repo"]), f"{commit}:refs/heads/{branch}")
         except GitError as exc:
             raise GitError(f"The commit {commit[:9]} was made on this computer, but it could not be pushed. {exc}") from exc
-        self.repo.git("update-ref", f"refs/remotes/origin/{branch}", commit)
-        self.repo.git("branch", "--quiet", f"--set-upstream-to=origin/{branch}", branch)
+        try:  # only notes for git status and the like: the push itself is done
+            self.repo.git("update-ref", f"refs/remotes/origin/{branch}", commit)
+            self.repo.git("branch", "--quiet", f"--set-upstream-to=origin/{branch}", branch)
+        except GitError:
+            pass
         return {"summary": f"Commit {commit[:9]} was pushed to {branch}."}
 
     def _commit(self, details: dict, save: Callable[[dict], None]) -> None:
         files, parent = details["files"], details["parent"]
         if self._check_files(files, set()) != files or self._tree(parent, files) != details["tree"]:
             raise GitError("The files have changed since this was shown, so nothing was committed. Ask for a new card.")
+        self._refuse_partly_staged(files, parent, details["tree"])
+        if (self.repo.dir / "index.lock").exists():  # before anything is changed, because the index has to follow
+            raise GitError("Git is being used by another program right now (.git/index.lock), so nothing was committed. Try again.")
         if not details["commit"]:
             name, _, email = details["author"].removesuffix(">").rpartition(" <")
             who = {f"GIT_{role}_{what}": value for role in ("AUTHOR", "COMMITTER") for what, value in (("NAME", name), ("EMAIL", email))}
@@ -380,7 +463,6 @@ class GitHub:
         # Only if the branch is still where it was.
         subject = one_line(details["message"].partition("\n")[0])[:100]
         self.repo.git("update-ref", "--create-reflog", "-m", f"commit: {subject}", f"refs/heads/{details['branch']}", details["commit"], parent)
-        self.repo.run(["reset", "--quiet", "--", *files])  # these files in the index now match the commit; the files themselves are not touched
 
 
 def _global_setting(key: str) -> str | None:

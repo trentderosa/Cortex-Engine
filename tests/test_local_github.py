@@ -39,6 +39,13 @@ class Remote:
         repo = {"nameWithOwner": NAME, "visibility": "PUBLIC", "defaultBranchRef": {"name": "main"}, "viewerPermission": "ADMIN", "isArchived": False}
         self.set(repo=json.dumps({**repo, **changes}))
 
+    def refuse_pushes(self, refuse=True):
+        """GitHub answers, but turns every push down."""
+        hook = self.path / "hooks/pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho 'GH007: not like this' >&2\nexit 1\n") if refuse else hook.unlink()
+        hook.chmod(0o755) if refuse else None
+
     @property
     def calls(self):
         log = self.state / "calls"
@@ -172,14 +179,11 @@ def test_secrets_in_ordinary_files_and_texts_are_refused(folder, content):
     (folder / "calc.py").write_text("fixed\n")
     with pytest.raises(GitError, match="commit message contains"):
         propose(folder, "calc.py", message=f"Use {content}")
-    (folder / "data.bin").write_bytes(b"\0\1" + content.encode() + b"\0")
-    with pytest.raises(GitError, match="looks like"):
-        propose(folder, "data.bin")
 
 
 def test_taking_a_secret_out_is_possible(folder):
     commit(folder, {"calc.py": f"key = '{TOKEN}'\n"}, "Oops")
-    git(folder, "update-ref", "refs/remotes/origin/feat/x", "HEAD")  # it is on GitHub already
+    git(folder, "push", "-q", str(folder.parent / "github/trent/shop.git"), "feat/x")
     (folder / "calc.py").write_text("key = os.environ['KEY']\n")
     assert propose(folder, "calc.py").details["earlier"] == []
 
@@ -200,7 +204,7 @@ def test_earlier_commits_are_listed_and_pushed_along(folder, github):
     (folder / "calc.py").write_text("fixed\n")
     action = propose(folder, "calc.py")
     (earlier,) = action.details["earlier"]
-    assert (earlier["subject"], earlier["files"]) == ("Add CI", [".github/workflows/ci.yml"]) and action.details["workflows"]
+    assert (earlier["message"], earlier["files"]) == ("Add CI", [".github/workflows/ci.yml"]) and action.details["workflows"]
     perform(folder, action)
     assert git(github.path, "rev-list", "--count", "main..feat/x").strip() == "2"
 
@@ -214,12 +218,12 @@ def test_a_merge_of_main_does_not_count_as_own_work(folder, github):
     commit(folder, {"b.py": "b\n"}, "Mine")
     git(folder, "merge", "-q", "--no-edit", "main")
     (folder / "calc.py").write_text("fixed\n")
-    assert [(c["subject"][:5], c["files"]) for c in propose(folder, "calc.py").details["earlier"]] == [("Mine", ["b.py"]), ("Merge", [])]
+    assert [(c["message"][:5].strip(), c["files"]) for c in propose(folder, "calc.py").details["earlier"]] == [("Mine", ["b.py"]), ("Merge", [])]
 
 
 def test_a_file_that_replaced_a_folder_does_not_take_its_files_along(folder):
     commit(folder, {"deploy/.env": "A=1\n", "deploy/run.sh": "x\n"}, "Deploy")
-    git(folder, "update-ref", "refs/remotes/origin/feat/x", "HEAD")
+    git(folder, "push", "-q", str(folder.parent / "github/trent/shop.git"), "feat/x")
     shutil.rmtree(folder / "deploy")
     (folder / "deploy").write_text("plain\n")
     with pytest.raises(GitError, match="never committed"):
@@ -289,16 +293,25 @@ def test_work_of_others_on_github_is_never_overwritten(folder, github, tmp_path)
 def test_a_failed_push_is_repeated_with_the_same_commit(folder, github):
     (folder / "calc.py").write_text("fixed\n")
     action = propose(folder, "calc.py")
-    away = github.path.rename(github.path.with_name("away.git"))
+    github.refuse_pushes()
     saved = []
-    with pytest.raises(GitError, match="was made on this computer, but it could not be pushed"):
+    with pytest.raises(GitError, match="was made on this computer, but it could not be pushed.*GH007"):
         hub(folder).perform("commit", action.details, lambda d: saved.append(json.loads(json.dumps(d))))
-    away.rename(github.path)
+    github.refuse_pushes(False)
     made = head(folder)
     assert [d["commit"] for d in saved] == [made]
     (folder / "calc.py").write_text("edited since\n")
     hub(folder).perform("commit", saved[0], pytest.fail)
     assert github.branches()["feat/x"] == made == head(folder)
+
+
+def test_without_a_connection_nothing_is_committed(folder, github):
+    (folder / "calc.py").write_text("fixed\n")
+    action, before = propose(folder, "calc.py"), head(folder)
+    github.path.rename(github.path.with_name("away.git"))
+    with pytest.raises(GitError):
+        perform(folder, action)
+    assert head(folder) == before
 
 
 def test_after_a_crash_between_making_and_using_the_commit(folder, github):

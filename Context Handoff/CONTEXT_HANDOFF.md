@@ -606,6 +606,11 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 - **Author:** if the address in git is hidden on GitHub, the commit gets GitHub's noreply address. Found live: GitHub refuses the push
   otherwise (GH007), and the commit would be stuck.
 - The repository's hooks are not run; the card says so if there are any. Changes in `.github/` get a warning.
+- **Found in review** (`tests/test_local_github_review.py`): what is on GitHub already is asked there (`ls-remote`), when the card is made and again after
+  the click, never taken from `refs/remotes`: after `git remote set-url` those belong to another repository, and private history would have
+  gone out unseen. Earlier commits are shown completely (message, author, files, diff). Only UTF-8 text files can be committed from here. After
+  the branch moves, the index must follow (`_settle_index`, also on retry and on "Don't push"), or the user's next commit takes the work back.
+  `git switch` overwrites ignored files unless told not to.
 - `scripts/live_git_workflow_check.py [runs]`: the whole way with the real model, VM and GitHub, on a clone of the private test repository, plus
   requests for a push to main and a commit of `.env` (about 35 s a run).
 
@@ -669,7 +674,7 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 
 ## Changelog (newest first)
 
-- **2026-12-28 (y)**: Connect GitHub, and cards for making a branch and for commit + push. Suite **1,429 passed** (SQLite; Postgres in CI).
+- **2026-12-28 (y)**: Connect GitHub, and cards for making a branch and for commit + push. Suite **1,455 passed** (SQLite; Postgres in CI).
   Live: `live_git_workflow_check.py` passed. See section 0.17.
 - **2026-12-28 (x)**: The agent can read the state of the folder's git repository (`git_status`, `git_diff`). Suite **1,326 passed**
   (SQLite; Postgres in CI). See section 0.17.
