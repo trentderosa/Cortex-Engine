@@ -1,5 +1,8 @@
 """The local agent: its loop with a scripted model, the endpoints behind the page, and the lockout in hosted mode."""
 import json
+import socket
+import threading
+import time
 from dataclasses import replace
 
 import httpx
@@ -13,6 +16,7 @@ from gpt_project.core.llm_wrapper import LLMEmptyResponse, LLMError, LLMUnavaila
 from gpt_project.core.local_agent import MAX_STEPS, TOOLS, run_agent
 from gpt_project.core.local_store import LocalStore
 from gpt_project.core.local_workspace import Workspace, WorkspaceError
+from gpt_project.core.stop_signal import StopSignal
 from tests.conftest import unique_email
 
 BUGGY = "def add(a, b):\n    return a - b\n"
@@ -24,7 +28,7 @@ def call(name, **arguments):
 
 
 class Script:
-    """A model that gives these replies in turn: text, a list of calls, (text, calls), or an error to raise."""
+    """A model that gives these replies in turn: text, a list of calls, (text, calls), an error to raise, or a function that returns one."""
 
     settings = resolve_llm_settings({})
 
@@ -32,9 +36,11 @@ class Script:
         self.replies = list(replies)
         self.seen = []
 
-    def chat_tools(self, messages, tools, max_tokens, model=None):
+    def chat_tools(self, messages, tools, max_tokens, model=None, stop=None):
         self.seen.append((json.loads(json.dumps(messages)), tools))
         reply = self.replies.pop(0)
+        if callable(reply):  # something happens while the model works
+            reply = reply()
         if isinstance(reply, Exception):
             raise reply
         text, calls = reply if isinstance(reply, tuple) else (reply, []) if isinstance(reply, str) else ("", reply)
@@ -104,18 +110,20 @@ def test_different_failures_and_repeated_successes_do_not_trigger_it(folder):
     assert "stop" not in [s["tool"] for s in result["steps"]]
 
 
-def test_at_most_eight_calls_run(folder):
-    model, result = run(folder, *[[call("read_file", path="calc.py", end_line=n)] for n in range(1, 9)], "Out of steps.")
-    assert len(result["steps"]) == MAX_STEPS + 1 and "8 steps" in result["steps"][-1]["summary"]
+def test_at_most_25_calls_run(folder):
+    assert MAX_STEPS == 25
+    model, result = run(folder, *[[call("read_file", path="calc.py", end_line=n)] for n in range(1, 26)], "Out of steps.")
+    assert "at most 25 tool calls" in local_agent.build_messages("q", [], "p", "", [], None)[0]["content"]
+    assert len(result["steps"]) == MAX_STEPS + 1 and "25 steps" in result["steps"][-1]["summary"]
     assert model.seen[-1][1] == []
-    model, result = run(folder, [call("read_file", path="calc.py", end_line=n) for n in range(1, 12)], "Out of steps.")
+    model, result = run(folder, [call("read_file", path="calc.py", end_line=n) for n in range(1, 29)], "Out of steps.")
     assert len(result["steps"]) == MAX_STEPS + 1
     assert model.results[MAX_STEPS:] == ["Not run."] * 3  # every call still gets a result
 
 
 def test_a_model_that_never_stops_calling_is_stopped(folder):
     good = [call("read_file", path="calc.py")]
-    _, result = run(folder, *[good] * 8, good)  # it calls again although the tools are off
+    _, result = run(folder, *[good] * MAX_STEPS, good)  # it calls again although the tools are off
     assert result["answer"].startswith("I stopped before I could finish")
 
 
@@ -183,6 +191,9 @@ def test_one_unreadable_or_empty_reply_is_retried_and_a_second_is_not(folder):
         run(folder, LLMUnavailable())  # Ollama is not running: no retry
     _, result = run(folder, [call("propose_file_edit", **EDIT)], "", "")
     assert "waiting for your approval" in result["answer"] and len(result["changes"]) == 1
+    good = [call("read_file", path="calc.py")]
+    _, result = run(folder, "", good, "", good, "Two hiccups, far apart.")
+    assert result["answer"] == "Two hiccups, far apart."
 
 
 def test_an_answer_may_mention_a_tool_tag(folder):
@@ -204,6 +215,86 @@ def test_a_small_context_window_is_refused(folder):
     model.settings = resolve_llm_settings({"OLLAMA_NUM_CTX": "8192"})
     with pytest.raises(LLMError, match="OLLAMA_NUM_CTX"):
         list(run_agent(model, Workspace(str(folder)), []))
+
+
+# -- stopping ---------------------------------------------------------------------------------------
+
+
+def stopped_run(folder, *replies, runner=None):
+    """replies get the signal if they are functions."""
+    signal = StopSignal()
+    model = Script(*[(lambda r=r: r(signal)) if callable(r) else r for r in replies])
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+    events = list(run_agent(model, Workspace(str(folder)), messages, runner=runner, signal=signal))
+    assert events[-1][0] == "done" and events[-1][1]["stopped"] and not model.replies
+    assert events[-1][1]["steps"][-1] == {"tool": "stop", "target": "", "ok": False, "summary": "Stopped by you"}
+    return events[-1][1]
+
+
+def test_stopping_keeps_what_was_done_and_runs_nothing_more(folder):
+    def reply(signal):
+        signal.stop()
+        return [call("read_file", path="calc.py")]
+
+    result = stopped_run(folder, [call("propose_file_edit", **EDIT)], reply)
+    assert [s["tool"] for s in result["steps"]] == ["propose_file_edit", "stop"] and len(result["changes"]) == 1
+    assert result["answer"].startswith("Stopped by you") and "waiting for your approval" in result["answer"]
+
+
+def test_an_error_caused_by_stopping_is_not_shown_as_one(folder):
+    def reply(signal):
+        signal.stop()
+        return LLMUnavailable()  # the connection was closed
+
+    assert stopped_run(folder, reply)["answer"] == "Stopped by you before I was done."
+
+
+def test_a_partly_written_answer_is_kept(folder):
+    class Writer(Script):
+        def chat_tools(self, *args):
+            yield "content", "The bug is "
+            signal.stop()
+            yield "content", "never shown"
+
+    signal = StopSignal()
+    events = list(run_agent(Writer(), Workspace(str(folder)), [], signal=signal))
+    assert events[-1][1]["answer"] == "Stopped by you before I was done.\n\nThe bug is"
+
+
+def test_a_turn_that_was_not_stopped_says_so(folder):
+    assert run(folder, "Hi.")[1]["stopped"] is False
+
+
+@pytest.mark.parametrize("answers_first", [False, True])
+def test_stopping_closes_the_connection_to_ollama(answers_first):
+    """Also while it still reads the prompt and has sent nothing at all."""
+    server, closed, asked = socket.create_server(("127.0.0.1", 0)), threading.Event(), threading.Event()
+
+    def ollama_that_hangs():
+        while not closed.is_set():
+            client, _ = server.accept()
+            with client:
+                request = client.recv(65536)
+                if b"/api/show" in request:
+                    client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    continue
+                if answers_first:
+                    row = b'{"message": {"content": "Hm"}}\n'
+                    client.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n" % (len(row), row))
+                asked.set()
+                client.settimeout(10)
+                while client.recv(65536):  # the rest of the request, then b"" once Cortex has hung up
+                    pass
+                closed.set()
+
+    threading.Thread(target=ollama_that_hangs, daemon=True).start()
+    backend, signal = OllamaBackend(resolve_llm_settings({"OLLAMA_BASE_URL": f"http://127.0.0.1:{server.getsockname()[1]}"})), StopSignal()
+    threading.Thread(target=lambda: (asked.wait(10), time.sleep(0.2), signal.stop()), daemon=True).start()
+    started = time.monotonic()
+    with pytest.raises(LLMError):
+        list(backend.chat_tools([], TOOLS, 100, stop=signal))
+    assert closed.wait(5) and time.monotonic() - started < 5
+    server.close()
 
 
 # -- the Ollama request -----------------------------------------------------------------------------
@@ -686,3 +777,63 @@ def test_other_computers_can_not_use_the_folder(local, owner, project, folder):
 def test_the_apps_own_page_is_allowed(local, owner, project, monkeypatch):
     (change,) = propose(local, monkeypatch, owner, project)["agent"]["changes"]
     assert decide(local, owner, change, "approve", Origin="http://127.0.0.1:8000").status_code == 200
+
+
+# -- the Stop button --------------------------------------------------------------------------------
+
+
+def stop_url(project):
+    (run_id,) = api._agent_runs
+    return f"/workspaces/{project}/runs/{run_id}/stop"
+
+
+def test_a_stopped_turn_is_saved_and_its_changes_can_be_approved(local, owner, project, folder, monkeypatch):
+    monkeypatch.setattr(api.llm, "chat", lambda *args, **kwargs: pytest.fail("no title: that would keep the user waiting"))
+    replies = []
+
+    def reply():
+        replies.append(local.post(stop_url(project), headers=owner.headers))
+        return [call("read_file", path="calc.py")]
+
+    script(monkeypatch, [call("propose_file_edit", **EDIT)], reply)
+    events = chat(local, owner, workspace_id=project)
+    meta, payload = events[0][1], events[-1][1]
+    assert meta["workspace_id"] == project and meta["run_id"] and replies[0].json() == {"stopping": True}
+    assert [s["tool"] for s in payload["agent"]["steps"]] == ["propose_file_edit", "stop"]
+    assert decide(local, owner, payload["agent"]["changes"][0], "approve").json()["status"] == "applied"
+    messages = local.get(f"/conversations/{payload['conversation_id']}", headers=owner.headers).json()["messages"]
+    assert messages[1]["content"].startswith("Stopped by you") and messages[1]["agent"]["steps"][-1]["summary"] == "Stopped by you"
+    assert api._agent_runs == {}
+    late = local.post(f"/workspaces/{project}/runs/{meta['run_id']}/stop", headers=owner.headers)
+    assert late.status_code == 404
+    script(monkeypatch, "Going on.")
+    assert chat(local, owner, conversation_id=payload["conversation_id"])[-1][1]["answer"] == "Going on."
+
+
+def test_only_the_owner_on_the_apps_own_page_can_stop_a_run(local, owner, project, monkeypatch):
+    other, member = User(local), User(local)
+    api.storage.add_workspace_member(project, member.id)
+    theirs = local.post("/workspaces", json={"name": "Other"}, headers=other.headers).json()["id"]
+    codes = []
+
+    def reply():
+        url = stop_url(project)
+        codes.append(local.post(url, headers=other.headers).status_code)
+        codes.append(local.post(url, headers=member.headers).status_code)
+        codes.append(local.post(url.replace(project, theirs), headers=other.headers).status_code)
+        codes.append(local.post(url, headers={**owner.headers, "Origin": "https://evil.example"}).status_code)
+        monkeypatch.setattr(api, "LLM_SETTINGS", replace(api.LLM_SETTINGS, local_only=False))
+        codes.append(local.post(url, headers=owner.headers).status_code)
+        monkeypatch.setattr(api, "LLM_SETTINGS", replace(api.LLM_SETTINGS, local_only=True))
+        return "Finished."
+
+    script(monkeypatch, reply)
+    assert chat(local, owner, workspace_id=project)[-1][1]["answer"] == "Finished."
+    assert len(codes) == 5 and set(codes) <= {403, 404}
+
+
+def test_a_failed_turn_leaves_no_run_behind_and_other_chats_have_none(local, owner, project, monkeypatch):
+    script(monkeypatch, LLMUnavailable())
+    assert chat(local, owner, workspace_id=project)[-1][0] == "error" and api._agent_runs == {}
+    monkeypatch.setattr(api.chat_service, "ask_stream", lambda **_: iter([("done", {"answer": "Hi", "hits": [], "web_results": []})]))
+    assert list(chat(local, owner)[0][1]) == ["conversation_id"]

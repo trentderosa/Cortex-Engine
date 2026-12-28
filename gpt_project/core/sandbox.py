@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .dependencies import Dependencies
+from .stop_signal import StopSignal
 
 IMAGES = {"python": "docker.io/library/python:3.12-slim", "node": "docker.io/library/node:22-slim"}
 NODE_COMMANDS = {"node", "npm", "npx", "yarn", "pnpm", "corepack"}
@@ -67,8 +68,11 @@ class Sandbox:
         self.cli = cli or find_container_cli()
 
     # -- commands ------------------------------------------------------------------------------
-    def run(self, source: Path, argv: list[str], seconds: int, volume: str | None = None) -> Result:
-        """Run argv on a copy of source. A command that fails is a Result; SandboxError means that it did not run."""
+    def run(self, source: Path, argv: list[str], seconds: int, volume: str | None = None, stop: StopSignal | None = None) -> Result:
+        """Run argv on a copy of source. A command that fails is a Result; SandboxError means that it did not run.
+
+        stop: raises Stopped, with the VM gone, when the user stops the turn.
+        """
         seconds = max(1, min(int(seconds), MAX_SECONDS))
         image = IMAGES["node" if argv[0] in NODE_COMMANDS else "python"]
         self._start_service()
@@ -87,7 +91,7 @@ class Sandbox:
             *(part for name, value in _ENV.items() for part in ("--env", f"{name}={value}")),
             image, "sh", "-c", _RUN, token, str(seconds), *argv,
         ]  # fmt: skip
-        code, output, cut, took = self._run_container(args, seconds + GRACE_SECONDS, token)
+        code, output, cut, took = self._run_container(args, seconds + GRACE_SECONDS, token, stop)
         timed_out = code is None or (code in (124, 137) and took >= seconds)
         return Result(137 if code is None else code, timed_out, round(took, 1), output, cut)
 
@@ -170,8 +174,12 @@ class Sandbox:
                 pass
 
     # -- the container tool --------------------------------------------------------------------
-    def _run_container(self, args: list[str], seconds: float, token: str) -> tuple[int | None, str, bool, float]:
+    def _run_container(
+        self, args: list[str], seconds: float, token: str, stop: StopSignal | None = None
+    ) -> tuple[int | None, str, bool, float]:
         """(exit code or None if it had to be killed, output after the token, whether that was cut, seconds since the token)"""
+        stop = stop or StopSignal()
+        stop.check()
         name = NAME + uuid.uuid4().hex[:12]
         command = [self.cli, "run", "--rm", "--name", name, "--progress", "none", "--read-only", "--cap-drop", "ALL", "--init", *args]
         marker = token.encode() + b"\n"
@@ -181,36 +189,41 @@ class Sandbox:
 
         def kill() -> None:
             killed.set()
-            try:
-                self._call(["kill", name], 10)
-            except SandboxError:
-                pass  # the tool itself hangs; the command's own time limit inside the VM still ends it
-            try:
-                process.wait(3)
-            except subprocess.TimeoutExpired:
-                process.kill()
+            for _ in range(5):  # a VM that is still starting can't be killed yet
+                try:
+                    self._call(["kill", name], 10)
+                except SandboxError:
+                    break  # the tool itself hangs; the command's own time limit inside the VM still ends it
+                try:
+                    process.wait(1)
+                    return
+                except subprocess.TimeoutExpired:
+                    pass
+            process.kill()
 
         timer = threading.Timer(seconds, kill)
         timer.start()
         try:
-            while chunk := process.stdout.read1(65536):
-                if not started:
-                    head += chunk
-                    at = head.find(marker)
-                    if at < 0:
-                        del head[:-MAX_OUTPUT_BYTES]
-                        continue
-                    started, chunk = time.monotonic(), bytes(head[at + len(marker) :])
-                total += len(chunk)
-                tail += chunk
-                if len(tail) > 4 * MAX_OUTPUT_BYTES:
-                    del tail[:-MAX_OUTPUT_BYTES]
-            code = process.wait()
+            with stop.on_stop(kill):
+                while chunk := process.stdout.read1(65536):
+                    if not started:
+                        head += chunk
+                        at = head.find(marker)
+                        if at < 0:
+                            del head[:-MAX_OUTPUT_BYTES]
+                            continue
+                        started, chunk = time.monotonic(), bytes(head[at + len(marker) :])
+                    total += len(chunk)
+                    tail += chunk
+                    if len(tail) > 4 * MAX_OUTPUT_BYTES:
+                        del tail[:-MAX_OUTPUT_BYTES]
+                code = process.wait()
         finally:
             timer.cancel()
             if process.poll() is None:  # this thread was interrupted
                 kill()
             process.stdout.close()
+        stop.check()
         if not started:
             raise SandboxError("The sandbox could not start the command. " + _readable(bytes(head))[-500:].strip())
         output = _readable(bytes(tail[-MAX_OUTPUT_BYTES:]))

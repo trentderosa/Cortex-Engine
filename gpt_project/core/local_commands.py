@@ -11,6 +11,7 @@ from pathlib import Path
 from .dependencies import read_dependencies
 from .local_workspace import Change, Snapshot, Workspace, WorkspaceError
 from .sandbox import MAX_SECONDS, Sandbox
+from .stop_signal import StopSignal
 
 DEFAULT_SECONDS = 60
 MAX_ARGUMENTS = 50
@@ -58,6 +59,7 @@ class CommandRunner:
     fingerprint: str  # of the packages in the volume
     allowed: list[list[str]] = field(default_factory=list)
     pending: list[Change] = field(default_factory=list)  # proposed earlier in this chat and still waiting
+    stop: StopSignal | None = None  # raises Stopped in run()
 
     def run(self, command: Command, proposed: list[Change] | None = None) -> dict:
         """Raises WorkspaceError or SandboxError if the command did not run. A command that fails is a result."""
@@ -71,7 +73,7 @@ class CommandRunner:
                 notes += _apply(copy, [*self.pending, *(proposed or [])])
             if read_dependencies(self.folder).fingerprint != self.fingerprint:
                 notes.append("The project's package files have changed since the sandbox was set up. Update it if a package is missing.")
-            done = Sandbox().run(copy, command.argv, command.seconds, self.volume)
+            done = Sandbox().run(copy, command.argv, command.seconds, self.volume, self.stop)
         if done.timed_out:
             notes.append(f"It was stopped after {command.seconds} seconds.")
         elif done.exit_code == 137:

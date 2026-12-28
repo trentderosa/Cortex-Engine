@@ -15,6 +15,7 @@ if command in does.get("fails", []):
     sys.exit(f"{command} failed")
 if args[0] == "run":
     name = args[args.index("--name") + 1]
+    time.sleep(does.get("late", 0))  # until then it can't be killed
     (here / name).write_text(str(os.getpid()))
     mounts = [dict(p.split("=", 1) for p in m.split(",") if "=" in p) for m in args if m.startswith("type=bind")]
     seen = {str(p.relative_to(m["source"])): p.read_text() for m in mounts for p in Path(m["source"]).rglob("*") if p.is_file()}

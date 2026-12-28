@@ -1,5 +1,7 @@
 """Commands the local agent asks for: approval, the allowlist, and what the sandbox and the model get to see."""
 import json
+import threading
+import time
 from dataclasses import replace
 
 import pytest
@@ -9,7 +11,7 @@ from gpt_project.core import local_commands as lc
 from gpt_project.core import sandbox as sb
 from gpt_project.core.local_agent import MAX_COMMANDS, RUN_COMMAND
 from gpt_project.core.local_workspace import WorkspaceError
-from tests.test_local_agent import BUGGY, EDIT, User, call, chat, decide, folder, local, owner, project, script  # noqa: F401
+from tests.test_local_agent import BUGGY, EDIT, User, call, chat, decide, folder, local, owner, project, script, stop_url  # noqa: F401
 from tests.test_sandbox import pytestmark, set_up, tool, values  # noqa: F401
 
 TESTS = call("run_command", argv=["pytest", "-q"], reason="See if it works.")
@@ -101,10 +103,30 @@ def test_another_project_or_folder_does_not_inherit_what_is_allowed(ready, local
     assert store.list_allowed(project) == []
 
 
-def test_at_most_three_commands_run_in_one_message(ready, local, owner, project, monkeypatch):  # noqa: F811
+def test_at_most_six_commands_run_in_one_message(ready, local, owner, project, monkeypatch):  # noqa: F811
     api._local_store().allow(project, ["pytest", "-q"])
     model, payload = ask(local, monkeypatch, owner, project, [TESTS] * MAX_COMMANDS, [TESTS], "Done.")
-    assert len(ready.runs) == len(payload["agent"]["commands"]) == MAX_COMMANDS and "used all 3 commands" in model.results[-1]
+    assert len(ready.runs) == len(payload["agent"]["commands"]) == MAX_COMMANDS == 6 and "used all 6 commands" in model.results[-1]
+
+
+def test_stopping_kills_the_running_command(ready, local, owner, project, monkeypatch):  # noqa: F811
+    api._local_store().allow(project, ["pytest", "-q"])
+    ready.does(sleep=30)
+
+    def stop_soon():
+        while not ready.seen:
+            time.sleep(0.05)
+        local.post(stop_url(project), headers=owner.headers)
+
+    def reply():
+        threading.Thread(target=stop_soon, daemon=True).start()
+        return [TESTS]
+
+    started = time.monotonic()
+    _, payload = ask(local, monkeypatch, owner, project, reply)
+    assert time.monotonic() - started < 15 and [c for c in ready.calls if c[0] == "kill"]
+    assert [(s["tool"], s["summary"]) for s in payload["agent"]["steps"]] == [("run_command", "stopped before it was done"), ("stop", "Stopped by you")]
+    assert payload["agent"]["commands"] == [] and payload["answer"] == "Stopped by you before I was done."
 
 
 def test_waiting_changes_from_earlier_messages_count_and_clashes_are_reported(ready, local, owner, project, folder, monkeypatch):  # noqa: F811

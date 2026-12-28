@@ -200,17 +200,46 @@ def test_list_files_skips_generated_folders_and_says_when_it_is_cut(ws, folder, 
     for name in ("node_modules", ".git", ".venv", "__pycache__", "dist", "build"):
         (folder / name).mkdir()
         (folder / name / "inner.txt").write_text("needle")
-    assert ws.list_files() == ("README.md\nsrc/\nsrc/app.py", "3 items")
+    assert ws.list_files() == ("README.md\nsrc/\n  app.py", "3 items")
     assert ws.list_files("") == ws.list_files()
-    assert ws.list_files("src")[0] == "src/app.py"
+    assert ws.list_files("src")[0] == "Inside src/:\napp.py"
     assert "needle" not in ws.search_files("needle")[0].split("'")[0]
     monkeypatch.setattr(lw, "MAX_LISTED", 2)
     text, summary = ws.list_files()
-    assert text.startswith("README.md\nsrc/\n[Only the first 2") and summary == "2+ items"
+    assert text.startswith("README.md\nsrc/ ...\n[") and "[Only the first 2 are shown" in text and summary == "2+ items"
     with pytest.raises(WorkspaceError, match="is a file"):
         ws.list_files("README.md")
     with pytest.raises(WorkspaceError, match="doesn't exist"):
         ws.list_files("nope")
+
+
+def test_one_call_maps_a_project_down_to_the_wanted_depth(ws, folder):
+    (folder / "src/core/deep/deeper").mkdir(parents=True)
+    for name in ("src/core/a.py", "src/core/deep/b.py", "src/core/deep/deeper/c.py", "src/core/.env"):
+        (folder / name).write_text("x")
+    text, summary = ws.list_files()
+    assert text.split("\n")[:6] == ["README.md", "src/", "  app.py", "  core/", "    a.py", "    deep/ ..."]
+    assert "were not opened" in text and "b.py" not in text and ".env" not in text and summary == "6 items"
+    assert ws.list_files(recursive=False)[0].startswith("README.md\nsrc/ ...\n[")
+    assert "        c.py" in ws.list_files(max_depth=99)[0] and "not opened" not in ws.list_files(max_depth=99)[0]
+    assert ws.list_files("src/core/deep")[0] == "Inside src/core/deep/:\nb.py\ndeeper/\n  c.py"
+    with pytest.raises(WorkspaceError, match="1 or more"):
+        ws.list_files(max_depth=0)
+
+
+def test_a_folder_full_of_files_does_not_push_out_the_others(ws, folder, monkeypatch):
+    (folder / "data").mkdir()
+    for number in range(60):
+        (folder / "data" / f"{number:02}.csv").write_text("x")
+    text, summary = ws.list_files()
+    assert "  [and 10 more files." in text and "src/\n  app.py" in text and summary == "54+ items"
+    assert ws.list_files("data", recursive=False)[1] == "60 items"
+    with monkeypatch.context() as patch:
+        patch.setattr(lw, "MAX_LISTED", 3)
+        assert ws.list_files()[0].startswith("README.md\ndata/ ...\nsrc/ ...\n[")  # not as if they were empty
+    monkeypatch.setattr(lw, "MAX_SCANNED", 10)
+    text, summary = ws.list_files()
+    assert "some of it is missing" in text and summary.endswith("+ items")
 
 
 def test_read_file_numbers_lines_and_pages(ws, folder):
