@@ -27,3 +27,6 @@ Thumbs.db
 
 # Personal Claude Code settings
 .claude/settings.local.json
+
+# Results of scripts/eval_local_agent.py
+eval_results/
