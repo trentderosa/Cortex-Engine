@@ -565,6 +565,8 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
   turn of more than 8 steps, and Stop while the model writes and while a command runs. `pytest -q` is allowed beforehand there: **a command that still needs
   approval ends the turn, as before**, so one turn is only possible with allowed commands.
 - **Limits:** Stop does not cover a command started from its approval card ("Run once"); that ends by itself after its time limit.
+  Starting Apple's service and copying a large folder can't be interrupted, so Stop then takes effect right after them. If the VM can't be killed
+  within about 5 s, its own time limit ends it.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -627,7 +629,8 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 ## Changelog (newest first)
 
 - **2026-12-28 (w)**: Agent turns of up to 25 steps, a Stop button, `list_files` as a tree, and code blocks that render correctly.
-  Suite **1,276 passed** (SQLite; Postgres in CI). Live: `live_reliability_check.py 4` 7 of 7, `live_agent_commands_check.py 6` 6 of 6. See section 0.16.
+  Suite **1,275 passed** (SQLite; Postgres in CI). Live: `live_reliability_check.py 4` 7 of 7, `live_agent_commands_check.py 6` 6 of 6,
+  `live_local_agent_check.py 3` 3 of 3. See section 0.16.
 - **2026-12-27 (v)**: The agent can run commands in the sandbox, with approval and an allowlist. Phase 2 is complete. Suite **1,255 passed**
   (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (u)**: Sandbox for commands (Apple `container`) and "Set up sandbox". Suite **1,211 passed** (SQLite and Postgres). See section 0.15.

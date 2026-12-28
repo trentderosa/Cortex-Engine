@@ -337,6 +337,10 @@ def test_unusual_fences(page):  # noqa: F811
     assert shown(page, f"```python\n{CODE}") == BLOCK  # still being written
     assert shown(page, "```\n    x = 1\n```") == "<pre><code>    x = 1</code></pre>"
     assert shown(page, "````md\n```\nx\n```\n````") == "<pre><code>```\nx\n```</code></pre>"
+    after = "<pre><code>x = &#39;y&#39;</code></pre><p>It&#39;s done</p>"
+    for closing in ("\n``` It's done", "```\nIt's done", "\n```  \nIt's done", "\n````\nIt's done"):
+        assert shown(page, f"```py\nx = 'y'{closing}") == after
+    assert shown(page, "```py\nx = '```'\ny\n```") == "<pre><code>x = &#39;```&#39;\ny</code></pre>"
     assert shown(page, "Run: ```a 'b'``` now") == "<p>Run:</p><pre><code>a &#39;b&#39;</code></pre><p>now</p>"
     assert shown(page, "Like: ```python\nx = 'y'\n```\nend") == "<p>Like:</p><pre><code>x = &#39;y&#39;</code></pre><p>end</p>"
     assert shown(page, "Use `it's` and **\"this\"**") == "<p>Use <code>it&#39;s</code> and <strong>&quot;this&quot;</strong></p>"

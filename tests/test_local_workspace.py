@@ -206,7 +206,7 @@ def test_list_files_skips_generated_folders_and_says_when_it_is_cut(ws, folder, 
     assert "needle" not in ws.search_files("needle")[0].split("'")[0]
     monkeypatch.setattr(lw, "MAX_LISTED", 2)
     text, summary = ws.list_files()
-    assert text.startswith("README.md\nsrc/\n[Only the first 2") and summary == "2+ items"
+    assert text.startswith("README.md\nsrc/ ...\n[") and "[Only the first 2 are shown" in text and summary == "2+ items"
     with pytest.raises(WorkspaceError, match="is a file"):
         ws.list_files("README.md")
     with pytest.raises(WorkspaceError, match="doesn't exist"):
@@ -234,6 +234,9 @@ def test_a_folder_full_of_files_does_not_push_out_the_others(ws, folder, monkeyp
     text, summary = ws.list_files()
     assert "  [and 10 more files." in text and "src/\n  app.py" in text and summary == "54+ items"
     assert ws.list_files("data", recursive=False)[1] == "60 items"
+    with monkeypatch.context() as patch:
+        patch.setattr(lw, "MAX_LISTED", 3)
+        assert ws.list_files()[0].startswith("README.md\ndata/ ...\nsrc/ ...\n[")  # not as if they were empty
     monkeypatch.setattr(lw, "MAX_SCANNED", 10)
     text, summary = ws.list_files()
     assert "some of it is missing" in text and summary.endswith("+ items")

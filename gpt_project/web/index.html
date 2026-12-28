@@ -2038,8 +2038,8 @@
     }
 
     // Code is taken out before anything else looks at the text, so its lines are never formatted or escaped twice.
-    // First: a fenced block, up to its closing fence or, while the answer is still being written, to the end. Then: fences that begin inside a line.
-    const CODE_BLOCK = /^([ \t]*)(`{3,})([^\n`]*)\n([\s\S]*?)(?:^[ \t]*\2`*[ \t]*$|(?![\s\S]))|```([\s\S]+?)```/gm;
+    // First: a fenced block, up to its closing fence (models also put that behind the last line, or text behind it) or, while the answer is still being written, to the end. Then: fences that begin inside a line.
+    const CODE_BLOCK = /^([ \t]*)(`{3,})([^\n`]*)\n([\s\S]*?)(?:^[ \t]*\2`*(?=[ \t]|$)|\2`*(?=[ \t]*$)|(?![\s\S]))|```([\s\S]+?)```/gm;
 
     function formatMessageText(text) {
       const raw = String(text || "").replace(/\r\n?/g, "\n");

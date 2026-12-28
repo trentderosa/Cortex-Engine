@@ -327,7 +327,8 @@ class Workspace:
         def show(folder: str, level: int) -> None:
             nonlocal closed
             for name, is_dir in inside.get(folder, []):
-                unopened = is_dir and level == depth
+                # When the listing was cut, a folder without contents here may not have been reached.
+                unopened = is_dir and (level == depth or (bool(more or cut) and os.path.join(folder, name) not in inside))
                 closed = closed or unopened
                 rows.append("  " * (level - 1) + name + ("/" if is_dir else "") + (" ..." if unopened else ""))
                 if is_dir:

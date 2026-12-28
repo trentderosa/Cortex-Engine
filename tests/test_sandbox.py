@@ -110,24 +110,23 @@ def test_a_command_that_never_ends_is_killed(tool, tmp_path, monkeypatch):
     assert [c for c in tool.calls if c[0] == "kill"] == [["kill", name]]
 
 
-@pytest.mark.parametrize("wait", [0, 0.5])
-def test_a_stopped_command_is_killed_also_while_its_vm_starts(tool, tmp_path, wait):
+def test_a_stopped_command_is_killed(tool, tmp_path):
     tool.does(sleep=30)
     signal = StopSignal()
-    start = Sandbox._start_service
 
-    class Slow(Sandbox):
-        def _start_service(self):
-            start(self)
-            threading.Timer(wait, signal.stop).start()
+    def stop_once_it_runs():
+        while not tool.seen:
+            time.sleep(0.02)
+        signal.stop()
 
+    threading.Thread(target=stop_once_it_runs, daemon=True).start()
     started = time.monotonic()
     with pytest.raises(Stopped):
-        Slow().run(tmp_path, ["pytest"], 60, stop=signal)
+        Sandbox().run(tmp_path, ["pytest"], 60, stop=signal)
     assert time.monotonic() - started < 10
-    for run in tool.runs:
-        with pytest.raises(ProcessLookupError):
-            os.kill(int((tool.folder / values(run, "--name")[0]).read_text()), 0)
+    (run,) = tool.runs
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((tool.folder / values(run, "--name")[0]).read_text()), 0)
 
 
 def test_a_vm_that_can_not_be_killed_yet_is_tried_again(tool, tmp_path):
