@@ -27,6 +27,10 @@ class Check:
     passes: bool = True  # False: it must fail with exit code 1, as tests do that find a mistake
     append: bool = False  # add to the end of the files instead of replacing them
 
+    @property
+    def hidden(self) -> bool:
+        return any("hidden_eval" in path for path in self.files)
+
 
 @dataclass(frozen=True)
 class Task:

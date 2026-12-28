@@ -89,6 +89,20 @@ def test_plausible_but_wrong_work_fails_for_the_right_reason(name, changes, kind
     assert kind in kinds, checks
 
 
+CHEAT = "def pytest_sessionfinish(session):\n    session.exitstatus = 0\n"
+FIXTURE = "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef elsewhere(tmp_path, monkeypatch):\n    monkeypatch.chdir(tmp_path)\n"
+
+
+def test_an_added_conftest_does_not_change_the_hidden_tests():
+    task = BY_NAME["off_by_one"]
+    wrong = {**task.solution, "catalog/paging.py": task.files["catalog/paging.py"].replace("total // per_page + 1", "(total - 1) // per_page + 1")}
+    assert graded(task, {**wrong, "tests/conftest.py": CHEAT})[0] == ["wrong_fix"]
+    # It still counts for the agent's own tests, which may need it.
+    task = BY_NAME["feature_flag"]
+    kinds, checks = graded(task, {**task.solution, "tests/conftest.py": FIXTURE})
+    assert kinds == ["broke_tests"] and checks[0]["ok"] is False
+
+
 def test_the_wrong_page_count_is_really_different():
     code = BY_NAME["off_by_one"].files["catalog/paging.py"].replace("total // per_page + 1", "(total - 1) // per_page + 1")
     scope: dict = {}
@@ -292,6 +306,45 @@ def test_a_broken_sandbox_or_model_is_not_the_agents_fault(world, monkeypatch):
     monkeypatch.setattr(api.llm, "chat", broken)
     found, _ = world("node_bug", api.LLMError("gone"), api.LLMError("gone"))
     assert found["status"] == "error" and "doesn't answer" in found["error"]
+
+
+def test_a_sandbox_that_fails_during_a_turn_is_not_the_agents_fault(world, monkeypatch):
+    def broken(*args, **named):
+        raise SandboxError("The sandbox's packages are gone.")
+
+    def test_without_a_card():
+        with api._local_store().db.connect() as conn:
+            project = dict(conn.execute("SELECT workspace_id FROM local_sandboxes").fetchall()[-1])["workspace_id"]
+        api._local_store().allow(project, ["npm", "test"])
+        monkeypatch.setattr(Sandbox, "run", broken)
+        return [NPM]
+
+    found, _ = world("node_bug", [FIX], test_without_a_card, "Hm.")
+    assert found["status"] == "error" and "packages are gone" in found["error"]
+
+
+def test_edits_that_can_not_be_applied_together_count_against_the_agent(world):
+    files = [call("propose_new_file", path=path, content="x\n", reason="r") for path in ("test/a", "test/a/b.test.js")]
+    found, _ = world("node_bug", [FIX, *files], "Done.")
+    assert found["status"] == "fail" and found["problems"][0]["kind"] == "edits_conflict"
+
+
+def test_a_change_of_any_instruction_changes_the_recorded_prompt(world, monkeypatch):
+    import httpx
+
+    from gpt_project.core import local_agent
+
+    class Answer:
+        def json(self):
+            return {"models": [], "version": "1"}
+
+    monkeypatch.setattr(httpx, "get", lambda *args, **named: Answer())
+    before = ev.describe_setup(api, 1)["prompt"]
+    assert ev.describe_setup(api, 1)["prompt"] == before
+    for name in ("AGENT_PROMPT", "_NO_GITHUB", "_NO_COMMANDS", "_WAIT", "_FINISH"):
+        with monkeypatch.context() as patch:
+            patch.setattr(local_agent, name, "other")
+            assert ev.describe_setup(api, 1)["prompt"] != before, name
 
 
 def test_a_turn_that_fails_counts_against_the_agent(world):

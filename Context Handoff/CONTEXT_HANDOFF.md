@@ -672,7 +672,7 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
    eur=0.92, `) was cut out. The model then guessed that the variable was undefined, and also changed the workflow. Its code fix did work. Keep the step's header.
 2. `off_by_one`: it made the visible tests pass and broke a rule in the docstring it had read ("at least one page, also for an empty list"). A rule for the prompt:
    before finishing, compare the change with the docstring and the edge cases of the function.
-3. After a command card a new turn starts without the earlier tool results, so it reads the same files again (off_by_one, node_bug, failed_check).
+3. After a command card a new turn starts without the earlier tool results, so it reads the same files again (off_by_one, node_bug).
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
