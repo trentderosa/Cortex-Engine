@@ -426,10 +426,11 @@ def _run_tool(
             else:
                 action = github.propose(name, arguments, {change.path for change in proposed})
                 step["target"] = action.details["branch"][:200]
-                if pilot:
+                if pilot and pilot.on():  # looking everything up on GitHub takes a while, and the user may have switched it off meanwhile
                     result = pilot.git(action)
                     text, step["summary"] = f"Done. {' '.join(result.values())}", " ".join(result.values())[:300]
                 else:
+                    pilot = None
                     git_actions.append(action)
                     text, step["summary"] = "Not done yet: the user has to approve this first.", "waiting for your approval"
         elif name.startswith("propose_"):
@@ -437,7 +438,8 @@ def _run_tool(
         else:
             text, step["summary"] = getattr(workspace, name)(**arguments)
     except Stopped:
-        text, step["ok"], step["summary"] = "Stopped.", False, "stopped before it was done"
+        may_be_done = pilot and name in _GITHUB_NAMES - _GITHUB_READS
+        text, step["ok"], step["summary"] = "Stopped.", False, "stopped while it was being done: look at GitHub" if may_be_done else "stopped before it was done"
     except (WorkspaceError, SandboxError) as exc:
         text, step["ok"], step["summary"] = f"Error: {exc}", False, str(exc)[:300]
     except Exception as exc:

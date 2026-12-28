@@ -1013,6 +1013,8 @@ def _ask_local_agent(
     root, carried = _carried.get(conversation_id, ("", []))
     goes_on = root == str(folder.root)
     runner = _command_runner(folder, str(workspace["id"]), conversation_id)
+    if pilot and runner:
+        runner.pending = []  # it tests what it commits, without older proposals that nobody approved
     git = find_repo(folder)
     connection = store.get_github(str(workspace["id"]), str(folder.root)) if git else None
     changes = store.list_changes(conversation_id)
@@ -1063,6 +1065,20 @@ def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversat
         conn, str(workspace["id"]), conversation_id, message_id, str(folder.root), result["steps"], result["changes"], result["commands"],
         result["git_actions"], run,
     )
+
+
+class _TurnStream(StreamingResponse):
+    """Ends the turn when the page is closed. By itself the server only stops asking for more, and leaves the turn open until Python cleans up."""
+
+    def __init__(self, events: Generator[str, None, None], **options):
+        super().__init__(events, **options)
+        self._events = events
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._events.close()  # not awaited, because this task may be cancelled already. The step that was running has ended by now
 
 
 _recovering = threading.Lock()
@@ -2466,7 +2482,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         if folder:
             payload["agent"] = _agent_work(conversation_id)[turn[1]]
         yield f"event: done\ndata: {json.dumps(payload)}\n\n"
-    return StreamingResponse(event_gen(), media_type="text/event-stream")
+    return _TurnStream(event_gen(), media_type="text/event-stream")
 
 
 @app.post("/knowledge")

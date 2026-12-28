@@ -1247,7 +1247,8 @@
       document.getElementById("autonomySection").style.display = folder ? "" : "none";
       autonomyToggleEl.checked = !!folder?.autonomy;
       autonomyToggleEl.disabled = autonomyBusy;
-      document.getElementById("autonomyText").textContent = "Cortex edits files, runs commands in the sandbox, and commits, pushes and opens pull requests when you ask for that, without asking you first."
+      document.getElementById("autonomyText").textContent = "Cortex edits files, runs commands in the sandbox, and commits, pushes and opens pull requests, without asking you first. It is told to use GitHub only when you want that."
+        + " A push takes along everything in the files it commits, also your own changes, and earlier commits of the branch."
         + " It never touches secrets like .env, never leaves this folder, and never pushes to main. Every step is listed in the chat, you can undo edits, and Stop ends it.";
     }
 

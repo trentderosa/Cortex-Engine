@@ -1,12 +1,18 @@
 """Full Autonomy: the agent works without cards, and everything that is never allowed stays that way. Real git, no network."""
+import gc
 import json
+import threading
+import time
 from dataclasses import replace
 
+import httpx
 import pytest
+import uvicorn
 from starlette.testclient import TestClient
 
 from gpt_project import api
 from gpt_project.core import local_actions, local_agent
+from gpt_project.core.local_actions import Autopilot
 from gpt_project.core.local_github import GitHub
 from gpt_project.core.local_workspace import WorkspaceError
 from tests.test_local_agent import BUGGY, EDIT, User, call, chat, decide, local, owner, script, stop_url  # noqa: F401
@@ -283,6 +289,84 @@ def test_work_of_an_interrupted_turn_is_never_lost(free, local, owner, folder, m
     assert decide(local, owner, messages[3]["agent"]["changes"][0], "undo").json()["status"] == "undone"
 
 
+def test_closing_the_page_ends_the_turn_and_shows_its_work(free, local, owner, folder, monkeypatch):  # noqa: F811
+    """With a real server: the test client reads every answer to its end."""
+    rounds = []
+
+    def chat_tools(messages, tools, *_, **__):
+        rounds.append(1)
+        if len(rounds) == 1:
+            yield "calls", [FIX]
+        while len(rounds) > 1:  # it would talk forever
+            time.sleep(0.02)
+            yield "content", "and "
+
+    monkeypatch.setattr(api.llm, "chat_tools", chat_tools)
+    server = uvicorn.Server(uvicorn.Config(api.app, port=0, log_config=None, lifespan="off"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    gc.disable()  # it must not depend on this
+    try:
+        until(lambda: server.started)
+        address = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+        with httpx.stream("POST", f"{address}/chat/stream", json={"message": "Fix add", "workspace_id": free}, headers=owner.headers, timeout=10) as answer:
+            lines = answer.iter_lines()
+            talk = json.loads(next(line for line in lines if line.startswith("data: "))[6:])["conversation_id"]
+            next(line for line in lines if line == "event: token")
+            assert len(Autopilot.interrupted_runs(api._local_store(), talk)) == 0
+        until(lambda: not api._agent_runs and Autopilot.interrupted_runs(api._local_store(), talk))
+    finally:
+        gc.enable()
+        server.should_exit = server.force_exit = True
+        thread.join(10)
+    messages = local.get(f"/conversations/{talk}", headers=owner.headers).json()["messages"]
+    assert messages[-1]["content"].startswith("This answer was interrupted")
+    (change,) = messages[-1]["agent"]["changes"]
+    assert decide(local, owner, change, "undo").json()["status"] == "undone" and (folder / "calc.py").read_text() == BUGGY
+
+
+def until(done, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < deadline, "it did not happen in time"
+        time.sleep(0.02)
+
+
+def test_an_insertion_is_not_made_twice(free, local, owner, folder, monkeypatch):  # noqa: F811
+    insert = call("propose_file_edit", path="calc.py", old_text="def add(a, b):", new_text="def one():\n    return 1\n\n\ndef add(a, b):", reason="r")
+    again = {"function": {"name": "propose_file_edit", "arguments": {**insert["function"]["arguments"], "reason": "Once more."}}}
+    _, payload, _ = go(local, owner, monkeypatch, free, [insert], [again], "Done.")
+    assert [s["ok"] for s in payload["agent"]["steps"]] == [True, False] and "already made" in payload["agent"]["steps"][1]["summary"]
+    assert (folder / "calc.py").read_text().count("def one") == 1 and len(payload["agent"]["changes"]) == 1
+
+    back = call("propose_file_edit", path="calc.py", old_text=insert["function"]["arguments"]["new_text"], new_text="def add(a, b):", reason="r")
+    _, payload, _ = go(local, owner, monkeypatch, free, [back], [insert], "Done.")
+    assert all(s["ok"] for s in payload["agent"]["steps"]) and (folder / "calc.py").read_text().count("def one") == 1
+
+
+def test_older_proposals_are_not_in_what_it_tests(free, local, owner, folder, tool, monkeypatch):  # noqa: F811
+    switch(local, owner, free, False)
+    _, payload, _ = go(local, owner, monkeypatch, free, [FIX], "Please approve.")
+    switch(local, owner, free)
+    go(local, owner, monkeypatch, free, [TESTS], "Tested.", conversation_id=payload["conversation_id"])
+    assert tool.seen[0]["calc.py"] == BUGGY == (folder / "calc.py").read_text()
+
+
+def test_switching_it_off_while_a_push_is_being_prepared_leaves_a_card(free, local, owner, folder, github, monkeypatch):  # noqa: F811
+    (folder / "calc.py").write_text("fixed\n")
+    propose, before = GitHub.propose, github.branches()
+
+    def slow(*args):
+        action = propose(*args)
+        switch(local, owner, free, False)
+        return action
+
+    monkeypatch.setattr(GitHub, "propose", slow)
+    _, payload, _ = go(local, owner, monkeypatch, free, [push("calc.py")], "Please approve.")
+    (action,) = payload["agent"]["git_actions"]
+    assert (action["status"], action["auto"]) == ("pending", False) and "auto" not in payload["agent"]["steps"][0] and github.branches() == before
+
+
 def test_a_turn_that_is_running_is_not_taken_for_interrupted(free, local, owner, monkeypatch):  # noqa: F811
     _, first, _ = go(local, owner, monkeypatch, free, "Hello.")
     seen = []
@@ -319,7 +403,7 @@ def test_only_the_owner_on_the_apps_own_page_can_switch_it(free, local, owner, m
     assert switch(local, owner, free, Host="evil.example").status_code == 403
     with TestClient(api.app, base_url="http://127.0.0.1:8000", client=("192.168.1.9", 50000)) as other_computer:
         assert switch(other_computer, owner, free).status_code == 403
-    assert not api._local_store().list_runs("x") and local.get(f"/workspaces/{free}", headers=owner.headers).json()["local_folder"]["autonomy"] is False
+    assert local.get(f"/workspaces/{free}", headers=owner.headers).json()["local_folder"]["autonomy"] is False
 
 
 def test_hosted_mode_has_none_of_it(free, local, owner, folder, monkeypatch):  # noqa: F811

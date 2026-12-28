@@ -106,6 +106,7 @@ class Autopilot:
         self.store, self.root, self.workspace_id, self.conversation_id, self.question, self.stop = store, str(folder.root), workspace_id, conversation_id, question, stop
         self.run: int | None = None  # None until it has done something
         self.steps: list[dict] = []
+        self.written: list[Change] = []
 
     def on(self) -> bool:
         """Asked before every step, so that switching it off counts at once."""
@@ -127,6 +128,10 @@ class Autopilot:
 
     def change(self, change: Change) -> None:
         """Write it. Raises WorkspaceError if nothing was written."""
+        if any((c.path, c.old_text, c.new_text) == (change.path, change.old_text, change.new_text) for c in self.written):
+            # An insertion still fits after it was made. But when the text is gone again, for example after Undo, this is meant.
+            if change.new_text in Workspace(self.root).read_text(change.path):
+                raise WorkspaceError("You already made exactly this change, and it is in the file. Don't make it again.")
         place = self._begin()
         with changing_files:
             change_id = self.store.add_change(self.workspace_id, self.conversation_id, place, self.root, change)
@@ -135,6 +140,7 @@ class Autopilot:
             except WorkspaceError:
                 self.store.drop_change(change_id)
                 raise
+        self.written.append(change)
 
     def git(self, action: GitAction) -> dict:
         """Do it and return the result. Raises WorkspaceError if it was not done, or not completely."""
@@ -160,7 +166,8 @@ class Autopilot:
 
     def close(self) -> None:
         """The turn is over, and its answer is saved or never will be."""
-        self._live.discard(self.run)
+        with self._runs:  # not while interrupted_runs() compares its list with this one
+            self._live.discard(self.run)
 
     @classmethod
     def interrupted_runs(cls, store: LocalStore, conversation_id: str) -> list[dict]:

@@ -753,6 +753,8 @@ All with `qwen4:35b-a3b`, 3 rounds of 8 tasks, read in the transcripts:
   the saved answer takes them over. After a crash, a closed page or a failed save, opening the chat or the next message adds an answer "This answer was interrupted" with all of it.
 - The switch is read before every step, so switching it off counts at once. It belongs to one folder: attaching another or detaching switches it off.
 - Only in `/chat/stream`, because without the stream there is no Stop. 80 tool calls and 25 commands per message instead of 25 and 6.
+- Closing the page ends the turn (`_TurnStream` in `api.py`): the server alone would leave it open until Python cleans up, with its work hidden.
+- An identical edit whose text is already in the file is refused, because an insertion still fits after it was made. Commands run without older proposals that wait on cards.
 - A push that fails is tried once more with the same commit. Then its card stays, with "Retry push".
 - The prompt and tool descriptions differ (`_..._AUTO` in `local_agent.py`). Without autonomy they are exactly as before, so the numbers in 0.20 still count.
 - **What is lost:** text in files and in GitHub's logs could try to give the model orders. Before, a click stood between that and the disk or GitHub. With Full Autonomy only the hard
@@ -826,7 +828,7 @@ it only picks the image. The evaluation keeps every turn, also the one that brok
 
 ## Changelog (newest first)
 
-- **2026-12-28 (ae)**: Full Autonomy per project, the project panel and a calmer sidebar, and the three bugs from 0.20. Suite **1,778 passed** (SQLite; Postgres in CI). See section 0.21.
+- **2026-12-28 (ae)**: Full Autonomy per project, the project panel and a calmer sidebar, and the three bugs from 0.20. Suite **1,782 passed** (SQLite; Postgres in CI). See section 0.21.
 - **2026-12-28 (ad)**: version 2 of the evaluation tasks, the docstring and edge case rule, and high against xhigh. high 23 of 24, with the rule 24 of 24; xhigh 23 of 24 and 3 times
   slower. Suite **1,686 passed** (SQLite; Postgres in CI). See section 0.20.
 - **2026-12-28 (ac)**: effort levels for local models, the header of the step in logs of failed checks, and no reading twice after an approval. Suite **1,672 passed**
