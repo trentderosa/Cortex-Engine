@@ -69,9 +69,14 @@ class Page:
 
 
 @pytest.fixture
-def server(tmp_path, monkeypatch):
+def local_only():
+    return False  # the prompt counter is hosted-only
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch, local_only):
     monkeypatch.setattr(api, "storage", ChatStorage(tmp_path / "page.db"))
-    monkeypatch.setattr(api, "LLM_SETTINGS", replace(api.LLM_SETTINGS, local_only=False))  # the prompt counter is hosted-only
+    monkeypatch.setattr(api, "LLM_SETTINGS", replace(api.LLM_SETTINGS, local_only=local_only))
     monkeypatch.setattr(api.llm, "list_models", lambda: [api.DEFAULT_MODEL])
     monkeypatch.setattr(api.llm, "chat_stream", lambda messages, model=None, **_: iter(["It is ", "sunny."]))
     monkeypatch.setattr(api.llm, "chat", lambda messages, model=None, **_: "Weather chat")

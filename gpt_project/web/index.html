@@ -725,6 +725,26 @@
     .project-instructions summary { cursor: pointer; font-size: 11px; font-weight: 700; color: var(--muted); }
     .project-instructions textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; resize: vertical; font-family: inherit; line-height: 1.4; }
     .project-instructions-status { font-size: 11px; color: var(--muted); }
+    .local-folder-path { font-size: 11px; overflow-wrap: anywhere; color: var(--ink); }
+    .agent-steps { margin: 0 0 8px 0; font-size: 12px; color: var(--muted); }
+    .agent-steps summary { cursor: pointer; font-weight: 700; }
+    .agent-steps ul { list-style: none; margin: 6px 0 0 0; padding: 0; display: grid; gap: 3px; }
+    .agent-steps li { overflow-wrap: anywhere; }
+    .agent-steps li.failed { color: var(--error); }
+    .change-card { border: 1px solid var(--line); border-radius: 10px; margin-top: 10px; overflow: hidden; background: var(--pre-bg); }
+    .change-head { padding: 8px 10px 0 10px; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+    .change-reason { padding: 2px 10px 8px 10px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    .change-diff { margin: 0; padding: 8px 0; max-height: 340px; overflow: auto; border-block: 1px solid var(--line); font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+    .change-diff div { white-space: pre; padding: 0 10px; min-width: max-content; }
+    .change-diff .added { background: #2da44e26; }
+    .change-diff .removed { background: #cf222e22; }
+    .change-diff .place { color: var(--muted); }
+    .change-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; font-size: 12px; }
+    .change-actions button { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font: inherit; font-weight: 700; cursor: pointer; background: transparent; color: var(--ink); }
+    .change-actions .approve { background: var(--brand); border-color: var(--brand); color: #fff; }
+    .dark .change-actions .approve { color: #0d1117; }
+    .change-actions button:disabled { opacity: 0.5; cursor: default; }
+    .change-problem { color: var(--error); }
     .workspace-chat-list {
       list-style: none;
       margin: 6px 0 0 0;
@@ -943,6 +963,16 @@
             </div>
             <div id="projectInstructionsStatus" class="project-instructions-status" role="status"></div>
           </details>
+          <details id="localFolderSection" class="project-instructions" style="display:none;margin-top:6px;">
+            <summary id="localFolderTitle">Local Folder</summary>
+            <div id="localFolderPath" class="local-folder-path"></div>
+            <input id="localFolderInput" class="workspace-input" type="text" style="width:100%;margin:4px 0;" maxlength="1000" spellcheck="false" autocomplete="off" aria-label="Path of a folder on this computer" placeholder="~/code/my-project">
+            <div class="workspace-row">
+              <button id="attachFolderBtn" class="auth-secondary" type="button">Attach</button>
+              <button id="detachFolderBtn" class="auth-secondary" type="button">Detach</button>
+            </div>
+            <div id="localFolderStatus" class="project-instructions-status" role="status"></div>
+          </details>
           <div class="knowledge-title" style="margin-top:6px;">Project Memory</div>
           <ul id="workspaceMemoryList" class="knowledge-list"></ul>
           <div class="knowledge-title" style="margin-top:6px;">Project Chats</div>
@@ -1124,11 +1154,18 @@
       if (workspaceActiveBadgeEl) workspaceActiveBadgeEl.textContent = active?.name || "";
       if (headerWorkspaceBadgeEl) {
         headerWorkspaceBadgeEl.style.display = active ? "" : "none";
-        headerWorkspaceBadgeEl.textContent = active ? `Project: ${active.name}` : "";
+        headerWorkspaceBadgeEl.textContent = active ? `Project: ${active.name}` + folderLabel(active) : "";
       }
       // At once, not when the project's details arrive: what the panel shows is what Save would write.
       if (active && shownInstructions.projectId !== active.id) renderProjectSettings(active);
+      if ((active?.id || null) !== shownFolderProjectId) renderLocalFolder(active);
       renderSourcesOnly();
+    }
+
+    function folderLabel(project) {
+      if (!authRuntime?.local_only || !project.local_folder) return "";
+      const name = project.local_folder.path.split(/[\\/]/).pop();
+      return ` \u00b7 Folder: ${name}` + (sourcesOnlyActive() ? " (off: Sources only)" : "");
     }
 
     function projectIsSourcesOnly() {
@@ -1171,6 +1208,148 @@
       if (!sameProject) projectInstructionsStatusEl.textContent = isOwner ? "" : "Only the project owner can change these settings.";
       shownInstructions = { projectId: project.id, text };
       document.getElementById("projectInstructionsTitle").textContent = text ? "Custom Instructions (on)" : "Custom Instructions";
+    }
+
+    // The local agent. The server refuses all of it unless it runs on this computer, and then the page doesn't show it either.
+    const localFolderInputEl = document.getElementById("localFolderInput");
+    const localFolderStatusEl = document.getElementById("localFolderStatus");
+    let shownFolderProjectId = null;
+
+    function renderLocalFolder(project) {
+      const available = !!authRuntime?.local_only && project?.role === "owner";
+      document.getElementById("localFolderSection").style.display = available ? "" : "none";
+      const folder = available ? project.local_folder : null;
+      if (shownFolderProjectId !== (project?.id || null)) {
+        shownFolderProjectId = project?.id || null;
+        localFolderInputEl.value = "";
+        localFolderStatusEl.textContent = "";
+      }
+      document.getElementById("localFolderTitle").textContent = folder ? "Local Folder (attached)" : "Local Folder";
+      document.getElementById("localFolderPath").textContent = folder
+        ? folder.path + (folder.problem ? ` \u2014 ${folder.problem}` : "")
+        : "Let Cortex read a folder on this computer and suggest changes. Nothing is changed until you approve it.";
+      document.getElementById("detachFolderBtn").style.display = folder ? "" : "none";
+    }
+
+    async function saveLocalFolder(path) {
+      const projectId = activeProjectId;
+      if (!projectId || shownFolderProjectId !== projectId) return;
+      let status;
+      try {
+        const res = await apiFetch(`/workspaces/${projectId}/local-folder`, path === null ? { method: "DELETE" } : {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+        projects = projects.map(p => (p.id === projectId ? { ...p, ...data } : p));
+        if (activeProjectId === projectId) localFolderInputEl.value = "";
+        status = path === null ? "Detached. The folder itself is unchanged." : "Attached. Ask about it in this project's chats.";
+      } catch (err) {
+        status = err.message;
+      }
+      if (activeProjectId !== projectId) return;
+      renderLocalFolder(projects.find(p => p.id === projectId));
+      renderWorkspaceIndicators();
+      localFolderStatusEl.textContent = status;
+    }
+
+    const STEP_LABELS = {
+      list_files: "Listed", read_file: "Read", search_files: "Searched for", propose_file_edit: "Proposed an edit to", propose_new_file: "Proposed a new file",
+    };
+
+    // Everything below comes from the model or from files, so it is only ever set with textContent.
+    function renderAgentSteps(steps) {
+      const box = document.createElement("details");
+      box.className = "agent-steps";
+      const count = steps.filter(s => s.tool !== "stop").length;
+      const title = document.createElement("summary");
+      title.textContent = `Agent steps (${count})`;
+      const list = document.createElement("ul");
+      for (const step of steps) {
+        const row = document.createElement("li");
+        if (!step.ok) row.className = "failed";
+        const target = step.target === "." ? "the project folder" : step.target;
+        row.textContent = showHidden(step.tool === "stop" ? step.summary : `${STEP_LABELS[step.tool] || step.tool} ${target} \u2014 ${step.summary}`);
+        list.appendChild(row);
+      }
+      box.append(title, list);
+      return box;
+    }
+
+    // Invisible characters and ones that reorder text can make a change look harmless, so they are spelled out.
+    function showHidden(text) {
+      return text.replace(/(?![\t\n])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+        (c) => `\u27e8U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}\u27e9`);
+    }
+
+    function renderChangeCard(change) {
+      const card = document.createElement("div");
+      card.className = "change-card";
+      const add = (className, text) => {
+        const part = document.createElement("div");
+        part.className = className;
+        part.textContent = text;
+        card.appendChild(part);
+        return part;
+      };
+      add("change-head", (change.kind === "new" ? "New file: " : "Edit: ") + showHidden(change.path));
+      add("change-reason", showHidden(change.reason));
+      const diff = add("change-diff", change.diff ? "" : "  (empty file)");
+      diff.setAttribute("tabindex", "0");
+      diff.setAttribute("role", "region");
+      diff.setAttribute("aria-label", "Changes to " + showHidden(change.path));
+      let inHeader = true;
+      for (const line of change.diff.split("\n").slice(0, -1)) {
+        const row = document.createElement("div");
+        if (line.startsWith("@@")) { inHeader = false; row.className = "place"; }
+        else if (inHeader || line.startsWith("\\")) row.className = "place";
+        else if (line.startsWith("+")) row.className = "added";
+        else if (line.startsWith("-")) row.className = "removed";
+        row.textContent = showHidden(line.replace(/\r$/, "")) || " "; // Windows line ends are normal
+        diff.appendChild(row);
+      }
+      const actions = add("change-actions", "");
+      if (change.status !== "pending") {
+        actions.textContent = change.status === "applied" ? "\u2713 Approved and applied" : "Rejected. Nothing was written.";
+        return card;
+      }
+      const problem = document.createElement("span");
+      problem.className = "change-problem";
+      problem.setAttribute("role", "alert");
+      const buttons = [["approve", "Approve & Apply"], ["reject", "Reject"]].map(([decision, label]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = decision;
+        button.textContent = label;
+        button.addEventListener("click", async () => {
+          buttons.forEach(b => (b.disabled = true));
+          problem.textContent = "";
+          try {
+            const res = await apiFetch(`/workspaces/${change.workspace_id}/changes/${change.id}/${decision}`, { method: "POST" });
+            const data = await res.json();
+            if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+            card.parentNode.insertBefore(renderChangeCard(data), card);
+            card.remove();
+          } catch (err) {
+            problem.textContent = err.message;
+            buttons.forEach(b => (b.disabled = false));
+          }
+        });
+        return button;
+      });
+      actions.append(...buttons, problem);
+      return card;
+    }
+
+    // Steps go above the answer, proposed changes below it.
+    function addAgentWork(content, agent) {
+      if (!agent) return;
+      const bubble = content.parentElement;
+      if (agent.steps.length) bubble.insertBefore(renderAgentSteps(agent.steps), content);
+      const actions = bubble.querySelector(".bubble-actions");
+      for (const change of agent.changes) bubble.insertBefore(renderChangeCard(change), actions);
     }
 
     function addSourcesOnlyBadge(actions, citations) {
@@ -1924,6 +2103,8 @@
         let builtAnswer = "";
         let finalPayload = null;
         let streamError = null;
+        const liveSteps = [];
+        let liveStepsEl = null;
 
         while (true) {
           const { value, done } = await reader.read();
@@ -1947,6 +2128,18 @@
             } else if (eventName === "token" && parsed?.token) {
               builtAnswer += parsed.token;
               revealBubbleContent(bubble, builtAnswer);
+              chatEl.scrollTop = chatEl.scrollHeight;
+            } else if (eventName === "step") {
+              // What was written before a step was the model thinking aloud, not the answer.
+              builtAnswer = "";
+              bubble.content.style.display = "none";
+              bubble.thinkDiv.style.display = "";
+              liveSteps.push(parsed);
+              const shown = renderAgentSteps(liveSteps);
+              shown.open = liveStepsEl ? liveStepsEl.open : true;
+              if (liveStepsEl) liveStepsEl.remove();
+              liveStepsEl = shown;
+              bubble.div.insertBefore(shown, bubble.content);
               chatEl.scrollTop = chatEl.scrollHeight;
             } else if (eventName === "replace" && parsed?.answer) {
               builtAnswer = parsed.answer;
@@ -1985,6 +2178,11 @@
         const finalAnswer = finalPayload?.answer || builtAnswer || "No response generated.";
         revealBubbleContent(bubble, finalAnswer);
         addCitations(bubble.content, finalPayload?.conversation_id, finalPayload?.message_id, finalPayload?.citations);
+        if (finalPayload?.agent) {
+          if (liveStepsEl) liveStepsEl.remove();
+          addAgentWork(bubble.content, finalPayload.agent);
+          chatEl.scrollTop = chatEl.scrollHeight;
+        }
         if (finalPayload?.used_web_search) {
           const badge = document.createElement("span");
           badge.className = "web-source-badge";
@@ -2033,6 +2231,7 @@
         for (const msg of data.messages.slice(-60)) {
           const content = addBubble(msg.content, msg.role === "user" ? "user" : "bot");
           addCitations(content, conversationId, msg.id, msg.citations);
+          addAgentWork(content, msg.agent);
           if (msg.sources_only) addSourcesOnlyBadge(content.parentElement.querySelector(".bubble-actions"), msg.citations);
         }
         addMeta("Conversation restored.");
@@ -2202,11 +2401,13 @@
     sourcesOnlyEl.addEventListener("change", () => {
       sourcesOnlyChosen = sourcesOnlyEl.checked;
       localStorage.setItem(SOURCES_ONLY_KEY, sourcesOnlyChosen ? "1" : "0");
-      renderSourcesOnly();
+      renderWorkspaceIndicators();
     });
     projectSourcesOnlyEl.addEventListener("change", () => saveProjectSettings({ sources_only: projectSourcesOnlyEl.checked }));
     document.getElementById("saveInstructionsBtn").addEventListener("click", () => saveInstructions(projectInstructionsEl.value));
     document.getElementById("clearInstructionsBtn").addEventListener("click", () => saveInstructions(""));
+    document.getElementById("attachFolderBtn").addEventListener("click", () => saveLocalFolder(localFolderInputEl.value));
+    document.getElementById("detachFolderBtn").addEventListener("click", () => saveLocalFolder(null));
     renderSourcesOnly();
 
     starterPromptsEl?.addEventListener("click", async (e) => {
@@ -2571,12 +2772,13 @@
         const p = data.workspace;
         // Keep local projects[] cache fresh.
         const idx = projects.findIndex(x => x.id === projectId);
-        if (idx >= 0) projects[idx] = { ...projects[idx], ...p };
+        if (idx >= 0) projects[idx] = { ...projects[idx], ...p, local_folder: data.local_folder };
         // Only update the panel if this project is still active.
         if (activeProjectId !== projectId) return;
         if (activeWorkspaceNameEl) activeWorkspaceNameEl.textContent = p.name || "";
         if (activeWorkspacePanelEl) activeWorkspacePanelEl.style.display = "";
         renderProjectSettings(p);
+        renderLocalFolder({ ...p, local_folder: data.local_folder });
         renderWorkspaceIndicators();
         if (activeWorkspaceSummaryEl) activeWorkspaceSummaryEl.textContent = data.summary?.summary_text || "Project memory is active. All chats inside this project share context.";
         renderProjectMemoryList(projectId, data.memory_items || []);

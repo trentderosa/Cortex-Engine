@@ -18,7 +18,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.responses import StreamingResponse
-from typing import Annotated
+from typing import Annotated, Generator, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, StringConstraints
 import stripe
@@ -41,6 +42,7 @@ from .core.config import (
     BRAVE_SEARCH_API_KEY,
     DEFAULT_MODEL,
     is_cloud_model_name,
+    is_loopback_host,
     KNOWLEDGE_DIR,
     LIVE_UPDATES_ENABLED,
     LLM_SETTINGS,
@@ -53,6 +55,9 @@ from .core.config import (
 from .core.llm_wrapper import IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper
 from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
+from .core.local_agent import TOOL_TOKENS, build_messages, run_agent
+from .core.local_store import LocalStore
+from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_root
 from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
 from .core.safe_logging import install_safe_exception_logging
@@ -606,6 +611,7 @@ def _build_files_context(
     question: str,
     profile: dict,
     sources_only: bool = False,
+    reserved_tokens: int = 0,
 ) -> DocumentContext:
     """The chat's files, project files and personal notes, sized to fit with the rest of the prompt."""
 
@@ -652,7 +658,7 @@ def _build_files_context(
         previous_question=next((m["content"] for m in reversed(history) if m["role"] == "user"), ""),
         cited={(c["source"], c["file_id"], c["ordinal"]) for c in storage.get_message_citations(conversation_id)},
         older_files=[row["filename"] for row in attached[MAX_ATTACHED_FILES:]],
-        other_tokens=sum(map(estimate_tokens, others)),
+        other_tokens=sum(map(estimate_tokens, others)) + reserved_tokens,
         sources_only=sources_only,
     )
 
@@ -900,8 +906,110 @@ def _load_memory_context_rings(
     return "".join(sections), meta
 
 
+def _check_local_request(request: Request) -> None:
+    """Only this app's own page, opened on this computer, may use the user's files.
+
+    Web pages can send requests to servers on the visitor's own computer. The host name stops a page whose domain was pointed
+    at this computer, and the origin stops every other page, including those of other apps that run here.
+    """
+    if not LLM_SETTINGS.local_only:
+        raise HTTPException(status_code=403, detail="Project folders are only available when Cortex Engine runs on your own computer (LOCAL_ONLY=true).")
+    host = request.headers.get("host") or ""
+    origin = request.headers.get("origin")
+    try:
+        allowed = is_loopback_host(urlsplit(f"//{host}").hostname) and (origin is None or urlsplit(origin).netloc == host)
+    except ValueError:
+        allowed = False
+    if not allowed or not request.client or not is_loopback_host(request.client.host):
+        raise HTTPException(status_code=403, detail="Project folders can only be used from this computer, at http://127.0.0.1.")
+
+
+_local_stores: dict[int, LocalStore] = {}
+
+
+def _local_store() -> LocalStore:
+    """Made on first use, so its tables never exist in a hosted database."""
+    found = _local_stores.get(id(storage.db))
+    if found is None or found.db is not storage.db:
+        _local_stores.clear()
+        found = _local_stores[id(storage.db)] = LocalStore(storage.db)
+    return found
+
+
+def _owns_local_project(user: dict | None, workspace_id: str | None) -> bool:
+    """The folder belongs to the project's owner. Other members never see it, and their questions never read it."""
+    if not LLM_SETTINGS.local_only or not user or not workspace_id:
+        return False
+    member = storage.get_workspace_member(workspace_id, int(user["id"]))
+    return bool(member and member["role"] == "owner")
+
+
+def _open_local_folder(
+    chat_request: ChatRequest, request: Request, user: dict | None, workspace: dict | None, conversation_id: str
+) -> Workspace | None:
+    """The folder this turn works in, or None for an ordinary answer. Sources-Only answers never use it."""
+    workspace_id = str(workspace["id"]) if workspace else None
+    if not _owns_local_project(user, workspace_id) or chat_request.sources_only or workspace["sources_only"]:
+        return None
+    path = _local_store().get_folder(workspace_id)
+    if not path:
+        return None
+    try:
+        _check_local_request(request)
+        return Workspace(path)
+    except (HTTPException, WorkspaceError) as exc:
+        if chat_request.conversation_id is None:
+            storage.delete_conversation(conversation_id)  # it was made for this message, which gets no answer
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(status_code=409, detail=f"The project's folder can't be used: {exc} You can change or detach it in the project panel.") from exc
+
+
+def _ask_local_agent(
+    folder: Workspace, conversation_id: str, workspace: dict, history: list[dict], memory_context: str, files_text: str, question: str, model: str
+) -> Generator[tuple[str, object], None, None]:
+    messages = build_messages(
+        question=question,
+        history=chat_service._trim_history(history),
+        folder_name=folder.root.name,
+        context=memory_context + files_text,
+        earlier_changes=_local_store().list_changes(conversation_id),
+        instructions=workspace["instructions"],
+    )
+    return run_agent(llm, folder, messages, model)
+
+
+def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversation_id: str, result: dict):
+    """What storage.add_turn saves with the answer of an agent turn."""
+    if not folder:
+        return None
+    _local_store()  # its tables must exist before the transaction starts
+    return lambda conn, message_id: LocalStore.add_turn(
+        conn, str(workspace["id"]), conversation_id, message_id, str(folder.root), result["steps"], result["changes"]
+    )
+
+
+def _public_change(change: dict) -> dict:
+    return {key: change[key] for key in ("id", "workspace_id", "kind", "path", "reason", "diff", "status")}
+
+
+def _agent_work(conversation_id: str) -> dict[int, dict]:
+    """The steps and changes of each answer in a chat, by message id."""
+    store = _local_store()
+    work = {message_id: {"steps": steps, "changes": []} for message_id, steps in store.get_steps(conversation_id).items()}
+    for change in store.list_changes(conversation_id):
+        work[change["message_id"]]["changes"].append(_public_change(change))
+    return work
+
+
 def _load_prompt_context(
-    chat_request: ChatRequest, user: dict | None, workspace: dict | None, conversation_id: str, question: str, profile: dict
+    chat_request: ChatRequest,
+    user: dict | None,
+    workspace: dict | None,
+    conversation_id: str,
+    question: str,
+    profile: dict,
+    reserved_tokens: int = 0,
 ) -> tuple[bool, list[dict], str, DocumentContext]:
     """Whether this turn is Sources-Only, the chat so far, what the model is told from memory, and the files it is shown."""
     sources_only = chat_request.sources_only or bool(workspace and workspace["sources_only"])
@@ -913,7 +1021,7 @@ def _load_prompt_context(
         memory_context, _meta = _load_memory_context_rings(
             user=user, workspace=workspace, question=question, exclude_conversation_id=conversation_id
         )
-    files = _build_files_context(conversation_id, user, workspace, history, memory_context, question, profile, sources_only)
+    files = _build_files_context(conversation_id, user, workspace, history, memory_context, question, profile, sources_only, reserved_tokens)
     if sources_only and not memory_context and not files.passages:
         files = DocumentContext()  # only notices about files that can't be shown: there is nothing to answer from
     return sources_only, history, memory_context, files
@@ -1722,6 +1830,9 @@ def get_conversation(conversation_id: str, request: Request) -> ConversationResp
     _conversation_access_check(conversation_id, user)
     messages = [{**m, "citations": _public_citations(m["citations"])} for m in storage.get_cited_messages(conversation_id)]
     conversation = storage.get_conversation_record(conversation_id) or {}
+    if _owns_local_project(user, conversation.get("workspace_id")):
+        work = _agent_work(conversation_id)
+        messages = [{**m, "agent": work[m["id"]]} if m["id"] in work else m for m in messages]
     return ConversationResponse(
         conversation_id=conversation_id,
         workspace_id=conversation.get("workspace_id"),
@@ -1767,6 +1878,8 @@ def delete_conversation(conversation_id: str, request: Request) -> dict:
     ok = storage.delete_conversation(conversation_id, user_id=int(user["id"]) if user else None)
     if not ok:
         raise HTTPException(status_code=404, detail="Conversation not found or already deleted.")
+    if LLM_SETTINGS.local_only and workspace_id:
+        _local_store().forget_conversation(conversation_id)
     return {"deleted": True, "conversation_id": conversation_id}
 
 
@@ -1953,11 +2066,12 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
                 status_code=402,
                 detail=f"free plan limit reached ({FREE_INPUTS_PER_HOUR} prompts/hour). Sign in or upgrade to continue.",
             )
+    folder = _open_local_folder(chat_request, request, user, workspace, conversation_id)
     _record_prompt(user, active_model, sanitized_message)
 
     known_profile = _known_profile(user, conversation_id)
     sources_only, history, memory_context, files = _load_prompt_context(
-        chat_request, user, workspace, conversation_id, sanitized_message, known_profile
+        chat_request, user, workspace, conversation_id, sanitized_message, known_profile, TOOL_TOKENS if folder else 0
     )
 
     raw_message = sanitized_message
@@ -2013,20 +2127,26 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         )
 
     try:
-        answer, hits, web_results, _profile = chat_service.ask(
-            question=sanitized_message,
-            history=history,
-            use_web_search=chat_request.use_web_search,
-            user_timezone=chat_request.user_timezone,
-            user_utc_offset_minutes=chat_request.user_utc_offset_minutes,
-            user_location_label=chat_request.user_location_label,
-            user_profile=known_profile,
-            uploaded_file_context=files.text,
-            workspace_context=memory_context,
-            model=active_model,
-            sources_only=sources_only,
-            project_instructions=workspace["instructions"] if workspace else None,
-        )
+        agent = None
+        if folder:
+            events = _ask_local_agent(folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model)
+            agent = next(data for kind, data in events if kind == "done")
+            answer, hits, web_results = agent["answer"], [], []
+        else:
+            answer, hits, web_results, _profile = chat_service.ask(
+                question=sanitized_message,
+                history=history,
+                use_web_search=chat_request.use_web_search,
+                user_timezone=chat_request.user_timezone,
+                user_utc_offset_minutes=chat_request.user_utc_offset_minutes,
+                user_location_label=chat_request.user_location_label,
+                user_profile=known_profile,
+                uploaded_file_context=files.text,
+                workspace_context=memory_context,
+                model=active_model,
+                sources_only=sources_only,
+                project_instructions=workspace["instructions"] if workspace else None,
+            )
     except LLMError as exc:
         logger.warning("chat_llm_error type=%s status=%s", type(exc).__name__, exc.status_code)
         raise _llm_http_error(exc) from exc
@@ -2037,7 +2157,9 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
 
     citations = find_citations(answer, files.passages)
     try:
-        turn = storage.add_turn(conversation_id, sanitized_message, answer, citations, sources_only)
+        turn = storage.add_turn(
+            conversation_id, sanitized_message, answer, citations, sources_only, _save_agent_work(folder, workspace, conversation_id, agent)
+        )
     except Exception as exc:
         logger.exception("chat_save_failure")  # the log formatter drops the exception's text
         raise HTTPException(status_code=503, detail=SAVE_FAILED) from exc
@@ -2047,7 +2169,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         {"source": source, "score": round(score, 3), "preview": text[:180]}
         for score, source, text in hits
     ]
-    return ChatResponse(
+    result = ChatResponse(
         conversation_id=conversation_id,
         workspace_id=workspace["id"] if workspace else None,
         answer=answer,
@@ -2058,6 +2180,9 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
         citations=_public_citations(citations),
         sources_only=sources_only,
     )
+    if folder:
+        return JSONResponse({**result.model_dump(), "agent": _agent_work(conversation_id)[turn[1]]})
+    return result
 
 
 def _stream_text_tokens(text: str):
@@ -2107,10 +2232,11 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 status_code=402,
                 detail=f"free plan limit reached ({FREE_INPUTS_PER_HOUR} prompts/hour). Sign in or upgrade to continue.",
             )
+    folder = _open_local_folder(chat_request, request, user, workspace, conversation_id)
     _record_prompt(user, active_model, sanitized_message)
     known_profile = _known_profile(user, conversation_id)
     sources_only, history, memory_context, files = _load_prompt_context(
-        chat_request, user, workspace, conversation_id, sanitized_message, known_profile
+        chat_request, user, workspace, conversation_id, sanitized_message, known_profile, TOOL_TOKENS if folder else 0
     )
 
     chat_request.conversation_id = conversation_id
@@ -2122,8 +2248,11 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         final_web_results = []
         final_used_web = False
         sent_content = False
+        agent = None
         try:
-            for event_type, event_data in chat_service.ask_stream(
+            for event_type, event_data in _ask_local_agent(
+                folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model
+            ) if folder else chat_service.ask_stream(
                 question=sanitized_message,
                 history=history,
                 use_web_search=chat_request.use_web_search,
@@ -2143,6 +2272,11 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 elif event_type == "replace":
                     sent_content = True
                     yield f"event: replace\ndata: {json.dumps({'answer': event_data})}\n\n"
+                elif event_type == "step":
+                    yield f"event: step\ndata: {json.dumps(event_data)}\n\n"
+                elif event_type == "done" and folder:
+                    agent = event_data
+                    final_answer = agent["answer"]
                 elif event_type == "done":
                     final_answer = event_data["answer"]
                     final_hits = event_data["hits"]
@@ -2159,7 +2293,9 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             return
         citations = find_citations(final_answer, files.passages)
         try:
-            turn = storage.add_turn(conversation_id, sanitized_message, final_answer, citations, sources_only)
+            turn = storage.add_turn(
+                conversation_id, sanitized_message, final_answer, citations, sources_only, _save_agent_work(folder, workspace, conversation_id, agent)
+            )
         except Exception:
             logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
             yield _sse_error(SAVE_FAILED, 503, sent_content)
@@ -2182,6 +2318,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             "citations": _public_citations(citations),
             "sources_only": sources_only,
         }
+        if folder:
+            payload["agent"] = _agent_work(conversation_id)[turn[1]]
         yield f"event: done\ndata: {json.dumps(payload)}\n\n"
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
@@ -2305,7 +2443,9 @@ def get_workspace_detail(workspace_id: str, request: Request) -> dict:
     recent_chats = storage.list_conversations(limit=20, workspace_id=workspace_id)
     files = storage.list_workspace_knowledge_files(workspace_id)
     uploaded = storage.list_workspace_uploaded_files(workspace_id, limit=20)
+    local = {"local_folder": _describe_local_folder(workspace_id)} if _owns_local_project(user, workspace_id) else {}
     return {
+        **local,
         "workspace": workspace,
         "summary": summary,
         "memory_items": recent_memory,
@@ -2313,6 +2453,70 @@ def get_workspace_detail(workspace_id: str, request: Request) -> dict:
         "files": files,
         "uploaded_files": uploaded,
     }
+
+
+def _describe_local_folder(workspace_id: str) -> dict | None:
+    path = _local_store().get_folder(workspace_id)
+    if not path:
+        return None
+    try:
+        Workspace(path)
+        problem = ""
+    except WorkspaceError as exc:
+        problem = str(exc)
+    return {"path": path, "problem": problem}
+
+
+def _own_local_project(workspace_id: str, request: Request) -> None:
+    if _workspace_access_check(workspace_id, _current_user(request))["role"] != "owner":
+        raise HTTPException(status_code=403, detail="Only the project owner can use its folder.")
+
+
+class LocalFolderRequest(BaseModel):
+    path: str = Field(max_length=1000)
+
+
+@app.put("/workspaces/{workspace_id}/local-folder", dependencies=[Depends(_check_local_request)])
+def attach_local_folder(workspace_id: str, body: LocalFolderRequest, request: Request) -> dict:
+    _own_local_project(workspace_id, request)
+    try:
+        root = resolve_root(body.path)
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _local_store().set_folder(workspace_id, str(root))
+    return {"local_folder": _describe_local_folder(workspace_id)}
+
+
+@app.delete("/workspaces/{workspace_id}/local-folder", dependencies=[Depends(_check_local_request)])
+def detach_local_folder(workspace_id: str, request: Request) -> dict:
+    """Cortex Engine forgets the folder. Nothing in it is touched."""
+    _own_local_project(workspace_id, request)
+    _local_store().set_folder(workspace_id, None)
+    return {"local_folder": None}
+
+
+@app.post("/workspaces/{workspace_id}/changes/{change_id}/{decision}", dependencies=[Depends(_check_local_request)])
+def decide_change(workspace_id: str, change_id: int, decision: Literal["approve", "reject"], request: Request) -> dict:
+    """The only way a proposed change reaches the disk."""
+    _own_local_project(workspace_id, request)
+    store = _local_store()
+    change = store.get_change(workspace_id, change_id)
+    if not change:
+        raise HTTPException(status_code=404, detail="Change not found.")
+
+    def write() -> None:
+        if store.get_folder(workspace_id) != change["root"]:
+            raise WorkspaceError("This change was proposed for another folder than the one attached now, so nothing was written.")
+        Workspace(change["root"]).apply(Change(**{key: change[key] for key in Change.__dataclass_fields__}))
+
+    try:
+        settled = store.decide(change_id, "applied", write) if decision == "approve" else store.decide(change_id, "rejected")
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    result = _public_change(store.get_change(workspace_id, change_id) or change)
+    if not settled:
+        raise HTTPException(status_code=409, detail=f"This change was already {result['status']}.")
+    return result
 
 
 @app.patch("/workspaces/{workspace_id}")
