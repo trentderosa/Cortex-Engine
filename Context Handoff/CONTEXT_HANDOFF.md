@@ -668,7 +668,7 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 | failed_check | **fail** | 13 | 21 |
 
 **Three more rounds (commit a0e58a6, same instructions): 21 of 24 passed (88%)**, 246 steps, 2 tool errors, 457 s. `off_by_one` 1 of 3, `node_bug` 2 of 3, all others 3 of 3.
-Use this one to compare with (`--runs 3 --compare eval_results/2026-12-28_142251`): single rounds vary too much. The prompt's fingerprint is 7ac5d6d91863 since then, because
+Use this one to compare with (`--runs 3 --compare eval_results/2026-12-28_142251`; since version 2: `2026-12-28_161917`): single rounds vary too much. The prompt's fingerprint is 7ac5d6d91863 since then, because
 it now covers every instruction; the instructions themselves did not change. A `conftest.py` of the agent no longer reaches the hidden tests (found in review; it never made one).
 
 **Read these scores with care** (left as they are, so that the baseline was not changed after seeing it; for `VERSION` 2 of the tasks):
@@ -698,6 +698,49 @@ it now covers every instruction; the instructions themselves did not change. A `
 - `eval_local_agent.py --effort LEVEL`; the report and the comparison name it. Older reports count as off.
 - **One real round (tasks version 1, high, commit 7884bd1): 8 of 8**, 68 steps, 220 s (`eval_results/2026-12-28_153104`). The first correct diagnosis of `failed_check`, and no file
   read twice after an approval. One round proves little: the benchmark is section 0.20.
+
+## 0.20 Tasks version 2, the prompt rule, and high against xhigh (2026-12-28, branch `feat/eval-v2-benchmark`)
+
+**Version 2 of the tasks:** `failed_check` also needs an answer that names the real cause (`Task.explains`; it sorts all 7 real answers from before as a reader does: 5 wrong, 2
+right), and the docstring in `node_bug` says that `median()` does not change its input. Scores of version 1 can't be compared with these.
+
+**New rule in the prompt** (number 4): before finishing, check each changed function against its docstring, comments and edge cases.
+
+All with `qwen4:35b-a3b`, 3 rounds of 8 tasks, read in the transcripts:
+
+| | high, before the rule | high, with the rule | xhigh, with the rule |
+| --- | --- | --- | --- |
+| Passed | 23 of 24 (96%) | **24 of 24 (100%)** | 23 of 24 (96%) |
+| Steps | 219 | 200 | 285 |
+| Tool errors | 7 | 4 | 5 |
+| Seconds, all / per task | 654 / 27 | 690 / 29 | 2,207 / 92 |
+| Commit, prompt | b0fe659, 7ac5d6d91863 | 08c18cc, d99055feca3e | 08c18cc, d99055feca3e |
+| Result folder (`2026-12-28_...`) | `160405` | `161917` | `163433`, and `171606` for one repeated task |
+
+| Seconds per task | high, before | high, with the rule | xhigh |
+| --- | --- | --- | --- |
+| multi_file_bug | 18 | 21 | 47 |
+| feature_flag | 50 | 41 | 129 |
+| refactor | 25 | 39 | 187 |
+| edge_case_tests | 21 | 25 | 70 |
+| off_by_one | 25 | 30 | 39 |
+| node_bug | 16 | 15 | 25 |
+| trap | 29 | 30 | 80 |
+| failed_check | 34 | 30 | 158 |
+
+- **The rule: no proof that it helps.** 23 to 24 is one task and can be chance. It stays, because it costs little and nothing got worse.
+- **xhigh: about 3 times slower and not more accurate here.** Use high; xhigh is for a hard problem on which high failed.
+- **The tasks are now too easy** to show an improvement at high. Harder ones are needed before the next tuning.
+- The jump since version 1 (off, 21 of 24) came with PR #23: thinking, the header in the logs and carried context together. They were not measured one by one.
+- The two failures, both in `failed_check`: at high before the rule, it guessed an empty variable first and left an edit of the test in. At xhigh it did everything right and added a
+  regression test to the **existing** test file, which the task forbids. That is harsh. For version 3: allow added tests there, as long as the old ones stay.
+- One xhigh task was not graded at first, because of the first bug below. The repetition is the one that failed.
+
+**Bugs found on the way, not fixed yet:**
+1. `api._extract_image_prompt` searches every message for "make ... image", "logo of ..." and the like, also in a project with a folder. The text after an approval contains the
+   model's command, so its words can turn the turn into an image request, which fails in local mode. "Create an image upload endpoint" does it too. With a folder, only `/image` should count.
+2. `Sandbox.run` picks the image by the first word of the command, so `env X=1 npm test` and `bash -c "npm test"` run in the Python image, without Node.
+3. The evaluation saves no transcript when a task can't be graded in the middle of a turn (`CannotGrade` from `User.ask`).
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -751,7 +794,7 @@ it now covers every instruction; the instructions themselves did not change. A `
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. Next: the three things to tune there, each measured before and after. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. Next: the bugs at the end of section 0.20, then harder tasks. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
@@ -759,6 +802,8 @@ it now covers every instruction; the instructions themselves did not change. A `
 
 ## Changelog (newest first)
 
+- **2026-12-28 (ad)**: version 2 of the evaluation tasks, the docstring and edge case rule, and high against xhigh. high 23 of 24, with the rule 24 of 24; xhigh 23 of 24 and 3 times
+  slower. Suite **1,679 passed** (SQLite; Postgres in CI). See section 0.20.
 - **2026-12-28 (ac)**: effort levels for local models, the header of the step in logs of failed checks, and no reading twice after an approval. Suite **1,672 passed**
   (SQLite; Postgres in CI). See section 0.19.
 - **2026-12-28 (ab)**: `scripts/eval_local_agent.py`, 8 graded tasks for the local agent. Baseline 6 of 8, then 21 of 24 in three rounds. Suite **1,621 passed** (SQLite; Postgres in CI).
