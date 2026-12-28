@@ -1,0 +1,107 @@
+"""Connect GitHub and the git cards on the page (see test_page_history.py)."""
+import json
+
+import pytest
+
+from tests.test_local_agent import call
+from tests.test_local_git import commit, git
+from tests.test_local_github import NAME, folder, github, head  # noqa: F401
+from tests.test_local_github_app import BRANCH, COMMIT
+from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401
+from tests.test_page_local_agent import ask, attach, cards, click, local_only  # noqa: F401
+
+SHOWN = "byId('githubSection').style.display"
+TEXT = "byId('githubText').textContent"
+BUTTONS = "['connectGithubBtn', 'disconnectGithubBtn'].map(id => byId(id).style.display)"
+
+
+@pytest.fixture
+def git_page(page, folder):  # noqa: F811
+    page.run("createProject('Shop')")
+    attach(page, folder)
+    return page
+
+
+@pytest.fixture
+def connected(git_page):
+    git_page.run("byId('connectGithubBtn').click()")
+    return git_page
+
+
+def test_connecting_and_disconnecting(git_page, github, tmp_path):  # noqa: F811
+    assert git_page.run(f"[{SHOWN}, {BUTTONS}]") == ["", ["", "none"]]
+    assert "not connected" in git_page.run(TEXT) and NAME in git_page.run(TEXT) and github.calls == []
+    github.describe(viewerPermission="READ")
+    git_page.run("byId('connectGithubBtn').click()")
+    assert "can't push" in git_page.run("githubStatusEl.textContent") and git_page.run(BUTTONS) == ["", "none"]
+    github.describe()
+    git_page.run("byId('connectGithubBtn').click()")
+    assert git_page.run(TEXT).startswith(f"GitHub: connected to {NAME} (PUBLIC) as trent.") and git_page.run(BUTTONS) == ["none", ""]
+    git_page.run("byId('disconnectGithubBtn').click()")
+    assert "not connected" in git_page.run(TEXT)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    attach(git_page, plain)
+    assert git_page.run(SHOWN) == "none"
+
+
+def test_a_branch_is_made_after_a_click_and_the_agent_goes_on(connected, folder, monkeypatch):  # noqa: F811
+    ask(connected, monkeypatch, [BRANCH], "Please approve.", "Now I can start.")
+    (card,) = cards(connected)
+    assert "Create this branch?" in card and "fix/add" in card and "From the latest main of trent/shop" in card
+    click(connected, "approve")
+    (card,) = cards(connected)
+    assert "You are on the new branch fix/add" in card and git(folder, "branch", "--show-current").strip() == "fix/add"
+    assert "Now I can start." in connected.run("chatEl.textContent")
+
+
+def test_a_commit_card_shows_everything_that_goes_to_github(connected, folder, github, monkeypatch):  # noqa: F811
+    commit(folder, {".github/workflows/ci.yml": "on: push\n"}, "Add CI")
+    (folder / "calc.py").write_text("fixed <b>\u202e\n")
+    ask(connected, monkeypatch, [COMMIT], "Please approve.", "Done.")
+    (card,) = cards(connected)
+    for text in ("Commit and push to GitHub?", "trent/shop (PUBLIC: everyone can see this)", "Branch: feat/x", "pushed as trent",
+                 "Files (1): calc.py", "Also pushed, an earlier commit", "Add CI (.github/workflows/ci.yml)", "can run programs on GitHub", "Fix add"):  # fmt: skip
+        assert text in card, text
+    # .html is the raw text here: the stand-in page's textContent leaves out what looks like a tag
+    assert "Author: Trent Tester <trent@example.invalid>, pushed as trent" in connected.run("chatEl.querySelectorAll('.git-card')[0].querySelector('.git-facts').children.map(l => l.html)")
+    assert connected.run("chatEl.querySelectorAll('.git-card')[0].querySelectorAll('.added').map(r => r.html)") == ["+fixed <b>\u27e8U+202E\u27e9"]
+    assert connected.run("['.approve', '.reject'].map(b => chatEl.querySelector('.git-card').querySelector(b).textContent)") == ["Commit & Push", "Reject"]
+    assert connected.run("chatEl.querySelectorAll('.git-card')[0].querySelectorAll('.added').length") == 1
+    click(connected, "approve")
+    assert "was pushed to feat/x" in cards(connected)[0] and github.branches()["feat/x"] == head(folder)
+    assert "innerHTML" not in connected.run("renderGitCard.toString() + fillDiff.toString()")
+
+
+def test_a_failed_push_offers_to_try_again_also_after_a_reload(connected, folder, github, monkeypatch):  # noqa: F811
+    (folder / "calc.py").write_text("fixed\n")
+    ask(connected, monkeypatch, [COMMIT], "Please approve.", "Done.")
+    away = github.path.rename(github.path.with_name("away.git"))
+    click(connected, "approve")
+    (card,) = cards(connected)
+    assert "could not be pushed" in card and "Retry push" in card and "Don't push" in card
+    connected.run("loadConversation(conversationId)")
+    (card,) = cards(connected)
+    assert "is not pushed yet" in card and "Retry push" in card
+    away.rename(github.path)
+    click(connected, "approve")
+    assert "was pushed to feat/x" in cards(connected)[0]
+
+
+def test_a_refused_click_explains_and_the_buttons_work_again(connected, folder, github, monkeypatch):  # noqa: F811
+    (folder / "calc.py").write_text("fixed\n")
+    ask(connected, monkeypatch, [COMMIT], "Please approve.")
+    (folder / "calc.py").write_text("edited since\n")
+    click(connected, "approve")
+    assert "Ask for a new card" in cards(connected)[0] and "feat/x" not in github.branches()
+    click(connected, "reject")
+    assert "Rejected. Nothing was done." in cards(connected)[0]
+
+
+def test_a_two_file_diff_is_colored_right(connected, folder, monkeypatch):  # noqa: F811
+    (folder / "calc.py").write_text("fixed\n")
+    (folder / "src/a.py").write_text("b\n")
+    ask(connected, monkeypatch, [call("git_commit_and_push", files=["calc.py", "src/a.py"], message="m", reason="r")], "Ok?")
+    rows = "chatEl.querySelectorAll('.git-card')[0].querySelectorAll('.{}').map(r => r.textContent)"
+    assert connected.run(rows.format("added")) == ["+fixed", "+b"]
+    assert json.dumps(connected.run(rows.format("removed"))) == json.dumps(["-def add(a, b):", "-    return a - b", "-a"])

@@ -59,7 +59,8 @@ from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
 from .core.local_agent import TOOL_TOKENS, build_messages, run_agent
 from .core.local_commands import Command, CommandRunner, show
-from .core.local_git import find_repo
+from .core.local_git import GitError, find_repo
+from .core.local_github import GitHub, look_up, repo_name
 from .core.local_store import LocalStore
 from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_root, text_fingerprint
 from .core.pptx_text import PptxError, extract_pptx_text
@@ -978,18 +979,24 @@ def _ask_local_agent(
     store = _local_store()
     runner = _command_runner(folder, str(workspace["id"]), conversation_id)
     git = find_repo(folder)
+    connection = store.get_github(str(workspace["id"]), str(folder.root)) if git else None
+    changes = store.list_changes(conversation_id)
+    waiting = {c["path"] for c in changes if c["status"] == "pending" and c["root"] == str(folder.root)}
+    github = GitHub(git, connection, waiting) if connection else None
     messages = build_messages(
         question=question,
         history=chat_service._trim_history(history),
         folder_name=folder.root.name,
         context=memory_context + files_text,
-        earlier_changes=store.list_changes(conversation_id),
+        earlier_changes=changes,
         instructions=workspace["instructions"],
         earlier_commands=store.list_commands(conversation_id),
         can_run=runner is not None,
         has_git=git is not None,
+        has_github=github is not None,
+        earlier_git=store.list_git_actions(conversation_id),
     )
-    return run_agent(llm, folder, messages, model, runner, signal, git)
+    return run_agent(llm, folder, messages, model, runner, signal, git, github)
 
 
 def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) -> CommandRunner | None:
@@ -1012,7 +1019,8 @@ def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversat
         return None
     _local_store()  # its tables must exist before the transaction starts
     return lambda conn, message_id: LocalStore.add_turn(
-        conn, str(workspace["id"]), conversation_id, message_id, str(folder.root), result["steps"], result["changes"], result["commands"]
+        conn, str(workspace["id"]), conversation_id, message_id, str(folder.root), result["steps"], result["changes"], result["commands"],
+        result["git_actions"],
     )
 
 
@@ -1026,14 +1034,22 @@ def _public_command(command: dict) -> dict:
     return {**shown, "command": show(command["argv"]), "with_changes": bool(command["with_changes"])}
 
 
+def _public_git_action(action: dict, problem: str = "") -> dict:
+    shown = {key: action[key] for key in ("id", "workspace_id", "conversation_id", "kind", "reason", "status", "result")}
+    details = {key: value for key, value in action["details"].items() if key not in ("tree", "parent")}
+    return {**shown, "details": details, "problem": problem}
+
+
 def _agent_work(conversation_id: str) -> dict[int, dict]:
     """The steps and changes of each answer in a chat, by message id."""
     store = _local_store()
-    work = {message_id: {"steps": steps, "changes": [], "commands": []} for message_id, steps in store.get_steps(conversation_id).items()}
+    work = {message_id: {"steps": steps, "changes": [], "commands": [], "git_actions": []} for message_id, steps in store.get_steps(conversation_id).items()}
     for change in store.list_changes(conversation_id):
         work[change["message_id"]]["changes"].append(_public_change(change))
     for command in store.list_commands(conversation_id):
         work[command["message_id"]]["commands"].append(_public_command(command))
+    for action in store.list_git_actions(conversation_id):
+        work[action["message_id"]]["git_actions"].append(_public_git_action(action))
     return work
 
 
@@ -2503,14 +2519,20 @@ def _describe_local_folder(workspace_id: str) -> dict | None:
     path = _local_store().get_folder(workspace_id)
     if not path:
         return None
+    store = _local_store()
+    github = {}
     try:
-        Workspace(path)
+        repo = find_repo(Workspace(path))
         problem = ""
+        name = repo_name(repo) if repo else None
+        if name:
+            github = {"github": {"repo": name, "connection": store.get_github(workspace_id, path)}}
+    except GitError:
+        problem = ""  # only git doesn't work
     except WorkspaceError as exc:
         problem = str(exc)
-    store = _local_store()
     allowed = [{"argv": argv, "command": show(argv)} for argv in store.list_allowed(workspace_id)]
-    return {"path": path, "problem": problem, "sandbox": store.get_sandbox(workspace_id) is not None, "allowed_commands": allowed}
+    return {"path": path, "problem": problem, "sandbox": store.get_sandbox(workspace_id) is not None, "allowed_commands": allowed, **github}
 
 
 def _own_local_project(workspace_id: str, request: Request) -> None:
@@ -2532,6 +2554,7 @@ def attach_local_folder(workspace_id: str, body: LocalFolderRequest, request: Re
     if _local_store().get_folder(workspace_id) != str(root):
         _remove_sandbox(workspace_id)
         _local_store().disallow(workspace_id)
+        _local_store().set_github(workspace_id)
     _local_store().set_folder(workspace_id, str(root))
     return {"local_folder": _describe_local_folder(workspace_id)}
 
@@ -2542,8 +2565,79 @@ def detach_local_folder(workspace_id: str, request: Request) -> dict:
     _own_local_project(workspace_id, request)
     _local_store().set_folder(workspace_id, None)
     _local_store().disallow(workspace_id)
+    _local_store().set_github(workspace_id)
     _remove_sandbox(workspace_id)
     return {"local_folder": None}
+
+
+class GitHubRequest(BaseModel):
+    repo: str = Field(max_length=200)
+
+
+@app.post("/workspaces/{workspace_id}/github", dependencies=[Depends(_check_local_request)])
+def connect_github(workspace_id: str, body: GitHubRequest, request: Request) -> dict:
+    """The user agrees that this project may contact GitHub for exactly this repository, with the account that gh is signed in to."""
+    _own_local_project(workspace_id, request)
+    path = _local_store().get_folder(workspace_id)
+    try:
+        repo = find_repo(Workspace(path)) if path else None
+        if not repo:
+            raise WorkspaceError("Attach a folder that is a git repository first.")
+        repo.check()
+        if repo_name(repo) != body.repo:
+            raise WorkspaceError("The folder belongs to another repository than the one shown. Reload the page.")
+        found = look_up(body.repo)
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if _local_store().get_folder(workspace_id) != path:
+        raise HTTPException(status_code=409, detail="Another folder was attached meanwhile, so GitHub was not connected.")
+    _local_store().set_github(workspace_id, path, {key: found[key] for key in ("repo", "account", "public")})
+    return {"local_folder": _describe_local_folder(workspace_id)}
+
+
+@app.delete("/workspaces/{workspace_id}/github", dependencies=[Depends(_check_local_request)])
+def disconnect_github(workspace_id: str, request: Request) -> dict:
+    _own_local_project(workspace_id, request)
+    _local_store().set_github(workspace_id)
+    return {"local_folder": _describe_local_folder(workspace_id)}
+
+
+_using_git = threading.Lock()
+
+
+@app.post("/workspaces/{workspace_id}/git-actions/{action_id}/{decision}", dependencies=[Depends(_check_local_request)])
+def decide_git_action(workspace_id: str, action_id: int, decision: Literal["approve", "reject"], request: Request) -> dict:
+    """The only way the agent's work gets into git or to GitHub: exactly what the card showed, after a click."""
+    _own_local_project(workspace_id, request)
+    store = _local_store()
+    if not _using_git.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Another git action is still running. Wait until it is done.")
+    try:
+        action = store.get_git_action(workspace_id, action_id)
+        if not action:
+            raise HTTPException(status_code=404, detail="Git action not found.")
+        if action["status"] != "pending":
+            raise HTTPException(status_code=409, detail="This was already decided.")
+        details = action["details"]
+        if decision == "reject":
+            made = details.get("commit")
+            store.settle_git_action(action_id, "rejected", {"summary": f"Commit {made[:9]} stays on this computer. It was not pushed."} if made else None)
+        else:
+            connection = store.get_github(workspace_id, action["root"])
+            if store.get_folder(workspace_id) != action["root"] or not connection:
+                raise WorkspaceError("GitHub is not connected any more for the folder this was meant for, so nothing was done.")
+            repo = find_repo(Workspace(action["root"]))
+            if not repo:
+                raise WorkspaceError("The folder is not a git repository any more.")
+            result = GitHub(repo, connection).perform(action["kind"], details, lambda changed: store.save_git_details(action_id, changed))
+            store.settle_git_action(action_id, "done", result)
+    except WorkspaceError as exc:
+        if not (action["details"].get("commit") and decision == "approve"):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return _public_git_action(action, problem=str(exc))  # the commit was made: the card now offers to push it again
+    finally:
+        _using_git.release()
+    return _public_git_action(store.get_git_action(workspace_id, action_id) or action)
 
 
 _installing = threading.Lock()
