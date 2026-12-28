@@ -74,6 +74,8 @@ class Sandbox:
         self._start_service()
         if not self._has_image(image):  # otherwise it would be downloaded now
             raise SandboxError("The sandbox is not set up yet. Use Set up sandbox in the project panel.")
+        if volume and self._call(["volume", "inspect", volume]).returncode:  # a run would silently make an empty one
+            raise SandboxError("The sandbox's packages are gone. Use Update sandbox in the project panel.")
         token = uuid.uuid4().hex
         args = [
             "--network", "none", "--no-dns", "--user", "65534:65534", *LIMITS,

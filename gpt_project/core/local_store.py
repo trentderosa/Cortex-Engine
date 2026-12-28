@@ -7,6 +7,7 @@ import uuid
 from typing import Callable
 
 from .database import utc_timestamp
+from .local_commands import Command
 from .local_workspace import Change, Snapshot, text_fingerprint
 
 _TABLES = (
@@ -56,6 +57,29 @@ _TABLES = (
     # One random name for this database, so that it only ever cleans up its own volumes.
     "CREATE TABLE IF NOT EXISTS local_owner (id TEXT PRIMARY KEY)",
     """
+    CREATE TABLE IF NOT EXISTS local_commands (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        message_id INTEGER NOT NULL,
+        root TEXT NOT NULL,
+        argv TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        seconds INTEGER NOT NULL,
+        with_changes INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        result TEXT
+    )
+    """,
+    # Exactly these commands run in a project without asking.
+    """
+    CREATE TABLE IF NOT EXISTS local_allowed_commands (
+        workspace_id TEXT NOT NULL,
+        argv TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, argv)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS local_agent_steps (
         message_id INTEGER PRIMARY KEY,
         conversation_id TEXT NOT NULL,
@@ -64,6 +88,10 @@ _TABLES = (
     """,
 )
 _CHANGES = "SELECT c.*, u.change_id AS undo_id FROM local_changes c LEFT JOIN local_undo u ON u.change_id = c.id"
+
+
+def _command(row) -> dict:
+    return {**dict(row), "argv": json.loads(row["argv"]), "result": json.loads(row["result"]) if row["result"] else None}
 
 
 class LocalStore:
@@ -109,7 +137,10 @@ class LocalStore:
                 )
 
     @staticmethod
-    def add_turn(conn, workspace_id: str, conversation_id: str, message_id: int, root: str, steps: list[dict], changes: list[Change]) -> None:
+    def add_turn(
+        conn, workspace_id: str, conversation_id: str, message_id: int, root: str,
+        steps: list[dict], changes: list[Change], commands: list[Command] | tuple = (),
+    ) -> None:  # fmt: skip
         """Runs on the connection that saves the answer, so an answer is never saved without its changes."""
         conn.execute(
             "INSERT INTO local_agent_steps (message_id, conversation_id, steps) VALUES (?, ?, ?)",
@@ -121,6 +152,51 @@ class LocalStore:
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (workspace_id, conversation_id, message_id, root, c.kind, c.path, c.old_text, c.new_text, c.reason, c.diff),
             )
+
+        for c in commands:
+            conn.execute(
+                "INSERT INTO local_commands (workspace_id, conversation_id, message_id, root, argv, reason, seconds, with_changes, status, result)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    workspace_id, conversation_id, message_id, root, json.dumps(c.argv), c.reason, c.seconds, int(c.with_changes),
+                    "done" if c.result else "pending", json.dumps(c.result) if c.result else None,
+                ),
+            )  # fmt: skip
+
+    def list_commands(self, conversation_id: str) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT * FROM local_commands WHERE conversation_id = ? ORDER BY id", (conversation_id,)).fetchall()
+        return [_command(row) for row in rows]
+
+    def get_command(self, workspace_id: str, command_id: int) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM local_commands WHERE id = ? AND workspace_id = ?", (command_id, workspace_id)).fetchone()
+        return _command(row) if row else None
+
+    def settle_command(self, command_id: int, status: str, result: dict | None = None) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE local_commands SET status = ?, result = ? WHERE id = ? AND status = 'pending'",
+                (status, json.dumps(result) if result else None, command_id),
+            )
+
+    def list_allowed(self, workspace_id: str) -> list[list[str]]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT argv FROM local_allowed_commands WHERE workspace_id = ? ORDER BY argv", (workspace_id,)).fetchall()
+        return [json.loads(row["argv"]) for row in rows]
+
+    def allow(self, workspace_id: str, argv: list[str]) -> None:
+        self.disallow(workspace_id, argv)
+        with self.db.connect() as conn:
+            conn.execute("INSERT INTO local_allowed_commands (workspace_id, argv) VALUES (?, ?)", (workspace_id, json.dumps(argv)))
+
+    def disallow(self, workspace_id: str, argv: list[str] | None = None) -> None:
+        """Without argv: every command of the project."""
+        with self.db.connect() as conn:
+            if argv is None:
+                conn.execute("DELETE FROM local_allowed_commands WHERE workspace_id = ?", (workspace_id,))
+            else:
+                conn.execute("DELETE FROM local_allowed_commands WHERE workspace_id = ? AND argv = ?", (workspace_id, json.dumps(argv)))
 
     def list_changes(self, conversation_id: str) -> list[dict]:
         with self.db.connect() as conn:
@@ -181,5 +257,5 @@ class LocalStore:
     def forget_conversation(self, conversation_id: str) -> None:
         with self.db.connect() as conn:
             conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE conversation_id = ?)", (conversation_id,))
-            for table in ("local_changes", "local_agent_steps"):
+            for table in ("local_changes", "local_commands", "local_agent_steps"):
                 conn.execute(f"DELETE FROM {table} WHERE conversation_id = ?", (conversation_id,))

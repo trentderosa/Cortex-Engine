@@ -92,6 +92,13 @@ def test_nothing_is_downloaded_by_a_run(tool, tmp_path):
     assert not tool.runs and not [c for c in tool.calls if c[:2] == ["image", "pull"]]
 
 
+def test_missing_packages_are_noticed_before_running(tool, tmp_path):
+    tool.does(fails=["volume inspect"])
+    with pytest.raises(SandboxError, match="packages are gone"):
+        Sandbox().run(tmp_path, ["ls"], 5, sb.NAME + "x")
+    assert not tool.runs
+
+
 def test_a_command_that_never_ends_is_killed(tool, tmp_path, monkeypatch):
     monkeypatch.setattr(sb, "GRACE_SECONDS", 0)
     tool.does(output="partial\n", sleep=30)
@@ -237,6 +244,12 @@ def test_an_entry_can_not_smuggle_in_another_line(tmp_path):
     found = packages(tmp_path, {"pyproject.toml": f"[project]\ndependencies = {json.dumps(entries)}", "package.json": json.dumps({"dependencies": npm})})
     assert found.python == ["a >=1", "ok >= 1", "pytest"]  # spaces around an entry mean nothing
     assert found.node["dependencies"] == {"b": "1 || 2"} and len(found.left_out) == 3
+
+
+def test_endless_includes_are_cut_short(tmp_path):
+    lines = "".join(f"-r f{n}.txt\n" for n in range(60_000))
+    found = packages(tmp_path, {"requirements.txt": lines, **{f"f{n}.txt": lines for n in range(20)}})
+    assert found.python == ["pytest"] and "too many included files" in found.left_out[0]
 
 
 def test_a_long_list_of_left_out_lines_is_cut(tmp_path):

@@ -273,7 +273,7 @@ def owner(local):
 def project(local, owner, folder):
     workspace_id = local.post("/workspaces", json={"name": "Calc"}, headers=owner.headers).json()["id"]
     response = local.put(f"/workspaces/{workspace_id}/local-folder", json={"path": str(folder)}, headers=owner.headers)
-    assert response.json() == {"local_folder": {"path": str(folder), "problem": "", "sandbox": False}}
+    assert response.json() == {"local_folder": {"path": str(folder), "problem": "", "sandbox": False, "allowed_commands": []}}
     return workspace_id
 
 

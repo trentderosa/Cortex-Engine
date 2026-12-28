@@ -497,9 +497,24 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 - Undone is final: ask for a new proposal. Deleting a chat deletes its originals. Changes applied before this version can't be undone.
 - Attaching a named pipe no longer hangs.
 
-**PR B, sandbox runner and setup (branch `feat/local-sandbox`):**
+**PR C, `run_command` (branch `feat/local-run-command`):**
+- `core/local_commands.py` (arguments, running on a copy, reporting) and the `run_command` tool in `core/local_agent.py`. The model only gets
+  the tool when the sandbox is set up for the attached folder. A command is a list of arguments: no shell syntax, no `cd`.
+- A command that is not on the project's allowlist ends the turn and waits on a card: Run once, Always allow in this project, or Reject
+  (`POST /workspaces/{id}/commands/{id}/run|always|reject`). After it ran, the page sends "The command has run ... Continue with its result."
+  as an ordinary message, and the output is part of the next prompt.
+- The allowlist holds exact argument lists per project. It is listed in the project panel with a Remove button
+  (`DELETE /workspaces/{id}/allowed-commands`) and cleared when another folder is attached. At most 3 commands per message.
+- Changes that wait for approval are applied to the copy first (newest first; ones that no longer fit are reported), so a fix can be tested
+  before it is approved. What a command writes is thrown away, so running it again after a crash is safe: it just waits again.
+- `scripts/live_agent_commands_check.py [runs]` checks the whole loop with the real model and VM (about 25 s a run): fix, test, approve, test
+  again, undo. Rerun it after changing the prompt, the tools or the model, with at least 6 runs: a prompt that made the model wait for
+  approval before testing passed 12 of 14. The current one passed 12 of 12.
+- Before a run the volume must still exist, because `container run` would silently make an empty one.
+
+**PR B, sandbox runner and setup (PR #15, merged 2026-12-27):**
 - `core/sandbox.py` runs one command in a new VM with every limit below, and `core/dependencies.py` reads what a project needs. Nothing calls
-  `Sandbox.run` for the model yet: that is PR C.
+  `Sandbox.run` for the model in this PR: that is PR C.
 - `Workspace.export` makes the copy: the same rules as listing (no secrets, no links, no `.git`, `node_modules`, `.venv`, `dist`, `build`), at most
   10,000 files and 200 MB, otherwise refused. OneDrive files that are only online are left out and counted.
 - "Set up sandbox" in the project panel: `GET /workspaces/{id}/sandbox` shows the packages and starts nothing, `POST` installs exactly that list
@@ -579,12 +594,15 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 is under way: section 0.15.
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Ideas: other languages, Poetry and npm
+   workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
 8. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-27 (v)**: The agent can run commands in the sandbox, with approval and an allowlist. Phase 2 is complete. Suite **1,249 passed**
+  (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (u)**: Sandbox for commands (Apple `container`) and "Set up sandbox". Suite **1,211 passed** (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (t)**: Undo for approved changes; sandbox trial for Phase 2 passed. Suite **1,173 passed** (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (s)**: Pivot to Local Cortex. Phase 1: a project folder with a read/search/propose agent and approval cards, local mode only.

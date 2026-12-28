@@ -102,6 +102,9 @@ def _read_requirements(folder: Workspace, found: Dependencies) -> bool:
         for line in re.sub(r"\\\r?\n", " ", text.removeprefix("\ufeff")).splitlines():
             line = re.sub(r"\s--hash=\S+", "", re.sub(r"(^|\s)#.*", "", line)).strip()
             include = len(line) <= MAX_LINE_CHARS and re.fullmatch(r"(?:-r|--requirement)[\s=]*(\S+)", line)
+            if include and len(waiting) > 20:
+                found.left_out.append(f"{name}: too many included files")
+                break
             if include:
                 parent = name.rpartition("/")[0]
                 waiting.append(f"{parent}/{include[1]}" if parent else include[1])
