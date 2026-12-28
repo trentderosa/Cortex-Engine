@@ -8,6 +8,7 @@ from gpt_project.core.local_workspace import Snapshot
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 from tests.test_local_agent import BUGGY, EDIT, Script, call
 from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401
+from tests.test_sandbox import tool  # noqa: F401
 
 SECTION = "byId('localFolderSection').style.display"
 PATH = "byId('localFolderPath').textContent"
@@ -186,3 +187,25 @@ class TestHosted:
         assert page.run(f"[{SECTION}, {BADGE}]") == ["none", "Project: Calc"]
         page.send()
         assert "Agent steps" not in page.chat
+
+
+def test_the_sandbox_is_set_up_after_its_packages_were_shown(agent_page, folder, tool):  # noqa: F811
+    page = agent_page  # noqa: F811
+    (folder / "requirements.txt").write_text("six\n-e .\n")
+    shown = "[" + ",".join(f"byId('{name}SandboxBtn').style.display" for name in ("show", "install", "cancel", "remove")) + "]"
+    assert page.run(shown) == ["", "none", "none", "none"] and "not set up" in page.run("byId('sandboxText').textContent")
+    page.run("byId('showSandboxBtn').click()")
+    assert page.run("byId('sandboxPackages').children.map(li => li.textContent)") == ["Python: six", "Python: pytest", "Left out: requirements.txt: -e ."]
+    assert page.run(shown) == ["none", "", "", "none"] and tool.calls == []
+    page.run("byId('cancelSandboxBtn').click()")
+    assert page.run(shown) == ["", "none", "none", "none"]
+    page.run("byId('showSandboxBtn').click()")
+    page.run("byId('installSandboxBtn').click()")
+    assert page.run("byId('sandboxStatus').textContent") == "The sandbox is ready." and tool.runs
+    assert "Sandbox: ready" in page.run("byId('sandboxText').textContent") and page.run(shown) == ["", "none", "none", ""]
+    tool.does(output="no such package\n", code=1)
+    page.run("byId('showSandboxBtn').click()")
+    page.run("byId('installSandboxBtn').click()")
+    assert "no such package" in page.run("byId('sandboxStatus').textContent") and "Sandbox: ready" in page.run("byId('sandboxText').textContent")
+    page.run("byId('removeSandboxBtn').click()")
+    assert "not set up" in page.run("byId('sandboxText').textContent")

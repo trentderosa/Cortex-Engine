@@ -43,6 +43,15 @@ _TABLES = (
         folders TEXT NOT NULL
     )
     """,
+    # Where a project's packages are installed (sandbox.py), for which folder, and what they were made from.
+    """
+    CREATE TABLE IF NOT EXISTS local_sandboxes (
+        workspace_id TEXT PRIMARY KEY,
+        root TEXT NOT NULL,
+        volume TEXT NOT NULL,
+        fingerprint TEXT NOT NULL
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS local_agent_steps (
         message_id INTEGER PRIMARY KEY,
@@ -72,6 +81,20 @@ class LocalStore:
             conn.execute("DELETE FROM local_folders WHERE workspace_id = ?", (workspace_id,))
             if path:
                 conn.execute("INSERT INTO local_folders (workspace_id, path) VALUES (?, ?)", (workspace_id, path))
+
+    def get_sandbox(self, workspace_id: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT root, volume, fingerprint FROM local_sandboxes WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        return dict(row) if row else None
+
+    def set_sandbox(self, workspace_id: str, sandbox: dict | None) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_sandboxes WHERE workspace_id = ?", (workspace_id,))
+            if sandbox:
+                conn.execute(
+                    "INSERT INTO local_sandboxes (workspace_id, root, volume, fingerprint) VALUES (?, ?, ?, ?)",
+                    (workspace_id, sandbox["root"], sandbox["volume"], sandbox["fingerprint"]),
+                )
 
     @staticmethod
     def add_turn(conn, workspace_id: str, conversation_id: str, message_id: int, root: str, steps: list[dict], changes: list[Change]) -> None:
