@@ -14,6 +14,7 @@ from .attachments import estimate_tokens
 from .llm_wrapper import LLMEmptyResponse, LLMError
 from .local_commands import Command, CommandRunner, limit_seconds, read_argv, report, show, summarize
 from .local_git import GitRepo
+from .local_github import GitAction, GitHub, describe
 from .local_workspace import Change, Workspace, WorkspaceError
 from .sandbox import SandboxError
 from .sources_only import instructions_block
@@ -57,7 +58,12 @@ _COMMANDS = """run_command runs one program in a Linux sandbox without internet,
 _GIT = """
    The folder is a git repository. git_status and git_diff show its state on the user's computer. run_command can't use git:
    the copy in the sandbox has no repository. Waiting changes are not in the files yet, so git doesn't show them.
-   You can't commit, push or switch branches, and never say that you did."""
+   {write}"""
+_NO_GITHUB = """You can't commit, push or make branches, and never say that you did. If that is needed, the user can choose
+   "Connect GitHub" under Local Folder in the project panel."""
+_GITHUB = """git_create_branch and git_commit_and_push ask the user with a card: nothing happens until the user approves it, so make one
+   such call, as the last one of your message. The usual order is: make a branch, propose edits and test them, wait until the user has
+   approved the edits, then commit exactly the files that belong to the task. You can never commit to the main branch."""
 
 
 def _tool(name: str, description: str, required: dict[str, str], optional: dict[str, tuple[str, str]] | None = None) -> dict:
@@ -134,13 +140,35 @@ GIT_TOOLS = [
         },
     ),
 ]
+GITHUB_TOOLS = [
+    _tool(
+        "git_create_branch",
+        "Ask the user to make a new git branch from the latest main branch and switch to it. Uncommitted work is kept.",
+        {"name": "Short name, for example feat/short-name or fix/short-name.", "reason": "One sentence for the user: what the branch is for."},
+    ),
+    _tool(
+        "git_commit_and_push",
+        "Ask the user to commit these files on the current branch and push it to GitHub. Only for edits that the user has approved already.",
+        {
+            "files": "The files to commit, relative to the project folder, as git_status shows them.",
+            "message": "The commit message: a short summary line, and if useful an empty line and details.",
+            "reason": "One sentence for the user: what this commit does.",
+        },
+    ),
+]
+GITHUB_TOOLS[1]["function"]["parameters"]["properties"]["files"].update(type="array", items={"type": "string"})
+_GITHUB_NAMES = {tool["function"]["name"] for tool in GITHUB_TOOLS}
 _GIT_NAMES = {tool["function"]["name"] for tool in GIT_TOOLS}
-_PARAMETERS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in [*TOOLS, RUN_COMMAND, *GIT_TOOLS]}
+_PARAMETERS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in [*TOOLS, RUN_COMMAND, *GIT_TOOLS, *GITHUB_TOOLS]}
 
 _REMOVED = "[Removed to save space. Call the tool again if you still need this.]"
 _WAIT = (
     "[Cortex Engine: that command waits for the user's approval, and tools are off now. Say in one or two sentences what you found so far "
     "and what the command will show. You get its output after the user has run it.]"
+)
+_WAIT_GIT = (
+    "[Cortex Engine: that waits on a card for the user's approval and has not happened yet. Tools are off now. Say in one or two sentences "
+    "what you did so far and what the card is for. You can go on after the user has approved it.]"
 )
 _FINISH = "[Cortex Engine: {why} Tools are off now. Answer the user with what you know so far, and say what is missing.]"
 _STOPS = {
@@ -161,9 +189,11 @@ def build_messages(
     earlier_commands: list[dict] | None = None,
     can_run: bool = False,
     has_git: bool = False,
+    has_github: bool = False,
+    earlier_git: list[dict] | None = None,
 ) -> list[dict]:
     """context: project memory, uploaded files and the like. earlier_...: what this chat proposed before, and what became of it."""
-    system = f"{AGENT_PROMPT.replace('{steps}', str(MAX_STEPS)).replace('{commands}', _COMMANDS if can_run else _NO_COMMANDS).replace('{git}', _GIT if has_git else '')}\n\nThe project folder is called '{folder_name}'. Paths are relative to it and don't start with its name." + instructions_block(instructions)
+    system = f"{AGENT_PROMPT.replace('{steps}', str(MAX_STEPS)).replace('{commands}', _COMMANDS if can_run else _NO_COMMANDS).replace('{git}', _GIT.replace('{write}', _GITHUB if has_github else _NO_GITHUB) if has_git else '')}\n\nThe project folder is called '{folder_name}'. Paths are relative to it and don't start with its name." + instructions_block(instructions)
     changes = ""
     if earlier_changes:
         state = {"applied": "approved and written to the file", "rejected": "rejected by the user", "undone": "approved, then undone by the user", "unclear": "interrupted while being applied, so it may or may not be in the file", "pending": "still waiting for approval"}
@@ -178,6 +208,10 @@ def build_messages(
         if last:
             rows.append("- The last one that ran: " + report(last["argv"], last["result"], MAX_COMMAND_OUTPUT_CHARS))
         changes += "Commands you asked for earlier in this chat:\n" + "\n".join(rows) + "\n\n"
+    if earlier_git:
+        state = {"pending": "still waiting for approval", "rejected": "rejected by the user"}
+        rows = [f"- {describe(a['kind'], a['details'])}: {a['result']['summary'] if a['result'] else state[a['status']]}" for a in earlier_git[-8:]]
+        changes += "What you asked for with git earlier in this chat:\n" + "\n".join(rows) + "\n\n"
     return [{"role": "system", "content": system}, *history, {"role": "user", "content": f"{context}{changes}User message:\n{question}"}]
 
 
@@ -214,11 +248,22 @@ def _arguments(name: str, raw: object) -> dict:
             if value is None:
                 raise WorkspaceError(f"{name}: {key} must be true or false.")
         elif allowed[key]["type"] == "array":
-            value = read_argv(value)
+            value = read_argv(value) if key == "argv" else _read_list(name, key, value)
         elif not isinstance(value, str):
             raise WorkspaceError(f"{name}: {key} must be text.")
         checked[key] = value
     return checked
+
+
+def _read_list(name: str, key: str, value: object) -> list[str]:
+    if isinstance(value, str):  # models sometimes send one name, or a list as text
+        try:
+            value = json.loads(value) if value.lstrip().startswith("[") else [value]
+        except ValueError:
+            value = None
+    if not isinstance(value, list) or not value or not all(isinstance(part, str) and part.strip() for part in value):
+        raise WorkspaceError(f'{name}: {key} must be a list of texts, for example ["src/app.py"].')
+    return value
 
 
 def _propose(workspace: Workspace, name: str, arguments: dict, proposed: list[Change], can_run: bool) -> tuple[str, str]:
@@ -261,7 +306,7 @@ def _command(runner: CommandRunner | None, arguments: dict, proposed: list[Chang
 
 def _run_tool(
     workspace: Workspace, name: str, raw: object, proposed: list[Change], runner: CommandRunner | None, commands: list[Command],
-    git: GitRepo | None = None,
+    git: GitRepo | None = None, github: GitHub | None = None, git_actions: list[GitAction] | None = None,
 ) -> tuple[str, dict]:
     """(what the model is told, the step as the user sees it)"""
     given = raw if isinstance(raw, dict) else {}
@@ -276,6 +321,13 @@ def _run_tool(
             if git is None:
                 raise WorkspaceError("This folder is not a git repository.")
             text, step["summary"] = getattr(git, name)(**arguments)
+        elif name in _GITHUB_NAMES:
+            if github is None:
+                raise WorkspaceError("GitHub is not connected for this project. The user can choose Connect GitHub in the project panel.")
+            action = github.propose(name, arguments, {change.path for change in proposed})
+            step["target"] = action.details["branch"][:200]
+            git_actions.append(action)
+            text, step["summary"] = "Not done yet: the user has to approve this first.", "waiting for your approval"
         elif name.startswith("propose_"):
             text, step["summary"] = _propose(workspace, name, arguments, proposed, runner is not None)
         else:
@@ -322,8 +374,9 @@ def run_agent(
     runner: CommandRunner | None = None,
     signal: StopSignal | None = None,
     git: GitRepo | None = None,
+    github: GitHub | None = None,
 ) -> Generator[tuple[str, object], None, None]:
-    """Yields ("token", text), ("step", step) and at the end ("done", {answer, steps, changes, commands, stopped}).
+    """Yields ("token", text), ("step", step) and at the end ("done", {answer, steps, changes, commands, git_actions, stopped}).
 
     Text before a step is the model thinking aloud and not part of the answer.
     signal: when the user stops the turn, it still ends with "done", with "stopped" set and everything it did so far.
@@ -337,11 +390,12 @@ def run_agent(
     if context < MIN_CONTEXT_TOKENS:
         raise LLMError(f"Working in a folder needs OLLAMA_NUM_CTX to be at least {MIN_CONTEXT_TOKENS}.")
     max_output = min(MAX_OUTPUT_TOKENS, context // 4)
-    tools = [*TOOLS, *([RUN_COMMAND] if runner else []), *(GIT_TOOLS if git else [])]
-    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0)  # the tool descriptions are part of the prompt too
+    tools = [*TOOLS, *([RUN_COMMAND] if runner else []), *(GIT_TOOLS if git else []), *(GITHUB_TOOLS if github else [])]
+    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (600 if github else 0)  # the tool descriptions are part of the prompt too
     steps: list[dict] = []
     proposed: list[Change] = []
     commands: list[Command] = []
+    git_actions: list[GitAction] = []
     failed: set[str] = set()
     used = 0
     stop = ""
@@ -381,6 +435,8 @@ def run_agent(
                     content = "I stopped before I could finish an answer. The steps I took are listed with this message."
                     if stop == "approval":
                         content = "I would like to run the command below. I continue when you have run it."
+                    if stop == "git":
+                        content = "The card below waits for your approval. I can go on after that."
                     if proposed:
                         content += " The changes I proposed so far are below, waiting for your approval."
                     break
@@ -399,7 +455,7 @@ def run_agent(
                     text = "Not run."
                 else:
                     used += 1
-                    text, step = _run_tool(workspace, name, raw, proposed, runner, commands, git)
+                    text, step = _run_tool(workspace, name, raw, proposed, runner, commands, git, github, git_actions)
                     steps.append(step)
                     yield "step", step
                     signal.check()
@@ -410,11 +466,15 @@ def run_agent(
                         failed.add(key)
                     elif commands and not commands[-1].result:
                         stop = "approval"  # its output decides what comes next
+                    elif git_actions:
+                        stop = "git"
                 messages.append({"role": "tool", "tool_name": name, "content": text, **({"tool_call_id": call["id"]} if call.get("id") else {})})
             if not stop and used == MAX_STEPS:
                 stop = "limit"
             if stop == "approval":
                 messages.append({"role": "user", "content": _WAIT})
+            elif stop == "git":
+                messages.append({"role": "user", "content": _WAIT_GIT})
             elif stop:
                 why, summary = _STOPS[stop]
                 messages.append({"role": "user", "content": _FINISH.format(why=why)})
@@ -428,4 +488,4 @@ def run_agent(
         content = "\n\n".join(filter(None, [note, _RAW_CALL.sub("", content).strip()]))
         steps.append({"tool": "stop", "target": "", "ok": False, "summary": "Stopped by you"})
         yield "step", steps[-1]
-    yield "done", {"answer": content, "steps": steps, "changes": proposed, "commands": commands, "stopped": stopped}
+    yield "done", {"answer": content, "steps": steps, "changes": proposed, "commands": commands, "git_actions": git_actions, "stopped": stopped}

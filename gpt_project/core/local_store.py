@@ -8,6 +8,7 @@ from typing import Callable
 
 from .database import utc_timestamp
 from .local_commands import Command
+from .local_github import GitAction
 from .local_workspace import Change, Snapshot, text_fingerprint
 
 _TABLES = (
@@ -80,6 +81,28 @@ _TABLES = (
         PRIMARY KEY (workspace_id, argv)
     )
     """,
+    # The GitHub repository and account the user agreed to for this project, and the folder this was for.
+    """
+    CREATE TABLE IF NOT EXISTS local_github (
+        workspace_id TEXT PRIMARY KEY,
+        root TEXT NOT NULL,
+        connection TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS local_git_actions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        message_id INTEGER NOT NULL,
+        root TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        details TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        result TEXT
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS local_agent_steps (
         message_id INTEGER PRIMARY KEY,
@@ -94,6 +117,10 @@ _LAST_RUN = "SELECT COALESCE(MAX(ran), 0) FROM local_commands"
 
 def _command(row) -> dict:
     return {**dict(row), "argv": json.loads(row["argv"]), "result": json.loads(row["result"]) if row["result"] else None}
+
+
+def _git_action(row) -> dict:
+    return {**dict(row), "details": json.loads(row["details"]), "result": json.loads(row["result"]) if row["result"] else None}
 
 
 class LocalStore:
@@ -142,6 +169,7 @@ class LocalStore:
     def add_turn(
         conn, workspace_id: str, conversation_id: str, message_id: int, root: str,
         steps: list[dict], changes: list[Change], commands: list[Command] | tuple = (),
+        git_actions: list[GitAction] | tuple = (),
     ) -> None:  # fmt: skip
         """Runs on the connection that saves the answer, so an answer is never saved without its changes."""
         conn.execute(
@@ -165,6 +193,44 @@ class LocalStore:
                     "done" if c.result else "pending", json.dumps(c.result) if c.result else None, ran + number if c.result else None,
                 ),
             )  # fmt: skip
+
+        for a in git_actions:
+            conn.execute(
+                "INSERT INTO local_git_actions (workspace_id, conversation_id, message_id, root, kind, reason, details) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (workspace_id, conversation_id, message_id, root, a.kind, a.reason, json.dumps(a.details)),
+            )
+
+    def get_github(self, workspace_id: str, root: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT connection FROM local_github WHERE workspace_id = ? AND root = ?", (workspace_id, root)).fetchone()
+        return json.loads(row["connection"]) if row else None
+
+    def set_github(self, workspace_id: str, root: str = "", connection: dict | None = None) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_github WHERE workspace_id = ?", (workspace_id,))
+            if connection:
+                conn.execute("INSERT INTO local_github (workspace_id, root, connection) VALUES (?, ?, ?)", (workspace_id, root, json.dumps(connection)))
+
+    def list_git_actions(self, conversation_id: str) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT * FROM local_git_actions WHERE conversation_id = ? ORDER BY id", (conversation_id,)).fetchall()
+        return [_git_action(row) for row in rows]
+
+    def get_git_action(self, workspace_id: str, action_id: int) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM local_git_actions WHERE id = ? AND workspace_id = ?", (action_id, workspace_id)).fetchone()
+        return _git_action(row) if row else None
+
+    def save_git_details(self, action_id: int, details: dict) -> None:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE local_git_actions SET details = ? WHERE id = ?", (json.dumps(details), action_id))
+
+    def settle_git_action(self, action_id: int, status: str, result: dict | None = None) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE local_git_actions SET status = ?, result = ? WHERE id = ? AND status = 'pending'",
+                (status, json.dumps(result) if result else None, action_id),
+            )
 
     def list_commands(self, conversation_id: str) -> list[dict]:
         with self.db.connect() as conn:
@@ -261,5 +327,5 @@ class LocalStore:
     def forget_conversation(self, conversation_id: str) -> None:
         with self.db.connect() as conn:
             conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE conversation_id = ?)", (conversation_id,))
-            for table in ("local_changes", "local_commands", "local_agent_steps"):
+            for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps"):
                 conn.execute(f"DELETE FROM {table} WHERE conversation_id = ?", (conversation_id,))

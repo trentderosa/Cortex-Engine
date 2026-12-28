@@ -590,6 +590,30 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
   folder's `.env`; a refused setting can have a token in its name, so only its ends are shown; `git diff` rewrites the index, so it gets a copy
   (which must keep its timestamp, or git misses very recent edits).
 
+**PR B, branch and push (branch `feat/local-git-push`):**
+- **Connect GitHub** (project panel) is the opt-in, per project: it stores repository, account and whether it is public (`local_github`). Before it,
+  nothing contacts GitHub. Another folder or Detach ends it. The privacy rule in `CLAUDE.md` section 2 says what it allows.
+- `core/local_github.py`: `propose_...` checks a request and returns what the card shows; `perform` runs after the click and checks everything
+  again (`POST /workspaces/{id}/git-actions/{id}/approve|reject`, table `local_git_actions`). A card ends the turn, one per turn.
+- **A commit is exactly what the card showed.** Its content is built beside the user's index and compared again after the click. Only named files,
+  staged files of the user stay staged. It is pushed by its id to one branch, without force.
+- **Refused:** `main`, `master` and GitHub's default branch (ignoring case, because on a Mac `Main` is `main`); secret files, databases and
+  key formats, also in every earlier commit that would be pushed along, even if deleted since; files with edits that wait for approval; links,
+  git filters (LFS), over 5 MB per file, diffs too long for a card.
+- **Before each step** the account that `gh` uses, the repository, its visibility and default branch are looked up again. Two accounts are signed
+  in on this Mac, so a switch is noticed.
+- **After a failed push** the card stays open with "Retry push" and uses the same commit. It is saved before the branch moves, so a crash is safe too.
+- **Author:** if the address in git is hidden on GitHub, the commit gets GitHub's noreply address. Found live: GitHub refuses the push
+  otherwise (GH007), and the commit would be stuck.
+- The repository's hooks are not run; the card says so if there are any. Changes in `.github/` get a warning.
+- **Found in review** (`tests/test_local_github_review.py`): what is on GitHub already is asked there (`ls-remote`), when the card is made and again after
+  the click, never taken from `refs/remotes`: after `git remote set-url` those belong to another repository, and private history would have
+  gone out unseen. Earlier commits are shown completely (message, author, files, diff). Only UTF-8 text files can be committed from here. After
+  the branch moves, the index must follow (`_settle_index`, also on retry and on "Don't push"), or the user's next commit takes the work back.
+  `git switch` overwrites ignored files unless told not to.
+- `scripts/live_git_workflow_check.py [runs]`: the whole way with the real model, VM and GitHub, on a clone of the private test repository, plus
+  requests for a push to main and a commit of `.env` (about 35 s a run).
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -650,6 +674,8 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 
 ## Changelog (newest first)
 
+- **2026-12-28 (y)**: Connect GitHub, and cards for making a branch and for commit + push. Suite **1,455 passed** (SQLite; Postgres in CI).
+  Live: `live_git_workflow_check.py` passed. See section 0.17.
 - **2026-12-28 (x)**: The agent can read the state of the folder's git repository (`git_status`, `git_diff`). Suite **1,326 passed**
   (SQLite; Postgres in CI). See section 0.17.
 - **2026-12-28 (w)**: Agent turns of up to 25 steps, a Stop button, `list_files` as a tree, and code blocks that render correctly.

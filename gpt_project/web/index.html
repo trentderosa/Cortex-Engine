@@ -751,6 +751,8 @@
     .command-output { padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .allowed-command { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .change-problem { color: var(--error); }
+    .git-facts { margin: 0; padding: 0 10px 8px 10px; list-style: none; font-size: 12px; overflow-wrap: anywhere; }
+    .git-warning { padding: 0 10px 8px 10px; font-size: 12px; font-weight: 700; color: var(--error); overflow-wrap: anywhere; }
     .workspace-chat-list {
       list-style: none;
       margin: 6px 0 0 0;
@@ -990,6 +992,14 @@
               <div id="allowedCommandsTitle" class="project-instructions-status" style="margin-top:6px;">These run without asking, also on changes you have not approved yet:</div>
               <ul id="allowedCommands" class="sandbox-packages"></ul>
               <div id="sandboxStatus" class="project-instructions-status" style="white-space:pre-wrap;overflow-wrap:anywhere;" role="status"></div>
+            </div>
+            <div id="githubSection" style="display:none;margin-top:6px;">
+              <div id="githubText" class="local-folder-path"></div>
+              <div class="workspace-row">
+                <button id="connectGithubBtn" class="auth-secondary" type="button">Connect GitHub</button>
+                <button id="disconnectGithubBtn" class="auth-secondary" type="button">Disconnect GitHub</button>
+              </div>
+              <div id="githubStatus" class="project-instructions-status" style="overflow-wrap:anywhere;" role="status"></div>
             </div>
           </details>
           <div class="knowledge-title" style="margin-top:6px;">Project Memory</div>
@@ -1246,6 +1256,7 @@
         localFolderStatusEl.textContent = "";
         sandboxPlan = null;
         sandboxStatusEl.textContent = "";
+        githubStatusEl.textContent = "";
       }
       document.getElementById("localFolderTitle").textContent = folder ? "Local Folder (attached)" : "Local Folder";
       document.getElementById("localFolderPath").textContent = folder
@@ -1253,7 +1264,49 @@
         : "Let Cortex read a folder on this computer and suggest changes. Nothing is changed until you approve it.";
       document.getElementById("detachFolderBtn").style.display = folder ? "" : "none";
       renderSandbox(folder);
+      renderGithub(folder);
     }
+
+    // Only after this switch may Cortex contact GitHub for the project. Every push still asks.
+    const githubStatusEl = document.getElementById("githubStatus");
+    let githubBusy = false;
+
+    function renderGithub(folder) {
+      const github = folder?.github;
+      const connected = github?.connection;
+      document.getElementById("githubSection").style.display = github ? "" : "none";
+      document.getElementById("githubText").textContent = !github ? "" : showHidden(connected
+        ? `GitHub: connected to ${connected.repo} (${connected.public ? "PUBLIC" : "private"}) as ${connected.account}. Every branch and push asks first.`
+        : `GitHub: not connected. If you connect ${github.repo}, Cortex may contact GitHub for this repository with your gh sign-in. It pushes only what you approve on a card.`);
+      document.getElementById("connectGithubBtn").style.display = connected ? "none" : "";
+      document.getElementById("disconnectGithubBtn").style.display = connected ? "" : "none";
+      for (const id of ["connectGithubBtn", "disconnectGithubBtn"]) document.getElementById(id).disabled = githubBusy;
+    }
+
+    async function useGithub(method) {
+      const projectId = activeProjectId;
+      const repo = projects.find(p => p.id === projectId)?.local_folder?.github?.repo;
+      if (githubBusy || !repo || shownFolderProjectId !== projectId) return;
+      let status = "";
+      githubBusy = true;
+      githubStatusEl.textContent = method === "POST" ? "Asking GitHub..." : "";
+      renderGithub(projects.find(p => p.id === projectId)?.local_folder);
+      try {
+        const res = await apiFetch(`/workspaces/${projectId}/github`, method === "POST"
+          ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo }) } : { method });
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+        projects = projects.map(p => (p.id === projectId ? { ...p, ...data } : p));
+      } catch (err) {
+        status = err.message;
+      }
+      githubBusy = false;
+      renderGithub(projects.find(p => p.id === activeProjectId)?.local_folder);
+      if (activeProjectId === projectId) githubStatusEl.textContent = status;
+    }
+
+    document.getElementById("connectGithubBtn").addEventListener("click", () => useGithub("POST"));
+    document.getElementById("disconnectGithubBtn").addEventListener("click", () => useGithub("DELETE"));
 
     // Commands run in a small Linux VM. Its packages are downloaded only after the user has seen the list.
     const sandboxStatusEl = document.getElementById("sandboxStatus");
@@ -1365,6 +1418,7 @@
     const STEP_LABELS = {
       list_files: "Listed", read_file: "Read", search_files: "Searched for", propose_file_edit: "Proposed an edit to", propose_new_file: "Proposed a new file", run_command: "Command",
       git_status: "Checked git", git_diff: "Looked at the changes in",
+      git_create_branch: "Asked to create the branch", git_commit_and_push: "Asked to commit and push to",
     };
 
     // Everything below comes from the model or from files, so it is only ever set with textContent.
@@ -1392,6 +1446,23 @@
         (c) => `\u27e8U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}\u27e9`);
     }
 
+    function fillDiff(diff, text, label) {
+      diff.setAttribute("tabindex", "0");
+      diff.setAttribute("role", "region");
+      diff.setAttribute("aria-label", label);
+      let inHeader = true;
+      for (const line of text.split("\n").slice(0, -1)) {
+        const row = document.createElement("div");
+        if (line.startsWith("diff --git ")) inHeader = true; // the next file: lines of a file itself always start with +, - or a space
+        if (line.startsWith("@@")) { inHeader = false; row.className = "place"; }
+        else if (inHeader || line.startsWith("\\")) row.className = "place";
+        else if (line.startsWith("+")) row.className = "added";
+        else if (line.startsWith("-")) row.className = "removed";
+        row.textContent = showHidden(line.replace(/\r$/, "")) || " "; // Windows line ends are normal
+        diff.appendChild(row);
+      }
+    }
+
     function renderChangeCard(change) {
       const card = document.createElement("div");
       card.className = "change-card";
@@ -1404,20 +1475,7 @@
       };
       add("change-head", (change.kind === "new" ? "New file: " : "Edit: ") + showHidden(change.path));
       add("change-reason", showHidden(change.reason));
-      const diff = add("change-diff", change.diff ? "" : "  (empty file)");
-      diff.setAttribute("tabindex", "0");
-      diff.setAttribute("role", "region");
-      diff.setAttribute("aria-label", "Changes to " + showHidden(change.path));
-      let inHeader = true;
-      for (const line of change.diff.split("\n").slice(0, -1)) {
-        const row = document.createElement("div");
-        if (line.startsWith("@@")) { inHeader = false; row.className = "place"; }
-        else if (inHeader || line.startsWith("\\")) row.className = "place";
-        else if (line.startsWith("+")) row.className = "added";
-        else if (line.startsWith("-")) row.className = "removed";
-        row.textContent = showHidden(line.replace(/\r$/, "")) || " "; // Windows line ends are normal
-        diff.appendChild(row);
-      }
+      fillDiff(add("change-diff", change.diff ? "" : "  (empty file)"), change.diff, "Changes to " + showHidden(change.path));
       const actions = add("change-actions", "");
       const settled = { applied: "\u2713 Approved and applied", rejected: "Rejected. Nothing was written.", undone: "Undone. The file is as it was before.", unclear: "Cortex stopped while applying this, and the file was edited since. Compare it with the diff above. Nothing more was written." };
       if (settled[change.status]) {
@@ -1462,6 +1520,93 @@
       const actions = bubble.querySelector(".bubble-actions");
       for (const change of agent.changes) bubble.insertBefore(renderChangeCard(change), actions);
       for (const command of agent.commands) bubble.insertBefore(renderCommandCard(command), actions);
+      for (const action of agent.git_actions || []) bubble.insertBefore(renderGitCard(action), actions);
+    }
+
+    // Shows everything that would end up on GitHub. There is no "always allow" here.
+    function renderGitCard(action) {
+      const details = action.details;
+      const isCommit = action.kind === "commit";
+      const card = document.createElement("div");
+      card.className = "change-card git-card";
+      const add = (className, text, tag = "div") => {
+        const part = document.createElement(tag);
+        part.className = className;
+        part.textContent = text;
+        card.appendChild(part);
+        return part;
+      };
+      const waiting = action.status === "pending";
+      const made = isCommit && details.commit; // committed, but not pushed yet
+      add("change-head", isCommit ? (waiting ? "Commit and push to GitHub?" : "Commit and push") : (waiting ? "Create this branch?" : "New branch"));
+      add("change-reason", showHidden(action.reason));
+      if (isCommit) {
+        const facts = add("git-facts", "", "ul");
+        for (const row of [
+          `Repository: ${details.repo} (${details.public ? "PUBLIC: everyone can see this" : "private"})`,
+          `Branch: ${details.branch}`,
+          `Author: ${details.author}, pushed as ${details.account}`,
+          `Files (${details.files.length}): ${details.files.join(", ")}`,
+          ...(details.earlier.length ? [`Also pushed: ${details.earlier.length} earlier ${details.earlier.length === 1 ? "commit" : "commits"}, shown at the end`] : []),
+        ]) {
+          const item = document.createElement("li");
+          item.textContent = showHidden(row);
+          facts.appendChild(item);
+        }
+        if (details.workflows) add("git-warning", "This changes files in .github, which can run programs on GitHub with access to the repository.");
+        if (details.hooks) add("git-warning", "This repository has git hooks. They are not run for this commit.");
+        add("command-line", showHidden(details.message));
+        fillDiff(add("change-diff", details.diff ? "" : "  (only empty files)"), details.diff, "Changes in this commit");
+        for (const c of details.earlier) {
+          add("change-head", `Also pushed: earlier commit ${c.id.slice(0, 9)}`);
+          add("change-reason", showHidden(`By ${c.author}. Files (${c.files.length}): ${c.files.join(", ")}`));
+          add("command-line", showHidden(c.message));
+          if (c.not_shown.length) add("git-warning", showHidden(`The content of these files can't be shown here: ${c.not_shown.join(", ")}`));
+          if (c.diff) fillDiff(add("change-diff", ""), c.diff, "Changes in the earlier commit " + c.id.slice(0, 9));
+        }
+      } else {
+        add("command-line", showHidden(details.branch));
+        add("change-reason", showHidden(`From the latest ${details.base} of ${details.repo}. Your uncommitted work stays as it is.`));
+      }
+      const actions = add("change-actions", "");
+      const state = document.createElement("span");
+      state.textContent = action.result ? showHidden((action.status === "done" ? "\u2713 " : "") + action.result.summary)
+        : action.status === "rejected" ? "Rejected. Nothing was done."
+        : made ? `Commit ${details.commit.slice(0, 9)} was made on this computer, but is not pushed yet.` : "";
+      const problem = document.createElement("span");
+      problem.className = "change-problem";
+      problem.setAttribute("role", "alert");
+      problem.textContent = showHidden(action.problem || "");
+      const choices = !waiting ? [] : [["approve", made ? "Retry push" : isCommit ? "Commit & Push" : "Create branch"], ["reject", made ? "Don't push" : "Reject"]];
+      const buttons = choices.map(([decision, label]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = decision;
+        button.textContent = label;
+        button.addEventListener("click", async () => {
+          buttons.forEach(b => (b.disabled = true));
+          problem.textContent = "";
+          const before = state.textContent;
+          state.textContent = decision === "approve" ? "Working..." : "";
+          try {
+            const res = await apiFetch(`/workspaces/${action.workspace_id}/git-actions/${action.id}/${decision}`, { method: "POST" });
+            const data = await res.json();
+            if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+            if (card.parentNode) {
+              card.parentNode.insertBefore(renderGitCard(data), card);
+              card.remove();
+            }
+            if (data.status === "done") await continueAfter(data, `Approved. ${data.result.summary}\nContinue if there is more to do.`);
+          } catch (err) {
+            state.textContent = before;
+            problem.textContent = showHidden(err.message);
+            buttons.forEach(b => (b.disabled = false));
+          }
+        });
+        return button;
+      });
+      actions.append(state, ...buttons, problem);
+      return card;
     }
 
     function renderCommandCard(command) {
@@ -1528,8 +1673,11 @@
 
     // The agent goes on with the output, as an ordinary message that the user can see. Not if the user is doing something else by now.
     async function continueAfterCommand(command) {
-      if (conversationId !== command.conversation_id || sendEl.disabled) return;
-      const message = `The command has run: ${command.command.slice(0, 300)}\nContinue with its result.`;
+      await continueAfter(command, `The command has run: ${command.command.slice(0, 300)}\nContinue with its result.`);
+    }
+
+    async function continueAfter(decided, message) {
+      if (conversationId !== decided.conversation_id || sendEl.disabled) return;
       lastUserMessage = message;
       addBubble(message, "user");
       await sendMessage(message, true, false); // files chosen for the user's own next message stay where they are
