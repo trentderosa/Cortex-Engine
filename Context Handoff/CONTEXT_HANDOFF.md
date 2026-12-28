@@ -486,7 +486,7 @@ Three PRs: **A** Undo, **B** sandbox runner and "Set up sandbox", **C** `run_com
 read-only **copy** of the folder (no secrets, no `.git`), not the folder. Installing packages is a separate button, may use the internet, and
 sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 
-**PR A, Undo (branch `feat/undo-local-changes`):**
+**PR A, Undo (PR #14, merged 2026-12-27):**
 - Before an approved change is written, the original is saved in `local_undo` (created on first local use, like the other tables). That is
   committed first, so a crash can't lose it. Approving or undoing again after a crash halfway finishes the job.
 - An undo record on a pending change means the app stopped while applying it. If the file was edited since, nobody can tell whether the
@@ -496,6 +496,26 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
   Several changes to one file are undone newest first. A new file is deleted, with the folders made for it if they are empty.
 - Undone is final: ask for a new proposal. Deleting a chat deletes its originals. Changes applied before this version can't be undone.
 - Attaching a named pipe no longer hangs.
+
+**PR B, sandbox runner and setup (branch `feat/local-sandbox`):**
+- `core/sandbox.py` runs one command in a new VM with every limit below, and `core/dependencies.py` reads what a project needs. Nothing calls
+  `Sandbox.run` for the model yet: that is PR C.
+- `Workspace.export` makes the copy: the same rules as listing (no secrets, no links, no `.git`, `node_modules`, `.venv`, `dist`, `build`), at most
+  10,000 files and 200 MB, otherwise refused. OneDrive files that are only online are left out and counted.
+- "Set up sandbox" in the project panel: `GET /workspaces/{id}/sandbox` shows the packages and starts nothing, `POST` installs exactly that list
+  (by fingerprint), `DELETE` removes it. Packages live in a volume per project (`local_sandboxes`), mounted read-only for commands. A new setup,
+  another folder or detaching removes the old volume. Volumes carry a label with this database's random name (`local_owner`), and each setup
+  first removes forgotten ones with that label, for example after a crash. Never remove by name prefix alone: another Cortex database (a live
+  check, for example) has volumes too.
+- Package files are untrusted: entries over 300 characters or with line breaks are left out before any pattern runs (found in review: one long
+  line could hold up the whole server, and a line break could add a package that was not shown).
+- Only names and versions from PyPI and npm are taken over. Addresses, options and local paths are left out and listed. Python packages must
+  be ready-made wheels and npm install scripts are off, so no package code runs while there is internet. Not supported: Poetry's own lists,
+  npm workspaces, packages that only exist as source.
+- Limits: 4 CPUs, 4 GB, 256 processes, 1 GB workspace, 64 KB of output, 300 s. The time limit is inside the VM and again outside it.
+- Cortex starts Apple's `container` service if it is not running, and only touches containers and volumes named `cortex-sandbox-*`.
+- `scripts/live_sandbox_check.py` attacks the real VM (about 30 s). Rerun it after changing `sandbox.py` or updating `container`.
+- Also: an interrupted change stays open while its folder can't be read, and is no longer settled as `unclear` (suggested in the review of PR A).
 
 **Sandbox trial (2026-12-27, `container` 1.6.1, macOS 27.3.1, `python:3.12-slim`), all as hoped:**
 - Start to finish about 0.6 s. Flags: `--network none --no-dns --read-only --cap-drop ALL --user 65534:65534 --init --ulimit nproc=256:256`,
@@ -565,6 +585,7 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 
 ## Changelog (newest first)
 
+- **2026-12-27 (u)**: Sandbox for commands (Apple `container`) and "Set up sandbox". Suite **1,211 passed** (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (t)**: Undo for approved changes; sandbox trial for Phase 2 passed. Suite **1,173 passed** (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (s)**: Pivot to Local Cortex. Phase 1: a project folder with a read/search/propose agent and approval cards, local mode only.
   Suite **1,154 passed** (SQLite and Postgres). See section 0.14.

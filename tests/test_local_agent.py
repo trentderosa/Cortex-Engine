@@ -273,7 +273,7 @@ def owner(local):
 def project(local, owner, folder):
     workspace_id = local.post("/workspaces", json={"name": "Calc"}, headers=owner.headers).json()["id"]
     response = local.put(f"/workspaces/{workspace_id}/local-folder", json={"path": str(folder)}, headers=owner.headers)
-    assert response.json() == {"local_folder": {"path": str(folder), "problem": ""}}
+    assert response.json() == {"local_folder": {"path": str(folder), "problem": "", "sandbox": False}}
     return workspace_id
 
 
@@ -429,6 +429,16 @@ def test_a_file_edited_after_a_crash_is_left_alone(local, owner, project, folder
     model = script(monkeypatch, "Ok.")
     chat(local, owner, conversation_id=payload["conversation_id"])
     assert "may or may not be in the file" in model.seen[0][0][-1]["content"]
+
+
+def test_an_interrupted_change_waits_while_its_folder_can_not_be_read(local, owner, project, folder, monkeypatch):
+    (change,) = propose(local, monkeypatch, owner, project)["agent"]["changes"]
+    crash_after(monkeypatch, "write", lambda: decide(local, owner, change, "approve"))
+    folder.rename(folder.with_name("away"))
+    assert [decide(local, owner, change, d).status_code for d in ("approve", "reject")] == [409, 409]
+    folder.with_name("away").rename(folder)
+    assert decide(local, owner, change, "approve").json()["status"] == "applied"
+    assert decide(local, owner, change, "undo").json()["status"] == "undone" and (folder / "calc.py").read_text() == BUGGY
 
 
 @pytest.mark.parametrize("decision, status", [("approve", "applied"), ("reject", "rejected")])
@@ -627,9 +637,10 @@ def test_hosted_mode_locks_everything(local, owner, project, folder, monkeypatch
             local.put(url, json={"path": str(folder)}, headers=headers),
             local.put(url, json={}, headers=headers),
             local.delete(url, headers=headers),
+            *(local.request(m, f"/workspaces/{project}/sandbox", json={"fingerprint": "x"}, headers=headers) for m in ("GET", "POST", "DELETE")),
             *(local.post(f"/workspaces/{project}/changes/{change['id']}/{d}", headers=headers) for d in ("approve", "reject", "undo")),
         ]
-        assert [r.status_code for r in responses] == [403] * 6
+        assert [r.status_code for r in responses] == [403] * 9
     assert "local_folder" not in local.get(f"/workspaces/{project}", headers=owner.headers).json()
     assert all("agent" not in m for m in local.get(f"/conversations/{payload['conversation_id']}", headers=owner.headers).json()["messages"])
     assert "agent" not in chat(local, owner, workspace_id=project)[-1][1]

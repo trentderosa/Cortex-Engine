@@ -36,6 +36,8 @@ MAX_SNIPPET_CHARS = 200
 MAX_SCANNED = 20_000  # directory entries per call
 SEARCH_SECONDS = 8.0
 MAX_CHANGE_CHARS = 100_000
+MAX_COPY_FILES = 10_000
+MAX_COPY_BYTES = 200_000_000
 
 _SENSITIVE_DIRS = {".git", ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud"}
 _SENSITIVE_FILES = (
@@ -220,7 +222,7 @@ class Workspace:
         except ValueError as exc:
             raise WorkspaceError(f"'{shown}' is not a UTF-8 text file.") from exc
 
-    def _walk(self, start: Path):
+    def _walk(self, start: Path, limit: int | None = MAX_SCANNED):
         """(entry, is_dir) of everything below start that may be shown, folders nearest to it first. Links are not followed."""
         waiting, scanned = deque([start]), 0
         while waiting:
@@ -231,7 +233,7 @@ class Workspace:
                 continue
             for entry in entries:
                 scanned += 1
-                if scanned > MAX_SCANNED:
+                if limit is not None and scanned > limit:
                     return
                 if entry.is_symlink() or is_sensitive([entry.name]):
                     continue
@@ -243,7 +245,47 @@ class Workspace:
                 elif entry.is_file(follow_symlinks=False):
                     yield entry, False
 
+    def export(self, target: Path) -> int:
+        """Copy everything that may be shown into the empty folder target, for the sandbox. Returns how many files had to be left out."""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        too_large = WorkspaceError(
+            f"This folder is too large to copy into the sandbox (the limits are {MAX_COPY_FILES:,} files and {MAX_COPY_BYTES // 1_000_000} MB)."
+        )
+        files = folders = size = left_out = 0
+        for entry, is_dir in self._walk(self.root, limit=None):
+            folders, files = folders + is_dir, files + (not is_dir)
+            if max(folders, files) > MAX_COPY_FILES:
+                raise too_large
+            to = target / Path(entry.path).relative_to(self.root)
+            if is_dir:
+                to.mkdir()
+                continue
+            try:
+                with open(os.open(entry.path, flags), "rb") as source:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_flags", 0) & _ONLINE_ONLY:
+                        left_out += 1
+                        continue
+                    size += info.st_size
+                    if size > MAX_COPY_BYTES:
+                        raise too_large
+                    with open(to, "xb") as copy:
+                        shutil.copyfileobj(source, copy)
+                    to.chmod(0o755 if info.st_mode & 0o100 else 0o644)
+            except OSError:
+                left_out += 1
+        return left_out
+
     # -- reading -------------------------------------------------------------------------------
+    def has_file(self, path: str) -> bool:
+        try:
+            return self._locate(path)[0].is_file()
+        except (WorkspaceError, OSError):
+            return False
+
+    def read_text(self, path: str) -> str:
+        return self._read(*self._locate(path))
+
     def list_files(self, path: str = ".") -> tuple[str, str]:
         """(text for the model, short summary for the user), as for every tool."""
         start, shown = self._locate("." if path == "" else path)  # models often send "" for the whole folder

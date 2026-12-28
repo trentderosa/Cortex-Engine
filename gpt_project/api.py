@@ -53,6 +53,7 @@ from .core.config import (
     WEB_SEARCH_PROVIDER_PRIORITY,
 )
 from .core.llm_wrapper import IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper
+from .core.dependencies import Dependencies, read_dependencies
 from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
 from .core.local_agent import TOOL_TOKENS, build_messages, run_agent
@@ -61,6 +62,7 @@ from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_roo
 from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
 from .core.safe_logging import install_safe_exception_logging
+from .core.sandbox import Sandbox, SandboxError
 from .core.search_tool import (
     CompositeWebSearchTool,
     build_search_tool,
@@ -2465,7 +2467,7 @@ def _describe_local_folder(workspace_id: str) -> dict | None:
         problem = ""
     except WorkspaceError as exc:
         problem = str(exc)
-    return {"path": path, "problem": problem}
+    return {"path": path, "problem": problem, "sandbox": _local_store().get_sandbox(workspace_id) is not None}
 
 
 def _own_local_project(workspace_id: str, request: Request) -> None:
@@ -2484,6 +2486,8 @@ def attach_local_folder(workspace_id: str, body: LocalFolderRequest, request: Re
         root = resolve_root(body.path)
     except WorkspaceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if _local_store().get_folder(workspace_id) != str(root):
+        _remove_sandbox(workspace_id)
     _local_store().set_folder(workspace_id, str(root))
     return {"local_folder": _describe_local_folder(workspace_id)}
 
@@ -2493,7 +2497,79 @@ def detach_local_folder(workspace_id: str, request: Request) -> dict:
     """Cortex Engine forgets the folder. Nothing in it is touched."""
     _own_local_project(workspace_id, request)
     _local_store().set_folder(workspace_id, None)
+    _remove_sandbox(workspace_id)
     return {"local_folder": None}
+
+
+_installing = threading.Lock()
+
+
+def _remove_sandbox(workspace_id: str) -> None:
+    """Forget the project's installed packages and free their space."""
+    old = _local_store().get_sandbox(workspace_id)
+    _local_store().set_sandbox(workspace_id, None)
+    if old:
+        try:
+            Sandbox().remove(old["volume"])
+        except SandboxError as exc:
+            logger.warning("sandbox_volume_left volume=%s reason=%s", old["volume"], exc)
+
+
+def _sandbox_folder(workspace_id: str, request: Request) -> tuple[Workspace, Dependencies]:
+    _own_local_project(workspace_id, request)
+    path = _local_store().get_folder(workspace_id)
+    if not path:
+        raise HTTPException(status_code=409, detail="Attach a folder first.")
+    try:
+        folder = Workspace(path)
+        return folder, read_dependencies(folder)
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/workspaces/{workspace_id}/sandbox", dependencies=[Depends(_check_local_request)])
+def describe_sandbox(workspace_id: str, request: Request) -> dict:
+    """What setting up the sandbox would download. Nothing is downloaded or started by asking."""
+    _, wanted = _sandbox_folder(workspace_id, request)
+    current = _local_store().get_sandbox(workspace_id)
+    ready = "no" if not current else "yes" if current["fingerprint"] == wanted.fingerprint else "outdated"
+    return {"available": Sandbox().cli is not None, "ready": ready, "packages": wanted.describe()}
+
+
+class SandboxRequest(BaseModel):
+    fingerprint: str = Field(max_length=64)
+
+
+@app.post("/workspaces/{workspace_id}/sandbox", dependencies=[Depends(_check_local_request)])
+def set_up_sandbox(workspace_id: str, body: SandboxRequest, request: Request) -> dict:
+    """The only step that uses the internet. It downloads exactly the packages the user was shown."""
+    folder, wanted = _sandbox_folder(workspace_id, request)
+    if wanted.fingerprint != body.fingerprint:
+        raise HTTPException(status_code=409, detail="The project's packages have changed since they were shown. Look at the list again.")
+    if not _installing.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A sandbox is already being set up. Wait until it is done.")
+    try:
+        owner, known = _local_store().owner()
+        Sandbox().sweep(owner, known)
+        volume = Sandbox().set_up(wanted, owner)
+        root = str(folder.root)
+        if _local_store().get_folder(workspace_id) != root:  # the next sweep removes the volume if this doesn't
+            Sandbox().remove(volume)
+            raise SandboxError("Another folder was attached meanwhile, so nothing was kept.")
+        _remove_sandbox(workspace_id)
+        _local_store().set_sandbox(workspace_id, {"root": root, "volume": volume, "fingerprint": wanted.fingerprint})
+    except SandboxError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        _installing.release()
+    return {"local_folder": _describe_local_folder(workspace_id)}
+
+
+@app.delete("/workspaces/{workspace_id}/sandbox", dependencies=[Depends(_check_local_request)])
+def remove_sandbox(workspace_id: str, request: Request) -> dict:
+    _own_local_project(workspace_id, request)
+    _remove_sandbox(workspace_id)
+    return {"local_folder": _describe_local_folder(workspace_id)}
 
 
 _changing_files = threading.Lock()
@@ -2501,10 +2577,7 @@ _changing_files = threading.Lock()
 
 def _settle_interrupted(store: LocalStore, change: dict, undo: dict, decision: str) -> bool:
     """The app stopped while applying this change: an undo record is there, but the change is still pending. False: nothing was written."""
-    try:
-        now = Workspace(change["root"]).fingerprint(change["path"])
-    except WorkspaceError:
-        now = "unreadable"
+    now = Workspace(change["root"]).fingerprint(change["path"])  # if it can't be read now, the change stays open for a later try
     if now == undo["after"]:
         if decision == "reject":
             raise WorkspaceError("Cortex stopped right after writing this change, so it is already in the file. Approve it, then use Undo.")

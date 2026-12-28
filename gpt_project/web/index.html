@@ -726,6 +726,7 @@
     .project-instructions textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; resize: vertical; font-family: inherit; line-height: 1.4; }
     .project-instructions-status { font-size: 11px; color: var(--muted); }
     .local-folder-path { font-size: 11px; overflow-wrap: anywhere; color: var(--ink); }
+    .sandbox-packages { margin: 4px 0; padding-left: 16px; max-height: 160px; overflow: auto; font-size: 11px; overflow-wrap: anywhere; color: var(--ink); }
     .agent-steps { margin: 0 0 8px 0; font-size: 12px; color: var(--muted); }
     .agent-steps summary { cursor: pointer; font-weight: 700; }
     .agent-steps ul { list-style: none; margin: 6px 0 0 0; padding: 0; display: grid; gap: 3px; }
@@ -972,6 +973,17 @@
               <button id="detachFolderBtn" class="auth-secondary" type="button">Detach</button>
             </div>
             <div id="localFolderStatus" class="project-instructions-status" role="status"></div>
+            <div id="sandboxSection" style="display:none;margin-top:6px;">
+              <div id="sandboxText" class="local-folder-path"></div>
+              <ul id="sandboxPackages" class="sandbox-packages"></ul>
+              <div class="workspace-row">
+                <button id="showSandboxBtn" class="auth-secondary" type="button">Set up sandbox</button>
+                <button id="installSandboxBtn" class="auth-secondary" type="button">Download and install</button>
+                <button id="cancelSandboxBtn" class="auth-secondary" type="button">Cancel</button>
+                <button id="removeSandboxBtn" class="auth-secondary" type="button">Remove sandbox</button>
+              </div>
+              <div id="sandboxStatus" class="project-instructions-status" style="white-space:pre-wrap;overflow-wrap:anywhere;" role="status"></div>
+            </div>
           </details>
           <div class="knowledge-title" style="margin-top:6px;">Project Memory</div>
           <ul id="workspaceMemoryList" class="knowledge-list"></ul>
@@ -1223,12 +1235,80 @@
         shownFolderProjectId = project?.id || null;
         localFolderInputEl.value = "";
         localFolderStatusEl.textContent = "";
+        sandboxPlan = null;
+        sandboxStatusEl.textContent = "";
       }
       document.getElementById("localFolderTitle").textContent = folder ? "Local Folder (attached)" : "Local Folder";
       document.getElementById("localFolderPath").textContent = folder
         ? folder.path + (folder.problem ? ` \u2014 ${folder.problem}` : "")
         : "Let Cortex read a folder on this computer and suggest changes. Nothing is changed until you approve it.";
       document.getElementById("detachFolderBtn").style.display = folder ? "" : "none";
+      renderSandbox(folder);
+    }
+
+    // Commands run in a small Linux VM. Its packages are downloaded only after the user has seen the list.
+    const sandboxStatusEl = document.getElementById("sandboxStatus");
+    let sandboxPlan = null;
+    let sandboxBusy = false;
+
+    function renderSandbox(folder) {
+      const show = (id, visible) => { document.getElementById(id).style.display = visible ? "" : "none"; };
+      show("sandboxSection", !!folder);
+      const packages = sandboxPlan?.packages;
+      document.getElementById("sandboxText").textContent = packages
+        ? "These packages will be downloaded from the public Python and npm registries. Your code is not sent."
+        : folder?.sandbox
+          ? "Sandbox: ready. Commands run in a small Linux VM without internet, on a copy of the folder."
+          : "Sandbox: not set up. It lets Cortex run this project's tests in a small Linux VM, on a copy of the folder.";
+      const list = document.getElementById("sandboxPackages");
+      list.innerHTML = "";
+      const rows = packages ? [
+        ...packages.python.map(name => "Python: " + name),
+        ...packages.node.map(name => "npm: " + name),
+        ...packages.left_out.map(name => "Left out: " + name),
+      ] : [];
+      for (const row of rows) {
+        const item = document.createElement("li");
+        item.textContent = showHidden(row);
+        list.appendChild(item);
+      }
+      show("sandboxPackages", !!packages);
+      show("showSandboxBtn", !packages);
+      show("installSandboxBtn", !!packages);
+      show("cancelSandboxBtn", !!packages);
+      show("removeSandboxBtn", !packages && !!folder?.sandbox);
+      document.getElementById("showSandboxBtn").textContent = folder?.sandbox ? "Update sandbox" : "Set up sandbox";
+      for (const id of ["showSandboxBtn", "installSandboxBtn", "cancelSandboxBtn", "removeSandboxBtn"]) document.getElementById(id).disabled = sandboxBusy;
+    }
+
+    async function useSandbox(method, body, busyText, doneText) {
+      const projectId = activeProjectId;
+      if (sandboxBusy || !projectId || shownFolderProjectId !== projectId) return;
+      const render = () => { if (activeProjectId === projectId) renderSandbox(projects.find(p => p.id === projectId)?.local_folder); };
+      let status;
+      sandboxBusy = true;
+      sandboxStatusEl.textContent = busyText;
+      render();
+      try {
+        const res = await apiFetch(`/workspaces/${projectId}/sandbox`, body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method });
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+        if (method === "GET") {
+          if (!data.available) throw new Error("This needs Apple's container tool, which is not installed on this computer.");
+          if (activeProjectId === projectId) sandboxPlan = data;
+          status = data.ready === "yes" ? "Already installed and up to date." : data.ready === "outdated" ? "The project's packages have changed since the last setup." : "";
+        } else {
+          projects = projects.map(p => (p.id === projectId ? { ...p, ...data } : p));
+          if (activeProjectId === projectId) sandboxPlan = null;
+          status = doneText;
+        }
+      } catch (err) {
+        if (activeProjectId === projectId) sandboxPlan = null;
+        status = err.message;
+      }
+      sandboxBusy = false;
+      renderSandbox(projects.find(p => p.id === activeProjectId)?.local_folder);
+      if (activeProjectId === projectId) sandboxStatusEl.textContent = status;
     }
 
     async function saveLocalFolder(path) {
@@ -2409,6 +2489,15 @@
     projectSourcesOnlyEl.addEventListener("change", () => saveProjectSettings({ sources_only: projectSourcesOnlyEl.checked }));
     document.getElementById("saveInstructionsBtn").addEventListener("click", () => saveInstructions(projectInstructionsEl.value));
     document.getElementById("clearInstructionsBtn").addEventListener("click", () => saveInstructions(""));
+    document.getElementById("showSandboxBtn").addEventListener("click", () => useSandbox("GET", null, "Reading the project's package files..."));
+    document.getElementById("installSandboxBtn").addEventListener("click", () =>
+      useSandbox("POST", { fingerprint: sandboxPlan.packages.fingerprint }, "Downloading and installing. This can take a few minutes...", "The sandbox is ready."));
+    document.getElementById("removeSandboxBtn").addEventListener("click", () => useSandbox("DELETE", null, "Removing...", "Removed. The folder itself is unchanged."));
+    document.getElementById("cancelSandboxBtn").addEventListener("click", () => {
+      sandboxPlan = null;
+      sandboxStatusEl.textContent = "";
+      renderSandbox(projects.find(p => p.id === activeProjectId)?.local_folder);
+    });
     document.getElementById("attachFolderBtn").addEventListener("click", () => saveLocalFolder(localFolderInputEl.value));
     document.getElementById("detachFolderBtn").addEventListener("click", () => saveLocalFolder(null));
     renderSourcesOnly();
