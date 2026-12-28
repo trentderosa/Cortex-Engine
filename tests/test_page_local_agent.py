@@ -1,5 +1,6 @@
 """The local agent on the page: the folder setting, the steps, and the approval cards (see test_page_history.py)."""
 import json
+import threading
 
 import pytest
 
@@ -260,3 +261,87 @@ def test_a_command_that_can_not_run_explains_and_can_be_tried_again(command_page
     assert "could not start the command" in cards(page)[0] and page.run("chatEl.querySelector('.run').disabled") is False
     click(page, "reject")
     assert "Rejected. It was not run." in cards(page)[0] and "The command has run" not in page.chat
+
+
+# -- Stop -------------------------------------------------------------------------------------------
+
+BUTTONS = "[sendEl.style.display, stopEl.style.display, stopEl.textContent, stopEl.disabled]"
+IDLE = ["", "none", "Stop", False]
+
+
+def start(page, monkeypatch, *replies):  # noqa: F811
+    """Send a message and don't wait for the answer."""
+    monkeypatch.setattr(api.llm, "chat_tools", Script(*replies).chat_tools)
+    page.run("(promptEl.value = 'Fix it', formEl.fire('submit'), null)")
+    page.run("(async () => { while (!agentRun) await new Promise(r => setTimeout(r, 5)); })()")
+
+
+FINISH = "(async () => { while (sendEl.disabled) await new Promise(r => setTimeout(r, 5)); })()"
+
+
+def test_stop_ends_the_run_and_shows_what_was_done(agent_page, monkeypatch):
+    page = agent_page  # noqa: F811
+    asked, go_on = threading.Event(), threading.Event()
+
+    def reply():
+        asked.set()
+        go_on.wait(10)
+        return [call("read_file", path="calc.py")]
+
+    start(page, monkeypatch, [call("propose_file_edit", **EDIT)], reply)
+    assert asked.wait(10) and page.run(BUTTONS) == ["none", "", "Stop", False]
+    page.run("stopEl.click()")
+    assert page.run(BUTTONS) == ["none", "", "Stopping...", True]
+    go_on.set()
+    page.run(FINISH)
+    assert page.run(BUTTONS) == IDLE and "Stopped by you before I was done." in page.chat and "Read calc.py" not in page.chat
+    assert "Approve & Apply" in cards(page)[0]
+
+
+def test_stop_can_be_tried_again_when_it_fails(agent_page, monkeypatch):
+    page = agent_page  # noqa: F811
+    go_on = threading.Event()
+    start(page, monkeypatch, lambda: go_on.wait(10) and "Finished.")
+    page.run("(network.fail = (url) => (url.endsWith('/stop') ? 500 : 0))")
+    page.run("stopEl.click()")
+    assert page.run(BUTTONS) == ["none", "", "Stop", False] and "Could not stop the agent" in page.chat
+    page.run("(network.fail = null)")
+    go_on.set()
+    page.run(FINISH)
+    assert page.run(BUTTONS) == IDLE and "Finished." in page.chat
+
+
+# -- code in answers --------------------------------------------------------------------------------
+
+CODE = """def greet(name):
+    if name == "O'Brien" and 1 < 2:
+
+        return f'Hi & **bye** `{name}`'"""
+ESCAPED = CODE.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;").replace("'", "&#39;")
+BLOCK = f"<pre><code>{ESCAPED}</code></pre>"
+
+
+def shown(page, text):  # noqa: F811
+    return page.run(f"formatMessageText({json.dumps(text)})")
+
+
+def test_code_with_quotes_is_escaped_once_and_keeps_its_lines(page):  # noqa: F811
+    assert shown(page, f"It's here:\n\n```python\n{CODE}\n```\n- done") == f"<p>It&#39;s here:</p>{BLOCK}<ul><li>done</li></ul>"
+    assert shown(page, f"```\r\n{CODE}\r\n```".replace("\n", "\r\n").replace("\r\r", "\r")) == BLOCK
+    indented = "\n".join("   " + line if line else "" for line in f"```py\n{CODE}\n```".split("\n"))
+    assert shown(page, f"1. First\n{indented}\n2. Then") == f"<ol><li>First</li></ol>{BLOCK}<ol><li>Then</li></ol>"
+    assert shown(page, f"```python\n{CODE}\n```\nand\n```\n{CODE}\n```") == f"{BLOCK}<p>and</p>{BLOCK}"
+
+
+def test_unusual_fences(page):  # noqa: F811
+    assert shown(page, f"```python\n{CODE}") == BLOCK  # still being written
+    assert shown(page, "```\n    x = 1\n```") == "<pre><code>    x = 1</code></pre>"
+    assert shown(page, "````md\n```\nx\n```\n````") == "<pre><code>```\nx\n```</code></pre>"
+    assert shown(page, "Run: ```a 'b'``` now") == "<p>Run:</p><pre><code>a &#39;b&#39;</code></pre><p>now</p>"
+    assert shown(page, "Like: ```python\nx = 'y'\n```\nend") == "<p>Like:</p><pre><code>x = &#39;y&#39;</code></pre><p>end</p>"
+    assert shown(page, "Use `it's` and **\"this\"**") == "<p>Use <code>it&#39;s</code> and <strong>&quot;this&quot;</strong></p>"
+
+
+def test_html_in_an_answer_is_text(page):  # noqa: F811
+    bad = "<pre><code><img src=x onerror=alert(1)></code></pre>"
+    assert "<img" not in shown(page, bad) and "<img" not in shown(page, f"```\n{bad}\n```") and "<img" not in shown(page, f"```{bad}\nx\n```")

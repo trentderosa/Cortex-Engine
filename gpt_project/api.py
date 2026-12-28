@@ -3,6 +3,7 @@ import os
 import re
 import time
 import threading
+import uuid
 import base64
 import mimetypes
 import json
@@ -64,6 +65,7 @@ from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
 from .core.safe_logging import install_safe_exception_logging
 from .core.sandbox import Sandbox, SandboxError
+from .core.stop_signal import StopSignal
 from .core.search_tool import (
     CompositeWebSearchTool,
     build_search_tool,
@@ -969,7 +971,8 @@ def _open_local_folder(
 
 
 def _ask_local_agent(
-    folder: Workspace, conversation_id: str, workspace: dict, history: list[dict], memory_context: str, files_text: str, question: str, model: str
+    folder: Workspace, conversation_id: str, workspace: dict, history: list[dict], memory_context: str, files_text: str, question: str, model: str,
+    signal: StopSignal | None = None,
 ) -> Generator[tuple[str, object], None, None]:
     store = _local_store()
     runner = _command_runner(folder, str(workspace["id"]), conversation_id)
@@ -983,7 +986,7 @@ def _ask_local_agent(
         earlier_commands=store.list_commands(conversation_id),
         can_run=runner is not None,
     )
-    return run_agent(llm, folder, messages, model, runner)
+    return run_agent(llm, folder, messages, model, runner, signal)
 
 
 def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) -> CommandRunner | None:
@@ -1996,6 +1999,7 @@ def _learn_from_turn(
     question: str,
     answer: str,
     model: str,
+    with_title: bool = True,
 ) -> None:
     """Update memory and the chat's title. The turn is already saved, so a failure here must not cost the user the reply."""
     try:
@@ -2018,7 +2022,7 @@ def _learn_from_turn(
                 question=question,
                 answer=answer,
             )
-        if len(storage.get_messages(conversation_id, limit=3)) == 2:
+        if with_title and len(storage.get_messages(conversation_id, limit=3)) == 2:  # asking the model for one takes time
             title = _generate_title(question, answer, model=model)
             if title:
                 storage.set_conversation_title(conversation_id, title)
@@ -2271,7 +2275,10 @@ def chat_stream(chat_request: ChatRequest, request: Request):
     chat_request.conversation_id = conversation_id
     chat_request.workspace_id = workspace["id"] if workspace else chat_request.workspace_id
     def event_gen():
-        yield f"event: meta\ndata: {json.dumps({'conversation_id': conversation_id})}\n\n"
+        run_id, signal = uuid.uuid4().hex, StopSignal()
+        meta = {"conversation_id": conversation_id}
+        if folder:
+            meta.update(workspace_id=str(workspace["id"]), run_id=run_id)  # what the Stop button needs
         final_answer = ""
         final_hits = []
         final_web_results = []
@@ -2279,8 +2286,11 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         sent_content = False
         agent = None
         try:
+            if folder:
+                _agent_runs[run_id] = (str(workspace["id"]), signal)
+            yield f"event: meta\ndata: {json.dumps(meta)}\n\n"
             for event_type, event_data in _ask_local_agent(
-                folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model
+                folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, signal
             ) if folder else chat_service.ask_stream(
                 question=sanitized_message,
                 history=history,
@@ -2320,6 +2330,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             logger.error("chat_stream_failure type=%s partial=%s", type(exc).__name__, sent_content)
             yield _sse_error(GENERIC_SERVER_ERROR, 503, sent_content)
             return
+        finally:
+            _agent_runs.pop(run_id, None)
         citations = find_citations(final_answer, files.passages)
         try:
             turn = storage.add_turn(
@@ -2329,7 +2341,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
             yield _sse_error(SAVE_FAILED, 503, sent_content)
             return
-        _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, final_answer, active_model)
+        _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, final_answer, active_model, with_title=not (agent and agent["stopped"]))
         source_rows = [
             {"source": source, "score": round(score, 3), "preview": text[:180]}
             for score, source, text in final_hits
@@ -2600,6 +2612,20 @@ def remove_sandbox(workspace_id: str, request: Request) -> dict:
     _own_local_project(workspace_id, request)
     _remove_sandbox(workspace_id)
     return {"local_folder": _describe_local_folder(workspace_id)}
+
+
+_agent_runs: dict[str, tuple[str, StopSignal]] = {}  # the agent turns that are being answered now, by run id: (project, signal)
+
+
+@app.post("/workspaces/{workspace_id}/runs/{run_id}/stop", dependencies=[Depends(_check_local_request)])
+def stop_agent_run(workspace_id: str, run_id: str, request: Request) -> dict:
+    """Ends an agent turn, with whatever it waits for. Its stream then finishes normally, with what was done so far."""
+    _own_local_project(workspace_id, request)
+    owner, signal = _agent_runs.get(run_id, (None, None))
+    if not signal or owner != workspace_id:
+        raise HTTPException(status_code=404, detail="This run has already ended.")
+    signal.stop()
+    return {"stopping": True}
 
 
 _running_commands: set[int] = set()  # only here and not in the database: after a crash a command simply waits again

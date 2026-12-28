@@ -463,7 +463,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   secrets are never listed, read, searched or written, also through links or other spellings: `.env*`, keys, `credentials*`, all of `.git`
   (not just its config: hooks run code) and more in `_SENSITIVE_FILES`. The home folder, system folders and `~/.anything` can't be attached.
   The folder's true spelling is asked from macOS first: `/users/me` opens `/Users/me` and passed the checks as text (found in review).
-- **Loop:** at most 8 tool calls per message. The same call failing twice ends it. Then the model gets one last turn without tools to answer.
+- **Loop:** at most 25 tool calls per message (8 until section 0.16). The same call failing twice ends it. Then the model gets one last turn without tools to answer.
   One empty or unreadable reply is retried. Old tool results are dropped when the context window fills up.
 - **Changes:** an edit replaces text that must appear exactly once, checked when proposed and again when applied. If it no longer matches,
   nothing is written and the card stays open. A change belongs to the folder it was proposed for. Answer, steps and changes are saved
@@ -504,7 +504,7 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
   (`POST /workspaces/{id}/commands/{id}/run|always|reject`). After it ran, the page sends "The command has run ... Continue with its result."
   as an ordinary message, and the output is part of the next prompt.
 - The allowlist holds exact argument lists per project. It is listed in the project panel with a Remove button
-  (`DELETE /workspaces/{id}/allowed-commands`) and cleared when another folder is attached. At most 3 commands per message.
+  (`DELETE /workspaces/{id}/allowed-commands`) and cleared when another folder is attached. At most 6 commands per message (3 until section 0.16).
 - Changes that wait for approval are applied to the copy first, so a fix can be tested before it is approved. Of two for the same place only
   the newer counts, and what was not included is reported. So "always allow" approves the command, not the code: an allowed `pytest` also runs
   proposed code that nobody has approved yet, in the sandbox.
@@ -544,6 +544,27 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 - Worth knowing: a missing command gives exit code 133 and a Swift stack trace. If Cortex dies, the VM runs on, so an inner `timeout` is needed too.
   File permissions don't protect the source inside the VM: a mode-600 file was readable, so the copy must leave secrets out.
 - Packages installed into a labelled volume could be read by two offline runs at once, and not written.
+
+## 0.16 Local Cortex: longer turns, Stop, one-call project map, code blocks (2026-12-28, branch `feat/local-agent-reliability`)
+
+- **Limits:** 25 tool calls (was 8) and 6 commands (was 3) per message. The same call failing twice still ends the turn. One empty or
+  unreadable reply is now retried after each successful round, not once per turn.
+- **Stop:** while the agent works, Send becomes Stop. The `meta` event of `/chat/stream` carries a `run_id` for turns with a folder, and
+  `POST /workspaces/{id}/runs/{run_id}/stop` ends that run (same checks as the other folder endpoints, so 403 in hosted mode).
+  `core/stop_signal.py` closes the connection to Ollama, also while it still reads the prompt, and kills the VM, also while it is still
+  starting. The turn is then saved like any other: "Stopped by you", with its steps and proposed changes. It gets no generated title,
+  because that would be one more wait for the model.
+- **Ollama connections are no longer kept alive:** each request opens its own, so Stop always knows which socket to close.
+- **`list_files`** shows an indented tree: `recursive` (default true), `max_depth` (default 3, at most 10), 400 entries, and at most 50
+  files per folder so that one folder of data can't push out the rest. What was left out is always said. Secrets and generated folders
+  are skipped as before.
+- **Code blocks in chat:** the page turned a fenced block into HTML and then split that at line breaks, so every block of more than one line was
+  escaped twice (`<pre><code>python`, `&#39;`). Code is now taken out first. This also closed a hole: an answer with a one-line
+  `<pre><code>...</code></pre>` was put into the page as real HTML. The language name after the fence is no longer shown as code.
+- **Live check:** `scripts/live_reliability_check.py [runs]` (real model and VM): add 3 tests to a project with several folders and run them in one turn, a
+  turn of more than 8 steps, and Stop while the model writes and while a command runs. `pytest -q` is allowed beforehand there: **a command that still needs
+  approval ends the turn, as before**, so one turn is only possible with allowed commands.
+- **Limits:** Stop does not cover a command started from its approval card ("Run once"); that ends by itself after its time limit.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -597,13 +618,16 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Ideas: other languages, Poetry and npm
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Ideas: Stop on
+   a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
 8. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-28 (w)**: Agent turns of up to 25 steps, a Stop button, `list_files` as a tree, and code blocks that render correctly.
+  Suite **1,276 passed** (SQLite; Postgres in CI). Live: `live_reliability_check.py 4` 7 of 7, `live_agent_commands_check.py 6` 6 of 6. See section 0.16.
 - **2026-12-27 (v)**: The agent can run commands in the sandbox, with approval and an allowlist. Phase 2 is complete. Suite **1,255 passed**
   (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (u)**: Sandbox for commands (Apple `container`) and "Set up sandbox". Suite **1,211 passed** (SQLite and Postgres). See section 0.15.

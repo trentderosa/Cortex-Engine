@@ -30,7 +30,9 @@ MAX_FILE_BYTES = 1_000_000
 MAX_READ_LINES = 400
 MAX_READ_CHARS = 16_000
 MAX_LINE_CHARS = 1_000
-MAX_LISTED = 200
+MAX_LISTED = 400
+MAX_LISTED_PER_FOLDER = 50  # files, in a tree: one folder full of data must not push the others out
+MAX_DEPTH = 10
 MAX_MATCHES = 50
 MAX_SNIPPET_CHARS = 200
 MAX_SCANNED = 20_000  # directory entries per call
@@ -222,25 +224,32 @@ class Workspace:
         except ValueError as exc:
             raise WorkspaceError(f"'{shown}' is not a UTF-8 text file.") from exc
 
-    def _walk(self, start: Path, limit: int | None = MAX_SCANNED):
-        """(entry, is_dir) of everything below start that may be shown, folders nearest to it first. Links are not followed."""
-        waiting, scanned = deque([start]), 0
+    def _walk(self, start: Path, limit: int | None = MAX_SCANNED, depth: int | None = None, cut: list | None = None):
+        """(entry, is_dir) of everything below start that may be shown, folders nearest to it first. Links are not followed.
+
+        depth: how many levels of folders to open, start included. cut: gets an entry if the limit ended the walk early.
+        """
+        waiting, scanned = deque([(start, 1)]), 0
         while waiting:
+            folder, level = waiting.popleft()
             try:
-                with os.scandir(waiting.popleft()) as found:
+                with os.scandir(folder) as found:
                     entries = sorted(found, key=lambda e: e.name)
             except OSError:
                 continue
             for entry in entries:
                 scanned += 1
                 if limit is not None and scanned > limit:
+                    if cut is not None:
+                        cut.append(True)
                     return
                 if entry.is_symlink() or is_sensitive([entry.name]):
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     if entry.name in SKIPPED_DIRS:
                         continue
-                    waiting.append(Path(entry.path))
+                    if depth is None or level < depth:
+                        waiting.append((Path(entry.path), level + 1))
                     yield entry, True
                 elif entry.is_file(follow_symlinks=False):
                     yield entry, False
@@ -286,24 +295,59 @@ class Workspace:
     def read_text(self, path: str) -> str:
         return self._read(*self._locate(path))
 
-    def list_files(self, path: str = ".") -> tuple[str, str]:
+    def list_files(self, path: str = ".", recursive: bool = True, max_depth: int = 3) -> tuple[str, str]:
         """(text for the model, short summary for the user), as for every tool."""
+        if max_depth < 1:
+            raise WorkspaceError("max_depth must be 1 or more.")
+        depth = min(max_depth, MAX_DEPTH) if recursive else 1
         start, shown = self._locate("." if path == "" else path)  # models often send "" for the whole folder
         if not start.exists():
             raise WorkspaceError(f"'{shown}' doesn't exist. Use list_files with path '.' to see what is there.")
         if not start.is_dir():
             raise WorkspaceError(f"'{shown}' is a file. Use read_file.")
-        rows: list[str] = []
-        more = False
-        for entry, is_dir in self._walk(start):
-            if len(rows) == MAX_LISTED:
+        inside: dict[str, list[tuple[str, bool]]] = {}  # what to show, by folder
+        files: dict[str, int] = {}
+        listed, more = 0, False
+        cut: list[bool] = []
+        for entry, is_dir in self._walk(start, MAX_SCANNED, depth, cut):
+            parent = os.path.dirname(entry.path)
+            if not is_dir:
+                files[parent] = files.get(parent, 0) + 1
+                if depth > 1 and files[parent] > MAX_LISTED_PER_FOLDER:
+                    continue
+            if listed == MAX_LISTED:
                 more = True
                 break
-            rows.append(Path(entry.path).relative_to(self.root).as_posix() + ("/" if is_dir else ""))
-        text = "\n".join(sorted(rows)) or "(no files to show)"
+            listed += 1
+            inside.setdefault(parent, []).append((entry.name, is_dir))
+
+        rows: list[str] = []
+        closed = False
+
+        def show(folder: str, level: int) -> None:
+            nonlocal closed
+            for name, is_dir in inside.get(folder, []):
+                unopened = is_dir and level == depth
+                closed = closed or unopened
+                rows.append("  " * (level - 1) + name + ("/" if is_dir else "") + (" ..." if unopened else ""))
+                if is_dir:
+                    show(os.path.join(folder, name), level + 1)
+            hidden = files.get(folder, 0) - MAX_LISTED_PER_FOLDER if depth > 1 else 0
+            if hidden > 0:
+                rows.append("  " * (level - 1) + f"[and {hidden} more files. Use recursive=false on this folder to see them.]")
+
+        show(str(start), 1)
+        partial = more or cut or any(count > MAX_LISTED_PER_FOLDER for count in files.values() if depth > 1)
+        text = "\n".join(rows) or "(no files to show)"
+        if shown != "." and rows:
+            text = f"Inside {shown}/:\n{text}"
+        if closed:
+            text += "\n[Folders marked ... were not opened. List one of them to look inside.]"
         if more:
             text += f"\n[Only the first {MAX_LISTED} are shown. List a subfolder to see more of it.]"
-        return text, f"{len(rows)}{'+' if more else ''} items"
+        elif cut:
+            text += "\n[This folder is very large, so some of it is missing here. List a subfolder to see more of it.]"
+        return text, f"{listed}{'+' if partial else ''} items"
 
     def read_file(self, path: str, start_line: int = 1, end_line: int = 200) -> tuple[str, str]:
         resolved, shown = self._locate(path)

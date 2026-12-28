@@ -16,11 +16,12 @@ from .local_commands import Command, CommandRunner, limit_seconds, read_argv, re
 from .local_workspace import Change, Workspace, WorkspaceError
 from .sandbox import SandboxError
 from .sources_only import instructions_block
+from .stop_signal import Stopped, StopSignal
 
 logger = logging.getLogger("trent_gpt_api")
 
-MAX_STEPS = 8
-MAX_COMMANDS = 3  # per message
+MAX_STEPS = 25  # tool calls per message
+MAX_COMMANDS = 6  # per message
 MAX_COMMAND_OUTPUT_CHARS = 8000  # that the model gets to see
 MAX_OUTPUT_TOKENS = 6000
 MIN_CONTEXT_TOKENS = 16_384
@@ -32,7 +33,8 @@ You can use these tools:
 - propose_file_edit and propose_new_file SUGGEST a change. Nothing is written until the user approves it.
 
 How to work:
-1. You have at most 8 tool calls for each message, so use as few as you need. You may call several tools at once.
+1. If you don't know the project yet, call list_files once: it shows the folder as a tree. You have at most {steps} tool calls for each message, so use as few
+   as you need. You may call several tools at once.
 2. Read the part of a file you want to change before you propose an edit. Copy old_text exactly from read_file, with its
    indentation and without the line number and tab in front. Include enough lines to make it unique.
 3. Propose the smallest change that solves the problem, with one call for each separate place. Don't change unrelated code.
@@ -62,7 +64,16 @@ def _tool(name: str, description: str, required: dict[str, str], optional: dict[
 
 _FOLDER = ("string", "Folder relative to the project folder. Default: the whole project folder.")
 TOOLS = [
-    _tool("list_files", "List the files and folders inside a folder, including subfolders.", {}, {"path": _FOLDER}),
+    _tool(
+        "list_files",
+        "Show the files and folders inside a folder as an indented tree. One call without arguments maps the whole project.",
+        {},
+        {
+            "path": _FOLDER,
+            "recursive": ("boolean", "Include subfolders. Default true."),
+            "max_depth": ("integer", "How many levels of folders to open. Default 3."),
+        },
+    ),
     _tool(
         "read_file",
         "Read part of a text file. Each line is returned as its number, a tab, and the text.",
@@ -132,7 +143,7 @@ def build_messages(
     can_run: bool = False,
 ) -> list[dict]:
     """context: project memory, uploaded files and the like. earlier_...: what this chat proposed before, and what became of it."""
-    system = f"{AGENT_PROMPT.replace('{commands}', _COMMANDS if can_run else _NO_COMMANDS)}\n\nThe project folder is called '{folder_name}'. Paths are relative to it and don't start with its name." + instructions_block(instructions)
+    system = f"{AGENT_PROMPT.replace('{steps}', str(MAX_STEPS)).replace('{commands}', _COMMANDS if can_run else _NO_COMMANDS)}\n\nThe project folder is called '{folder_name}'. Paths are relative to it and don't start with its name." + instructions_block(instructions)
     changes = ""
     if earlier_changes:
         state = {"applied": "approved and written to the file", "rejected": "rejected by the user", "undone": "approved, then undone by the user", "unclear": "interrupted while being applied, so it may or may not be in the file", "pending": "still waiting for approval"}
@@ -244,6 +255,8 @@ def _run_tool(
             text, step["summary"] = _propose(workspace, name, arguments, proposed, runner is not None)
         else:
             text, step["summary"] = getattr(workspace, name)(**arguments)
+    except Stopped:
+        text, step["ok"], step["summary"] = "Stopped.", False, "stopped before it was done"
     except (WorkspaceError, SandboxError) as exc:
         text, step["ok"], step["summary"] = f"Error: {exc}", False, str(exc)[:300]
     except Exception as exc:
@@ -277,12 +290,21 @@ def _valid_calls(calls: list) -> list[dict]:
 
 
 def run_agent(
-    llm, workspace: Workspace, messages: list[dict], model: str | None = None, runner: CommandRunner | None = None
+    llm,
+    workspace: Workspace,
+    messages: list[dict],
+    model: str | None = None,
+    runner: CommandRunner | None = None,
+    signal: StopSignal | None = None,
 ) -> Generator[tuple[str, object], None, None]:
-    """Yields ("token", text), ("step", step) and at the end ("done", {answer, steps, changes, commands}).
+    """Yields ("token", text), ("step", step) and at the end ("done", {answer, steps, changes, commands, stopped}).
 
     Text before a step is the model thinking aloud and not part of the answer.
+    signal: when the user stops the turn, it still ends with "done", with "stopped" set and everything it did so far.
     """
+    signal = signal or StopSignal()
+    if runner:
+        runner.stop = signal
     context = llm.settings.ollama_num_ctx
     if context < MIN_CONTEXT_TOKENS:
         raise LLMError(f"Working in a folder needs OLLAMA_NUM_CTX to be at least {MIN_CONTEXT_TOKENS}.")
@@ -296,71 +318,86 @@ def run_agent(
     used = 0
     stop = ""
     retried = False
-    while True:
-        _fit(messages, budget)
-        content, calls, reason, broken = "", [], "", False
-        try:
-            for kind, data in llm.chat_tools(messages, [] if stop else tools, max_output, model):
-                if kind == "content":
-                    content += data
-                    yield "token", data
-                elif kind == "calls":
-                    calls += _valid_calls(data)
-                else:
-                    reason = data
-        except LLMError as exc:
-            if type(exc) is not LLMError or retried or stop:
-                raise
-            broken = True  # Ollama answers with an error when it can't parse the model's tool call
-        if stop:
-            calls = []
-        content = _RAW_CALL.sub("", content).strip()
-        if not calls:
-            if content and not broken:
-                if reason == "length":
-                    content += "\n\n(This answer was cut off because it became too long.)"
-                break
-            if stop or retried:
-                if not steps:
-                    raise LLMEmptyResponse()
-                content = "I stopped before I could finish an answer. The steps I took are listed with this message."
-                if stop == "approval":
-                    content = "I would like to run the command below. I continue when you have run it."
-                if proposed:
-                    content += " The changes I proposed so far are below, waiting for your approval."
-                break
-            retried = True
-            messages.append({"role": "user", "content": "[Cortex Engine: your last reply was empty, cut off or not a valid tool call. "
-                             "Try once more. If a proposed change was too long, make it smaller.]"})  # fmt: skip
-            continue
+    content = ""
+    stopped = False
+    try:
+        while True:
+            _fit(messages, budget)
+            content, calls, reason, broken = "", [], "", False
+            try:
+                for kind, data in llm.chat_tools(messages, [] if stop else tools, max_output, model, signal):
+                    signal.check()
+                    if kind == "content":
+                        content += data
+                        yield "token", data
+                    elif kind == "calls":
+                        calls += _valid_calls(data)
+                    else:
+                        reason = data
+            except LLMError as exc:
+                signal.check()  # stopping closes the connection
+                if type(exc) is not LLMError or retried or stop:
+                    raise
+                broken = True  # Ollama answers with an error when it can't parse the model's tool call
+            if stop:
+                calls = []
+            content = _RAW_CALL.sub("", content).strip()
+            if not calls:
+                if content and not broken:
+                    if reason == "length":
+                        content += "\n\n(This answer was cut off because it became too long.)"
+                    break
+                if stop or retried:
+                    if not steps:
+                        raise LLMEmptyResponse()
+                    content = "I stopped before I could finish an answer. The steps I took are listed with this message."
+                    if stop == "approval":
+                        content = "I would like to run the command below. I continue when you have run it."
+                    if proposed:
+                        content += " The changes I proposed so far are below, waiting for your approval."
+                    break
+                retried = True
+                messages.append({"role": "user", "content": "[Cortex Engine: your last reply was empty, cut off or not a valid tool call. "
+                                 "Try once more. If a proposed change was too long, make it smaller.]"})  # fmt: skip
+                continue
 
-        messages.append({"role": "assistant", "content": content, "tool_calls": calls})
-        for call in calls:
-            name, raw = call["function"]["name"], call["function"].get("arguments")
+            messages.append({"role": "assistant", "content": content, "tool_calls": calls})
+            content, retried = "", False
+            for call in calls:
+                name, raw = call["function"]["name"], call["function"].get("arguments")
+                if not stop and used == MAX_STEPS:
+                    stop = "limit"
+                if stop:
+                    text = "Not run."
+                else:
+                    used += 1
+                    text, step = _run_tool(workspace, name, raw, proposed, runner, commands)
+                    steps.append(step)
+                    yield "step", step
+                    signal.check()
+                    if not step["ok"]:
+                        key = json.dumps([name, raw], sort_keys=True, default=str)
+                        if key in failed:
+                            stop = "repeat"
+                        failed.add(key)
+                    elif commands and not commands[-1].result:
+                        stop = "approval"  # its output decides what comes next
+                messages.append({"role": "tool", "tool_name": name, "content": text, **({"tool_call_id": call["id"]} if call.get("id") else {})})
             if not stop and used == MAX_STEPS:
                 stop = "limit"
-            if stop:
-                text = "Not run."
-            else:
-                used += 1
-                text, step = _run_tool(workspace, name, raw, proposed, runner, commands)
-                steps.append(step)
-                yield "step", step
-                if not step["ok"]:
-                    key = json.dumps([name, raw], sort_keys=True, default=str)
-                    if key in failed:
-                        stop = "repeat"
-                    failed.add(key)
-                elif commands and not commands[-1].result:
-                    stop = "approval"  # its output decides what comes next
-            messages.append({"role": "tool", "tool_name": name, "content": text, **({"tool_call_id": call["id"]} if call.get("id") else {})})
-        if not stop and used == MAX_STEPS:
-            stop = "limit"
-        if stop == "approval":
-            messages.append({"role": "user", "content": _WAIT})
-        elif stop:
-            why, summary = _STOPS[stop]
-            messages.append({"role": "user", "content": _FINISH.format(why=why)})
-            steps.append({"tool": "stop", "target": "", "ok": False, "summary": summary})
-            yield "step", steps[-1]
-    yield "done", {"answer": content, "steps": steps, "changes": proposed, "commands": commands}
+            if stop == "approval":
+                messages.append({"role": "user", "content": _WAIT})
+            elif stop:
+                why, summary = _STOPS[stop]
+                messages.append({"role": "user", "content": _FINISH.format(why=why)})
+                steps.append({"tool": "stop", "target": "", "ok": False, "summary": summary})
+                yield "step", steps[-1]
+    except Stopped:
+        stopped = True
+        note = "Stopped by you before I was done."
+        if proposed:
+            note += " The changes I proposed so far are below, waiting for your approval."
+        content = "\n\n".join(filter(None, [note, _RAW_CALL.sub("", content).strip()]))
+        steps.append({"tool": "stop", "target": "", "ok": False, "summary": "Stopped by you"})
+        yield "step", steps[-1]
+    yield "done", {"answer": content, "steps": steps, "changes": proposed, "commands": commands, "stopped": stopped}

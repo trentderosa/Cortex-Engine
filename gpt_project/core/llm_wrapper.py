@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import time
 from typing import Generator, Protocol
 
@@ -20,6 +21,7 @@ import httpx
 
 from . import config
 from .config import OLLAMA_DEFAULT_MODEL, LLMConfigError, LLMSettings, is_cloud_model_name
+from .stop_signal import StopSignal
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +123,8 @@ class OllamaBackend:
             timeout=httpx.Timeout(settings.ollama_timeout, connect=5.0),
             trust_env=False,
             follow_redirects=False,
+            # A new connection for each request, so that _stream always sees the socket it may have to close.
+            limits=httpx.Limits(max_keepalive_connections=0),
             transport=transport,
         )
         self._verified_models: set[str] = set()
@@ -236,11 +240,12 @@ class OllamaBackend:
             raise LLMEmptyResponse()
 
     def chat_tools(
-        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None
+        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None, stop: StopSignal | None = None
     ) -> Generator[tuple[str, object], None, None]:
         """One round with native tool calling: ("content", text) as it is written, ("calls", list), then ("done", why it ended).
 
         Unlike chat_stream, an empty reply is not an error here. The caller decides what to do about it.
+        stop closes the connection, also while Ollama still reads the prompt. That ends its work, and is an LLMError here.
         """
         model = model or self._settings.model
         self._ensure_model(model)
@@ -249,7 +254,7 @@ class OllamaBackend:
             payload["tools"] = tools
         reason = ""
         try:
-            for obj in self._stream(payload, model):
+            for obj in self._stream(payload, model, stop):
                 message = obj.get("message")
                 if isinstance(message, dict):
                     if message.get("content"):
@@ -263,10 +268,26 @@ class OllamaBackend:
             raise
         yield "done", reason
 
-    def _stream(self, payload: dict, model: str) -> Generator[dict, None, None]:
+    def _stream(self, payload: dict, model: str, stop: StopSignal | None = None) -> Generator[dict, None, None]:
         """The objects of one streamed reply, up to and including the final one."""
+        stop = stop or StopSignal()
+        connections = []
+
+        def disconnect() -> None:
+            for connection in connections:
+                try:
+                    connection.get_extra_info("socket").shutdown(socket.SHUT_RDWR)  # unlike close(), this wakes a waiting read
+                except OSError:
+                    pass  # already closed
+
+        def trace(event: str, info: dict) -> None:
+            if event == "connection.connect_tcp.complete":
+                connections.append(info["return_value"])
+                if stop.is_set():
+                    disconnect()
+
         try:
-            with self._client.stream("POST", "/api/chat", json=payload) as resp:
+            with stop.on_stop(disconnect), self._client.stream("POST", "/api/chat", json=payload, extensions={"trace": trace}) as resp:
                 if resp.status_code != 200:
                     resp.read()
                     self._raise_for_status(resp, model)
@@ -493,12 +514,12 @@ class LLMWrapper:
         yield from self._backend.chat_stream(messages, temperature, max_tokens, model or self.model)
 
     def chat_tools(
-        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None
+        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None, stop: StopSignal | None = None
     ) -> Generator[tuple[str, object], None, None]:
         """Local-only: the tools read files of this machine, so their results may never go to a hosted model."""
         if not self.settings.local_only or not isinstance(self._backend, OllamaBackend):
             raise LLMUnsupported("The local agent works only with a local model.")
-        yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model)
+        yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model, stop)
 
     def analyze_image(self, image_data_url: str, instruction: str | None = None) -> str:
         return self._backend.analyze_image(image_data_url, instruction, self.model)
