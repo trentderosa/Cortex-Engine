@@ -57,7 +57,7 @@ def is_cloud_model_name(model: str) -> bool:
     return tag == "cloud" or tag.endswith("-cloud") or name.endswith("-cloud")
 
 
-def _is_loopback_host(host: str | None) -> bool:
+def is_loopback_host(host: str | None) -> bool:
     if not host:
         return False
     if host.lower() == "localhost":
@@ -118,7 +118,7 @@ def resolve_llm_settings(env: Mapping[str, str]) -> LLMSettings:
         raise LLMConfigError(
             "OLLAMA_BASE_URL must be scheme://host:port only (no credentials, path, query or fragment)."
         )
-    if local_only and not _is_loopback_host(parsed.hostname):
+    if local_only and not is_loopback_host(parsed.hostname):
         raise LLMConfigError(
             f"OLLAMA_BASE_URL must point at this machine (localhost/127.0.0.1/::1) when LOCAL_ONLY=true, "
             f"got {base_url!r}."

@@ -8,6 +8,7 @@ import secrets
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter
+from typing import Callable
 
 from .database import TIMESTAMP_FORMAT, open_database, utc_timestamp
 from .documents import Chunk, chunk_document
@@ -362,14 +363,24 @@ class ChatStorage:
             return self._add_message(conn, conversation_id, role, content, citations)
 
     def add_turn(
-        self, conversation_id: str, question: str, answer: str, citations: list[dict] | None = None, sources_only: bool = False
+        self,
+        conversation_id: str,
+        question: str,
+        answer: str,
+        citations: list[dict] | None = None,
+        sources_only: bool = False,
+        also: Callable | None = None,
     ) -> tuple[int, int]:
-        """Save a question and its answer together, or neither. Returns both message ids."""
+        """Save a question and its answer together, or neither. Returns both message ids.
+
+        also(conn, answer's id) saves whatever else belongs to the turn, in the same transaction.
+        """
         with self._connect() as conn:
-            return (
-                self._add_message(conn, conversation_id, "user", question),
-                self._add_message(conn, conversation_id, "assistant", answer, citations, sources_only),
-            )
+            question_id = self._add_message(conn, conversation_id, "user", question)
+            answer_id = self._add_message(conn, conversation_id, "assistant", answer, citations, sources_only)
+            if also:
+                also(conn, answer_id)
+            return question_id, answer_id
 
     def get_cited_messages(self, conversation_id: str) -> list[dict]:
         """Messages for display, with ids and citations. get_messages() is what goes to the model."""

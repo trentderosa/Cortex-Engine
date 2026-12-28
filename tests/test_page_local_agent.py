@@ -1,0 +1,159 @@
+"""The local agent on the page: the folder setting, the steps, and the approval cards (see test_page_history.py)."""
+import json
+
+import pytest
+
+from gpt_project import api
+from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
+from tests.test_local_agent import BUGGY, EDIT, Script, call
+from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401
+
+SECTION = "byId('localFolderSection').style.display"
+PATH = "byId('localFolderPath').textContent"
+BADGE = "headerWorkspaceBadgeEl.textContent"
+
+
+@pytest.fixture
+def local_only():
+    return True
+
+
+@pytest.fixture
+def folder(tmp_path):
+    root = (tmp_path / "calc-project").resolve()
+    root.mkdir()
+    (root / "calc.py").write_text(BUGGY)
+    return root
+
+
+@pytest.fixture
+def agent_page(page, folder):  # noqa: F811
+    page.run("createProject('Calc')")
+    attach(page, folder)
+    return page
+
+
+def attach(page, path):  # noqa: F811
+    page.run(f"(localFolderInputEl.value = {json.dumps(str(path))}, byId('attachFolderBtn').click())")
+
+
+def ask(page, monkeypatch, *replies):  # noqa: F811
+    monkeypatch.setattr(api.llm, "chat_tools", Script(*replies).chat_tools)
+    page.send("Fix it")
+
+
+def cards(page):  # noqa: F811
+    return page.run("chatEl.querySelectorAll('.change-card').map(c => c.textContent)")
+
+
+def click(page, button, card=0):  # noqa: F811
+    page.run(f"chatEl.querySelectorAll('.change-card')[{card}].querySelector('.{button}').click()")
+
+
+def test_a_folder_is_attached_shown_and_detached(agent_page, folder):
+    page = agent_page  # noqa: F811
+    project = page.run("activeProjectId")
+    assert api._local_store().get_folder(project) == str(folder)
+    assert page.run(f"[{SECTION}, {PATH}, {BADGE}]") == ["", str(folder), "Project: Calc · Folder: calc-project"]
+    attach(page, "/etc")
+    assert "system folder" in page.run("localFolderStatusEl.textContent")
+    assert page.run(f"[{PATH}, localFolderInputEl.value]") == [str(folder), "/etc"]  # what was typed can be corrected
+    page.run("(sourcesOnlyEl.checked = true, sourcesOnlyEl.fire('change'))")
+    assert "off: Sources only" in page.run(BADGE)
+    page.run("byId('detachFolderBtn').click()")
+    assert api._local_store().get_folder(project) is None
+    assert page.run(BADGE) == "Project: Calc" and "Nothing is changed until you approve it" in page.run(PATH)
+
+
+def test_one_projects_folder_is_not_shown_in_another(agent_page, folder):
+    page = agent_page  # noqa: F811
+    first = page.run("activeProjectId")
+    page.run("(localFolderInputEl.value = '/half/typed')")
+    page.run("createProject('Other')")
+    assert str(folder) not in page.run(PATH) and page.run("localFolderInputEl.value") == ""
+    page.run(f"activateProject({json.dumps(first)})")
+    assert page.run(PATH) == str(folder)
+    page.run("leaveProject()")
+    assert page.run(SECTION) == "none"
+    page.run(f"activateProject({json.dumps(first)})")
+    page.run("logoutBtnEl.click()")
+    assert str(folder) not in page.run(PATH) and page.run(SECTION) == "none"
+
+
+def test_steps_and_a_change_are_shown_and_approved(agent_page, folder, monkeypatch):
+    page = agent_page  # noqa: F811
+    ask(page, monkeypatch, ("Thinking aloud.", [call("read_file", path="calc.py")]), [call("propose_file_edit", **EDIT)], "Please approve.")
+    assert "Agent steps (2)" in page.chat and "Read calc.py — lines 1–2 of 2" in page.chat
+    assert "Thinking aloud" not in page.chat and "Please approve." in page.chat
+    (card,) = cards(page)
+    for text in ("Edit: calc.py", "It subtracted.", "-    return a - b", "+    return a + b", "Approve & Apply", "Reject"):
+        assert text in card
+    assert page.run("chatEl.querySelectorAll('.added').length + chatEl.querySelectorAll('.removed').length") == 2
+    assert (folder / "calc.py").read_text() == BUGGY
+    click(page, "approve")
+    assert (folder / "calc.py").read_text() == BUGGY.replace("-", "+")
+    assert "Approved and applied" in cards(page)[0] and "Approve & Apply" not in cards(page)[0]
+    page.run("loadConversation()")
+    assert "Agent steps (2)" in page.chat and "Approved and applied" in cards(page)[0]
+
+
+def test_changes_are_decided_one_by_one_also_after_a_reload(agent_page, folder, monkeypatch):
+    page = agent_page  # noqa: F811
+    ask(page, monkeypatch, [call("propose_file_edit", **EDIT), call("propose_new_file", path="n.txt", content="hi\n", reason="r")], "Two.")
+    page.run("loadConversation()")
+    click(page, "reject", 0)
+    assert "Rejected. Nothing was written." in cards(page)[0] and "Approve & Apply" in cards(page)[1]
+    assert (folder / "calc.py").read_text() == BUGGY and not (folder / "n.txt").exists()
+    click(page, "approve", 1)
+    assert "New file: n.txt" in cards(page)[1] and (folder / "n.txt").read_text() == "hi\n"
+
+
+def test_a_conflict_is_explained_and_the_buttons_work_again(agent_page, folder, monkeypatch):
+    page = agent_page  # noqa: F811
+    ask(page, monkeypatch, [call("propose_file_edit", **EDIT)], "Ok.")
+    (folder / "calc.py").write_text("something else\n")
+    click(page, "approve")
+    assert "has changed since this was proposed" in cards(page)[0]
+    assert page.run("chatEl.querySelector('.approve').disabled") is False
+    assert (folder / "calc.py").read_text() == "something else\n"
+
+
+def test_a_diff_can_not_hide_characters_or_run_as_html(agent_page, monkeypatch):
+    page = agent_page  # noqa: F811
+    text = "<img src=x onerror=alert(1)>\nif admin\u202e: \u200bpass\ttab\r\n"
+    ask(page, monkeypatch, [call("propose_new_file", path="<b>x.txt", content=text, reason="<i>r</i>")], "Ok.")
+    rows = page.run("chatEl.querySelectorAll('.added').map(r => r.html)")
+    assert rows == ["+<img src=x onerror=alert(1)>", "+if admin⟨U+202E⟩: ⟨U+200B⟩pass\ttab"]
+    assert "innerHTML" not in page.run("renderChangeCard.toString() + renderAgentSteps.toString()")  # the stand-in page has one html field
+
+
+def test_a_failed_step_and_an_early_stop_are_visible(agent_page, monkeypatch):
+    page = agent_page  # noqa: F811
+    bad = [call("read_file", path=".env")]
+    ask(page, monkeypatch, bad, bad, "It is blocked.")
+    assert "Agent steps (2)" in page.chat and "may hold secrets" in page.chat and "Stopped: the same step failed twice" in page.chat
+    assert page.run("chatEl.querySelectorAll('.failed').length") == 3
+
+
+def test_a_member_does_not_see_the_folder_setting(agent_page, open_page):  # noqa: F811
+    project, email = agent_page.run("activeProjectId"), unique_email()
+    api.storage.add_workspace_member(project, api.storage.create_user(email, DEFAULT_TEST_PASSWORD)["id"])
+    member = open_page()
+    member.sign_in(email)
+    member.run(f"activateProject({json.dumps(project)})")
+    assert member.run(f"[{SECTION}, {BADGE}]") == ["none", "Project: Calc"]
+
+
+class TestHosted:
+    @pytest.fixture
+    def local_only(self):
+        return False
+
+    def test_nothing_of_it_is_shown(self, page, folder):  # noqa: F811
+        page.run("createProject('Calc')")
+        assert page.run(SECTION) == "none"
+        attach(page, folder)
+        assert "LOCAL_ONLY=true" in page.run("localFolderStatusEl.textContent")
+        assert page.run(f"[{SECTION}, {BADGE}]") == ["none", "Project: Calc"]
+        page.send()
+        assert "Agent steps" not in page.chat

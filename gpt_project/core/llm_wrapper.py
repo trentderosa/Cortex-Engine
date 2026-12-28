@@ -19,7 +19,7 @@ import logging
 import httpx
 
 from . import config
-from .config import LLMConfigError, LLMSettings, is_cloud_model_name
+from .config import OLLAMA_DEFAULT_MODEL, LLMConfigError, LLMSettings, is_cloud_model_name
 
 logger = logging.getLogger(__name__)
 
@@ -225,8 +225,46 @@ class OllamaBackend:
     ) -> Generator[str, None, None]:
         model = model or self._settings.model
         self._ensure_model(model)
-        payload = self._payload(messages, temperature, max_tokens, model, stream=True)
         produced = False
+        for obj in self._stream(self._payload(messages, temperature, max_tokens, model, stream=True), model):
+            message = obj.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if content:
+                produced = True
+                yield content
+        if not produced:
+            raise LLMEmptyResponse()
+
+    def chat_tools(
+        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None
+    ) -> Generator[tuple[str, object], None, None]:
+        """One round with native tool calling: ("content", text) as it is written, ("calls", list), then ("done", why it ended).
+
+        Unlike chat_stream, an empty reply is not an error here. The caller decides what to do about it.
+        """
+        model = model or self._settings.model
+        self._ensure_model(model)
+        payload = self._payload(messages, 0.2, max_tokens, model, stream=True)
+        if tools:
+            payload["tools"] = tools
+        reason = ""
+        try:
+            for obj in self._stream(payload, model):
+                message = obj.get("message")
+                if isinstance(message, dict):
+                    if message.get("content"):
+                        yield "content", message["content"]
+                    if isinstance(message.get("tool_calls"), list) and message["tool_calls"]:
+                        yield "calls", message["tool_calls"]
+                reason = obj.get("done_reason") or reason
+        except LLMError as exc:
+            if "does not support tools" in exc.detail:
+                raise LLMUnsupported(f"Model '{model}' can't use tools, which working in a folder needs. Choose {OLLAMA_DEFAULT_MODEL}.") from exc
+            raise
+        yield "done", reason
+
+    def _stream(self, payload: dict, model: str) -> Generator[dict, None, None]:
+        """The objects of one streamed reply, up to and including the final one."""
         try:
             with self._client.stream("POST", "/api/chat", json=payload) as resp:
                 if resp.status_code != 200:
@@ -242,15 +280,10 @@ class OllamaBackend:
                     if not isinstance(obj, dict):
                         continue
                     self._check_body(obj, model)
-                    message = obj.get("message")
-                    content = message.get("content") if isinstance(message, dict) else None
-                    if content:
-                        produced = True
-                        yield content
                     if obj.get("done"):
                         self._warn_if_context_full(obj)
-                        if not produced:
-                            raise LLMEmptyResponse()
+                    yield obj
+                    if obj.get("done"):
                         return
                 # The stream closed without a final done:true object.
                 raise LLMError("The local model's response was cut off. Please try again.")
@@ -458,6 +491,14 @@ class LLMWrapper:
         self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None
     ) -> Generator[str, None, None]:
         yield from self._backend.chat_stream(messages, temperature, max_tokens, model or self.model)
+
+    def chat_tools(
+        self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None
+    ) -> Generator[tuple[str, object], None, None]:
+        """Local-only: the tools read files of this machine, so their results may never go to a hosted model."""
+        if not self.settings.local_only or not isinstance(self._backend, OllamaBackend):
+            raise LLMUnsupported("The local agent works only with a local model.")
+        yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model)
 
     def analyze_image(self, image_data_url: str, instruction: str | None = None) -> str:
         return self._backend.analyze_image(image_data_url, instruction, self.model)

@@ -1,0 +1,519 @@
+"""The local agent: its loop with a scripted model, the endpoints behind the page, and the lockout in hosted mode."""
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from gpt_project import api
+from gpt_project.core import local_agent
+from gpt_project.core.config import resolve_llm_settings
+from gpt_project.core.llm_wrapper import LLMEmptyResponse, LLMError, LLMUnavailable, LLMUnsupported, LLMWrapper, OllamaBackend
+from gpt_project.core.local_agent import MAX_STEPS, TOOLS, run_agent
+from gpt_project.core.local_store import LocalStore
+from gpt_project.core.local_workspace import Workspace
+from tests.conftest import unique_email
+
+BUGGY = "def add(a, b):\n    return a - b\n"
+EDIT = {"path": "calc.py", "old_text": "return a - b", "new_text": "return a + b", "reason": "It subtracted."}
+
+
+def call(name, **arguments):
+    return {"function": {"name": name, "arguments": arguments}}
+
+
+class Script:
+    """A model that gives these replies in turn: text, a list of calls, (text, calls), or an error to raise."""
+
+    settings = resolve_llm_settings({})
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.seen = []
+
+    def chat_tools(self, messages, tools, max_tokens, model=None):
+        self.seen.append((json.loads(json.dumps(messages)), tools))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        text, calls = reply if isinstance(reply, tuple) else (reply, []) if isinstance(reply, str) else ("", reply)
+        if text:
+            yield "content", text
+        if calls:
+            yield "calls", calls
+        yield "done", "stop"
+
+    @property
+    def results(self):
+        """What the tools told the model, as of its last turn."""
+        return [m["content"] for m in self.seen[-1][0] if m["role"] == "tool"]
+
+
+@pytest.fixture
+def folder(tmp_path):
+    root = (tmp_path / "project").resolve()
+    root.mkdir()
+    (root / "calc.py").write_text(BUGGY)
+    return root
+
+
+def run(folder, *replies):
+    model = Script(*replies)
+    events = list(run_agent(model, Workspace(str(folder)), [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]))
+    assert events[-1][0] == "done"
+    assert [data for kind, data in events if kind == "step"] == events[-1][1]["steps"]
+    return model, events[-1][1]
+
+
+# -- the loop ---------------------------------------------------------------------------------------
+
+
+def test_it_reads_proposes_and_answers_without_writing(folder):
+    model, result = run(folder, ("Let me look.", [call("list_files"), call("read_file", path="calc.py")]), [call("propose_file_edit", **EDIT)], "Fixed it, please approve.")
+    assert result["answer"] == "Fixed it, please approve."
+    assert [(s["tool"], s["target"], s["ok"], s["summary"]) for s in result["steps"]] == [
+        ("list_files", ".", True, "1 items"),
+        ("read_file", "calc.py", True, "lines 1–2 of 2"),
+        ("propose_file_edit", "calc.py", True, "edit proposed"),
+    ]
+    assert [c.path for c in result["changes"]] == ["calc.py"]
+    assert (folder / "calc.py").read_text() == BUGGY
+    assert "Nothing is written yet" in model.results[-1]
+    assert [m["role"] for m in model.seen[-1][0]] == ["system", "user", "assistant", "tool", "tool", "assistant", "tool"]
+
+
+def test_the_same_failing_call_twice_ends_the_loop(folder):
+    bad = [call("read_file", path="nope.py")]
+    model, result = run(folder, bad, bad, "I could not find it.")
+    assert result["answer"] == "I could not find it."
+    assert [s["ok"] for s in result["steps"]] == [False] * 3 and result["steps"][-1]["summary"] == "Stopped: the same step failed twice"
+    assert model.seen[-1][1] == []  # the last turn has no tools
+    assert "the same call failed twice" in model.seen[-1][0][-1]["content"]
+
+
+def test_a_repeated_failure_in_one_reply_skips_the_other_calls(folder):
+    bad = call("read_file", path="nope.py")
+    model, result = run(folder, [bad, bad, call("propose_file_edit", **EDIT)], "Stopped.")
+    assert result["changes"] == [] and model.results[-1] == "Not run."
+
+
+def test_different_failures_and_repeated_successes_do_not_trigger_it(folder):
+    good = [call("read_file", path="calc.py")]
+    _, result = run(folder, [call("read_file", path="a")], [call("read_file", path="b")], good, good, "Done.")
+    assert "stop" not in [s["tool"] for s in result["steps"]]
+
+
+def test_at_most_eight_calls_run(folder):
+    model, result = run(folder, *[[call("read_file", path="calc.py", end_line=n)] for n in range(1, 9)], "Out of steps.")
+    assert len(result["steps"]) == MAX_STEPS + 1 and "8 steps" in result["steps"][-1]["summary"]
+    assert model.seen[-1][1] == []
+    model, result = run(folder, [call("read_file", path="calc.py", end_line=n) for n in range(1, 12)], "Out of steps.")
+    assert len(result["steps"]) == MAX_STEPS + 1
+    assert model.results[MAX_STEPS:] == ["Not run."] * 3  # every call still gets a result
+
+
+def test_a_model_that_never_stops_calling_is_stopped(folder):
+    good = [call("read_file", path="calc.py")]
+    _, result = run(folder, *[good] * 8, good)  # it calls again although the tools are off
+    assert result["answer"].startswith("I stopped before I could finish")
+
+
+@pytest.mark.parametrize(
+    "bad, problem",
+    [
+        (call("delete_file", path="calc.py"), "There is no tool called 'delete_file'"),
+        (call("read_file"), "also needs: path"),
+        (call("read_file", path="calc.py", mode="w"), "does not take: mode"),
+        (call("read_file", path="calc.py", start_line="two"), "start_line must be a whole number"),
+        (call("read_file", path="calc.py", start_line=True), "start_line must be a whole number"),
+        (call("read_file", path=["calc.py"]), "path must be text"),
+        ({"function": {"name": "read_file", "arguments": "{broken"}}, "JSON object"),
+        ({"function": {"name": "read_file", "arguments": None}}, "JSON object"),
+        (call("read_file", path="../../etc/passwd"), "outside the project folder"),
+        (call("read_file", path=".env"), "may hold secrets"),
+        (call("_locate", path="calc.py"), "There is no tool called"),
+        (call("apply", path="calc.py"), "There is no tool called"),
+    ],
+)
+def test_bad_calls_get_a_clear_error_and_the_loop_goes_on(folder, bad, problem):
+    (folder / ".env").write_text("SECRET")
+    model, result = run(folder, [bad], "Understood.")
+    assert model.results[0].startswith("Error: ") and problem in model.results[0]
+    assert result["steps"][0]["ok"] is False and result["answer"] == "Understood."
+
+
+def test_numbers_as_text_and_arguments_as_json_text_are_accepted(folder):
+    model, _ = run(folder, [{"function": {"name": "read_file", "arguments": '{"path": "calc.py", "start_line": "2", "end_line": 2.0}'}}], "ok")
+    assert "2\t    return a - b" in model.results[0]
+
+
+def test_an_unexpected_failure_does_not_reveal_paths(folder, monkeypatch, caplog):
+    monkeypatch.setattr(Workspace, "read_file", lambda self, path: 1 / 0)
+    model, _ = run(folder, [call("read_file", path="private-name.py")], "ok")
+    assert model.results == ["Error: this tool failed. Try something else."]
+    assert "ZeroDivisionError" in caplog.text and "private-name" not in caplog.text
+
+
+def test_a_newer_proposal_replaces_one_for_the_same_place_only(folder):
+    (folder / "two.txt").write_text("one\ntwo\n")
+    first = [call("propose_file_edit", **EDIT), call("propose_file_edit", path="two.txt", old_text="one", new_text="1", reason="r")]
+    second = [call("propose_file_edit", **{**EDIT, "new_text": "return b + a"}), call("propose_file_edit", path="two.txt", old_text="two", new_text="2", reason="r")]
+    new = [call("propose_new_file", path="n.txt", content=text, reason="r") for text in "ab"]
+    model, result = run(folder, first, second, new, "ok")
+    assert [c.new_text for c in result["changes"]] == ["1", "return b + a", "2", "b"]
+    assert "replaces your earlier proposal" in model.results[2] and "replaces" not in model.results[3]
+
+
+def test_proposing_the_same_change_again_is_an_error(folder):
+    same = [call("propose_file_edit", **EDIT)]
+    _, result = run(folder, same, same, same, "ok")
+    assert len(result["changes"]) == 1 and result["steps"][-1]["tool"] == "stop"
+
+
+def test_one_unreadable_or_empty_reply_is_retried_and_a_second_is_not(folder):
+    for bad in ("", LLMError("bad tool call"), '<tool_call>{"name": "read_file"'):
+        _, result = run(folder, bad, "Recovered.")
+        assert result["answer"] == "Recovered."
+    with pytest.raises(LLMEmptyResponse):
+        run(folder, "", "")
+    with pytest.raises(LLMError):
+        run(folder, LLMError("x"), LLMError("x"))
+    with pytest.raises(LLMUnavailable):
+        run(folder, LLMUnavailable())  # Ollama is not running: no retry
+    _, result = run(folder, [call("propose_file_edit", **EDIT)], "", "")
+    assert "waiting for your approval" in result["answer"] and len(result["changes"]) == 1
+
+
+def test_old_results_make_room_for_new_ones(folder):
+    (folder / "big.txt").write_text("word 123 (x);\n" * 5000)
+    reads = [[call("read_file", path="big.txt", start_line=n * 400 + 1, end_line=n * 400 + 400)] for n in range(7)]
+    model, _ = run(folder, *reads, "ok")
+    assert model.results[0].startswith("[Removed to save space") and "big.txt, lines 2401-" in model.results[-1]
+    size = sum(local_agent.estimate_tokens(m["content"]) for m in model.seen[-1][0])
+    assert size < Script.settings.ollama_num_ctx - local_agent.MAX_OUTPUT_TOKENS
+
+
+def test_a_small_context_window_is_refused(folder):
+    model = Script("x")
+    model.settings = resolve_llm_settings({"OLLAMA_NUM_CTX": "8192"})
+    with pytest.raises(LLMError, match="OLLAMA_NUM_CTX"):
+        list(run_agent(model, Workspace(str(folder)), []))
+
+
+# -- the Ollama request -----------------------------------------------------------------------------
+
+
+def ollama(respond):
+    def handle(request):
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={})
+        return respond(json.loads(request.content))
+
+    return OllamaBackend(resolve_llm_settings({}), transport=httpx.MockTransport(handle))
+
+
+def test_tools_use_the_native_chat_format():
+    sent = []
+
+    def respond(body):
+        sent.append(body)
+        rows = [{"message": {"content": "Look"}}, {"message": {"tool_calls": [call("list_files")]}}, {"message": {}, "done": True, "done_reason": "stop"}]
+        return httpx.Response(200, text="\n".join(map(json.dumps, rows)))
+
+    backend = ollama(respond)
+    assert list(backend.chat_tools([], TOOLS, 100)) == [("content", "Look"), ("calls", [call("list_files")]), ("done", "stop")]
+    list(backend.chat_tools([], [], 100))
+    assert sent[0]["tools"] == TOOLS and sent[0]["options"]["num_predict"] == 100 and "tools" not in sent[1]
+
+
+def test_a_model_without_tools_is_explained():
+    backend = ollama(lambda body: httpx.Response(400, json={"error": "registry.ollama.ai/library/tiny:latest does not support tools"}))
+    with pytest.raises(LLMUnsupported, match="can't use tools"):
+        list(backend.chat_tools([], TOOLS, 100))
+
+
+def test_a_hosted_model_never_gets_the_tools():
+    wrapper = LLMWrapper(settings=resolve_llm_settings({"LOCAL_ONLY": "false", "LLM_PROVIDER": "openai"}), backend=object())
+    with pytest.raises(LLMUnsupported):
+        list(wrapper.chat_tools([], TOOLS, 100))
+
+
+# -- the app ----------------------------------------------------------------------------------------
+
+
+class User:
+    def __init__(self, client):
+        self.email = unique_email()
+        response = client.post("/auth/register", json={"email": self.email, "password": "correct horse battery 1"})
+        self.id = response.json()["user"]["id"]
+        self.headers = {"Authorization": f"Bearer {response.json()['token']}"}
+        client.cookies.clear()
+
+
+@pytest.fixture
+def local(monkeypatch):
+    """The app as opened in a browser on this computer, with a scripted model."""
+    monkeypatch.setattr(api.llm, "chat", lambda messages, model=None, **_: "Title")
+    with TestClient(api.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as client:
+        yield client
+
+
+@pytest.fixture
+def owner(local):
+    return User(local)
+
+
+@pytest.fixture
+def project(local, owner, folder):
+    workspace_id = local.post("/workspaces", json={"name": "Calc"}, headers=owner.headers).json()["id"]
+    response = local.put(f"/workspaces/{workspace_id}/local-folder", json={"path": str(folder)}, headers=owner.headers)
+    assert response.json() == {"local_folder": {"path": str(folder), "problem": ""}}
+    return workspace_id
+
+
+def script(monkeypatch, *replies):
+    model = Script(*replies)
+    monkeypatch.setattr(api.llm, "chat_tools", model.chat_tools)
+    return model
+
+
+def chat(client, user, stream=True, **body):
+    response = client.post("/chat/stream" if stream else "/chat", json={"message": "Fix it", **body}, headers=user.headers)
+    if not stream or response.status_code != 200:
+        return response
+    return [(b.split("\n")[0][7:], json.loads(b.split("data: ", 1)[1])) for b in response.text.split("\n\n") if b]
+
+
+def propose(client, monkeypatch, user, project, *calls, **body):
+    """One turn that proposes these changes. Returns the answer's payload."""
+    script(monkeypatch, list(calls) or [call("propose_file_edit", **EDIT)], "Please approve.")
+    return chat(client, user, workspace_id=project, **body)[-1][1]
+
+
+def decide(client, user, change, decision, **headers):
+    return client.post(f"/workspaces/{change['workspace_id']}/changes/{change['id']}/{decision}", headers={**user.headers, **headers})
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_approving_writes_exactly_the_change_and_only_then(local, owner, project, folder, monkeypatch, stream):
+    model = script(monkeypatch, [call("read_file", path="calc.py")], [call("propose_file_edit", **EDIT)], "Please approve.")
+    reply = chat(local, owner, stream, workspace_id=project)
+    if stream:
+        assert [kind for kind, _ in reply] == ["meta", "step", "step", "token", "done"]
+    payload = reply[-1][1] if stream else reply.json()
+    assert payload["answer"] == "Please approve." and len(payload["agent"]["steps"]) == 2
+    (change,) = payload["agent"]["changes"]
+    assert (change["status"], change["path"], change["reason"]) == ("pending", "calc.py", "It subtracted.")
+    assert "old_text" not in change and "+    return a + b" in change["diff"]
+    assert (folder / "calc.py").read_text() == BUGGY
+    assert "'project'" in model.seen[0][0][0]["content"]  # the folder's name, not where it is
+    assert str(folder) not in json.dumps(model.seen)
+
+    response = decide(local, owner, change, "approve")
+    assert response.json() == {**change, "status": "applied"}
+    assert (folder / "calc.py").read_text() == BUGGY.replace("-", "+")
+    for again in ("approve", "reject"):
+        assert decide(local, owner, change, again).json()["detail"] == "This change was already applied."
+    assert (folder / "calc.py").read_text() == BUGGY.replace("-", "+")
+
+
+def test_rejecting_writes_nothing_and_is_final(local, owner, project, folder, monkeypatch):
+    new = call("propose_new_file", path="sub/new.py", content="x\n", reason="r")
+    changes = propose(local, monkeypatch, owner, project, call("propose_file_edit", **EDIT), new)["agent"]["changes"]
+    for change in changes:
+        assert decide(local, owner, change, "reject").json()["status"] == "rejected"
+        assert decide(local, owner, change, "approve").status_code == 409
+    assert [p.name for p in folder.iterdir()] == ["calc.py"] and (folder / "calc.py").read_text() == BUGGY
+
+
+def test_a_conflict_writes_nothing_and_stays_open(local, owner, project, folder, monkeypatch):
+    (change,) = propose(local, monkeypatch, owner, project)["agent"]["changes"]
+    (folder / "calc.py").write_text("def add(a, b):\n    return sum((a, b))\n")
+    response = decide(local, owner, change, "approve")
+    assert response.status_code == 409 and "has changed since" in response.json()["detail"]
+    assert "sum" in (folder / "calc.py").read_text()
+    (folder / "calc.py").write_text(BUGGY)
+    assert decide(local, owner, change, "approve").json()["status"] == "applied"
+
+
+def test_steps_and_changes_are_there_after_a_reload_and_go_with_the_chat(local, owner, project, monkeypatch):
+    payload = propose(local, monkeypatch, owner, project)
+    url = f"/conversations/{payload['conversation_id']}"
+    question, answer = local.get(url, headers=owner.headers).json()["messages"]
+    assert "agent" not in question and answer["agent"] == payload["agent"]
+    decide(local, owner, payload["agent"]["changes"][0], "reject")
+    assert local.get(url, headers=owner.headers).json()["messages"][1]["agent"]["changes"][0]["status"] == "rejected"
+    model = script(monkeypatch, "Another way then.")
+    chat(local, owner, conversation_id=payload["conversation_id"])
+    assert "calc.py: rejected by the user (It subtracted.)" in model.seen[0][0][-1]["content"]
+    local.delete(url, headers=owner.headers)
+    store = api._local_store()
+    assert store.list_changes(payload["conversation_id"]) == [] and store.get_steps(payload["conversation_id"]) == {}
+
+
+def test_a_change_is_not_applied_to_another_folder(local, owner, project, folder, tmp_path, monkeypatch):
+    (change,) = propose(local, monkeypatch, owner, project)["agent"]["changes"]
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "calc.py").write_text(BUGGY)
+    url = f"/workspaces/{project}/local-folder"
+    local.put(url, json={"path": str(other)}, headers=owner.headers)
+    assert "another folder" in decide(local, owner, change, "approve").json()["detail"]
+    assert local.delete(url, headers=owner.headers).json() == {"local_folder": None}
+    assert decide(local, owner, change, "approve").status_code == 409
+    assert (other / "calc.py").read_text() == (folder / "calc.py").read_text() == BUGGY
+
+
+def test_only_the_owner_can_see_or_use_the_folder(local, owner, project, folder, monkeypatch):
+    payload = propose(local, monkeypatch, owner, project)
+    (change,) = payload["agent"]["changes"]
+    member, stranger = User(local), User(local)
+    api.storage.add_workspace_member(project, member.id)
+    for user in (member, stranger):
+        assert local.put(f"/workspaces/{project}/local-folder", json={"path": str(folder)}, headers=user.headers).status_code == 403
+        assert local.delete(f"/workspaces/{project}/local-folder", headers=user.headers).status_code == 403
+        assert decide(local, user, change, "approve").status_code == 403
+    assert "local_folder" not in local.get(f"/workspaces/{project}", headers=member.headers).json()
+    assert "agent" not in local.get(f"/conversations/{payload['conversation_id']}", headers=member.headers).json()["messages"][1]
+    script(monkeypatch)  # would fail if asked
+    monkeypatch.setattr(api.llm, "chat_stream", lambda messages, model=None, **_: iter(["An ordinary answer."]))
+    assert "agent" not in chat(local, member, workspace_id=project)[-1][1]
+    mine = local.post("/workspaces", json={"name": "Mine"}, headers=stranger.headers).json()["id"]
+    assert decide(local, stranger, {**change, "workspace_id": mine}, "approve").status_code == 404  # another project's change
+    assert local.put(f"/workspaces/{project}/local-folder", json={"path": str(folder)}).status_code == 401
+    assert (folder / "calc.py").read_text() == BUGGY
+
+
+def test_sources_only_never_uses_the_folder(local, owner, project, monkeypatch):
+    script(monkeypatch)
+    assert "agent" not in chat(local, owner, workspace_id=project, sources_only=True)[-1][1]
+    local.patch(f"/workspaces/{project}", json={"sources_only": True}, headers=owner.headers)
+    assert "agent" not in chat(local, owner, workspace_id=project)[-1][1]
+
+
+def test_projects_without_a_folder_and_other_chats_answer_as_before(local, owner, project, monkeypatch):
+    script(monkeypatch)
+    monkeypatch.setattr(api.llm, "chat_stream", lambda messages, model=None, **_: iter(["An ordinary answer."]))
+    plain = local.post("/workspaces", json={"name": "Plain"}, headers=owner.headers).json()["id"]
+    assert local.get(f"/workspaces/{plain}", headers=owner.headers).json()["local_folder"] is None
+    for body in ({}, {"workspace_id": plain}):
+        assert "agent" not in chat(local, owner, **body)[-1][1]
+
+
+@pytest.mark.parametrize("path", ["/", "~", "nope", "/etc", "/does/not/exist", ""])
+def test_a_folder_that_can_not_be_attached_leaves_the_old_one(local, owner, project, folder, path):
+    response = local.put(f"/workspaces/{project}/local-folder", json={"path": path}, headers=owner.headers)
+    assert response.status_code == 400
+    assert local.get(f"/workspaces/{project}", headers=owner.headers).json()["local_folder"]["path"] == str(folder)
+
+
+def test_a_missing_folder_is_explained_and_leaves_no_empty_chat(local, owner, project, folder, monkeypatch):
+    folder.rename(folder.with_name("moved"))
+    script(monkeypatch)
+    response = chat(local, owner, workspace_id=project)
+    assert response.status_code == 409 and "doesn't exist" in response.json()["detail"]
+    detail = local.get(f"/workspaces/{project}", headers=owner.headers).json()
+    assert "doesn't exist" in detail["local_folder"]["problem"] and detail["conversations"] == []
+
+
+def test_a_failed_turn_saves_neither_answer_nor_changes(local, owner, project, monkeypatch):
+    script(monkeypatch, [call("propose_file_edit", **EDIT)], LLMUnavailable())
+    events = chat(local, owner, workspace_id=project)
+    assert events[-1][0] == "error"
+    conversation = events[0][1]["conversation_id"]
+    assert api.storage.get_messages(conversation) == [] and api._local_store().list_changes(conversation) == []
+
+    def fail(*_):
+        raise RuntimeError
+
+    monkeypatch.setattr(LocalStore, "add_turn", staticmethod(fail))
+    script(monkeypatch, "Hello.")
+    assert chat(local, owner, conversation_id=conversation)[-1][1]["detail"] == api.SAVE_FAILED
+    assert api.storage.get_messages(conversation) == []
+
+
+def test_a_change_settles_once_and_stays_open_when_writing_fails(open_store):
+    store = LocalStore(open_store().db)
+    change = local_agent.Change("edit", "a", "x", "y", "r", "d")
+    with store.db.connect() as conn:
+        store.add_turn(conn, "w", "c", 7, "/root", [{"tool": "x"}], [change])
+    (row,) = store.list_changes("c")
+    written = []
+
+    def fail():
+        raise ValueError
+
+    with pytest.raises(ValueError):
+        store.decide(row["id"], "applied", fail)
+    assert store.get_change("w", row["id"])["status"] == "pending" and store.get_change("other", row["id"]) is None
+    assert [store.decide(row["id"], "applied", lambda: written.append(1)) for _ in range(2)] == [True, False]
+    assert written == [1]
+    store = LocalStore(open_store().db)  # after a restart
+    assert store.get_change("w", row["id"])["status"] == "applied" and store.get_steps("c") == {7: [{"tool": "x"}]}
+
+
+# -- the lockouts -----------------------------------------------------------------------------------
+
+
+def test_hosted_mode_locks_everything(local, owner, project, folder, monkeypatch):
+    payload = propose(local, monkeypatch, owner, project)
+    (change,) = payload["agent"]["changes"]
+    monkeypatch.setattr(api, "LLM_SETTINGS", replace(api.LLM_SETTINGS, local_only=False))
+    monkeypatch.setattr(api, "_local_store", lambda: pytest.fail("hosted mode touched the local agent's tables"))
+    script(monkeypatch)
+    monkeypatch.setattr(api.llm, "chat_stream", lambda messages, model=None, **_: iter(["Hosted answer."]))
+    url = f"/workspaces/{project}/local-folder"
+    for headers in (owner.headers, {}):
+        responses = [
+            local.put(url, json={"path": str(folder)}, headers=headers),
+            local.put(url, json={}, headers=headers),
+            local.delete(url, headers=headers),
+            *(local.post(f"/workspaces/{project}/changes/{change['id']}/{d}", headers=headers) for d in ("approve", "reject")),
+        ]
+        assert [r.status_code for r in responses] == [403] * 5
+    assert "local_folder" not in local.get(f"/workspaces/{project}", headers=owner.headers).json()
+    assert all("agent" not in m for m in local.get(f"/conversations/{payload['conversation_id']}", headers=owner.headers).json()["messages"])
+    assert "agent" not in chat(local, owner, workspace_id=project)[-1][1]
+    assert local.delete(f"/conversations/{payload['conversation_id']}", headers=owner.headers).status_code == 200
+    assert (folder / "calc.py").read_text() == BUGGY
+
+
+def test_a_hosted_database_never_gets_the_tables(open_store):
+    store = open_store()
+    names = "SELECT table_name FROM information_schema.tables" if store.db.is_postgres else "SELECT name FROM sqlite_master"
+    with store.db.connect() as conn:
+        assert not [row[0] for row in conn.execute(names).fetchall() if row[0].startswith("local_")]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Host": "evil.example"},  # a domain that was pointed at this computer
+        {"Host": "192.168.1.5:8000"},
+        {"Origin": "https://evil.example"},
+        {"Origin": "http://localhost:3000"},  # another app on this computer
+        {"Origin": "null"},
+        {"Host": "127.0.0.1.evil.example"},
+        {"Host": "[broken"},
+    ],
+)
+def test_other_web_pages_can_not_use_the_folder(local, owner, project, folder, monkeypatch, headers):
+    (change,) = propose(local, monkeypatch, owner, project)["agent"]["changes"]
+    assert decide(local, owner, change, "approve", **headers).status_code == 403
+    response = local.put(f"/workspaces/{project}/local-folder", json={"path": str(folder)}, headers={**owner.headers, **headers})
+    assert response.status_code == 403
+    script(monkeypatch)
+    response = local.post("/chat", json={"message": "Read it", "workspace_id": project}, headers={**owner.headers, **headers})
+    assert response.status_code == 403
+    assert (folder / "calc.py").read_text() == BUGGY
+
+
+def test_other_computers_can_not_use_the_folder(local, owner, project, folder):
+    far = TestClient(api.app, base_url="http://127.0.0.1:8000", client=("192.168.1.9", 50000))
+    assert far.put(f"/workspaces/{project}/local-folder", json={"path": str(folder)}, headers=owner.headers).status_code == 403
+
+
+def test_the_apps_own_page_is_allowed(local, owner, project, monkeypatch):
+    (change,) = propose(local, monkeypatch, owner, project)["agent"]["changes"]
+    assert decide(local, owner, change, "approve", Origin="http://127.0.0.1:8000").status_code == 200

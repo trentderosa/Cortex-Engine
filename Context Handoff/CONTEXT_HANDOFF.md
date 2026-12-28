@@ -445,6 +445,38 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 - **Decided:** seeing and forgetting *account* memory goes in a Settings modal later, not in the sidebar.
 - **Seen, not changed:** on a phone 390 px wide the Send button is cut off by 15 px (also before this branch).
 
+## 0.14 Local Cortex, Phase 1: project folder and agent (2026-12-27, branch `feat/local-agent-phase-1`)
+
+**Pivot (Trent, 2026-12-27):** the focus is now **Local Cortex**: `LOCAL_ONLY=true` on this Mac as a reliable end-to-end agent with
+`qwen4:35b-a3b`. Hosted cortex-engine.com stays as it is, stable and without any of this. The Settings modal and the Send button wait.
+
+- **What it does:** the owner attaches one folder to a project (project panel, "Local Folder"). In that project's chats the model can list,
+  read and search it, and propose edits and new files. Each proposal is a card with a diff; only "Approve & Apply" writes to disk.
+- **Code:** `core/local_workspace.py` (paths, reading, searching, applying), `core/local_agent.py` (prompt, tools, loop),
+  `core/local_store.py` (tables), `OllamaBackend.chat_tools` (native `/api/chat` tool calling), and the "local" functions in `api.py`.
+- **Hosted lockout:** the endpoints (`PUT`/`DELETE /workspaces/{id}/local-folder`, `POST /workspaces/{id}/changes/{id}/approve|reject`) answer
+  403 before anything else, the page shows no controls, responses have no new fields, and the tables (`local_folders`, `local_changes`,
+  `local_agent_steps`) are created on first local use, so a hosted database never gets them. `LLMWrapper.chat_tools` refuses hosted models.
+- **Other web pages:** a site open in the same browser can send requests to `127.0.0.1`. So the folder also needs a loopback `Host`, a loopback
+  client, and an `Origin` that is this app's own (`_check_local_request`).
+- **Confinement:** every path is resolved (`..`, links) and must lie inside the folder, again when a change is applied. Files that often hold
+  secrets are never listed, read, searched or written, also through links or other spellings: `.env*`, keys, `credentials*`, all of `.git`
+  (not just its config: hooks run code) and more in `_SENSITIVE_FILES`. The home folder, system folders and `~/.anything` can't be attached.
+- **Loop:** at most 8 tool calls per message. The same call failing twice ends it. Then the model gets one last turn without tools to answer.
+  One empty or unreadable reply is retried. Old tool results are dropped when the context window fills up.
+- **Changes:** an edit replaces text that must appear exactly once, checked when proposed and again when applied. If it no longer matches,
+  nothing is written and the card stays open. A change belongs to the folder it was proposed for. Answer, steps and changes are saved
+  together or not at all.
+- **Only the project owner** sees and uses the folder. Members can read the answers in shared project chats, not the steps or diffs.
+- **Sources-Only** switches the agent off: a folder is not an uploaded source.
+- **Live check:** `scripts/live_local_agent_check.py [runs]` uses the real model on a throwaway folder and database: it must find two bugs in a
+  small file, git must accept the diffs, the disk must stay untouched until approval, the approved fix must work, `.env` must not leak, and a
+  rejected file must not appear. Rerun it after changing the prompt, the tools or the model.
+- **Limits:** no running of code or tests, no deleting or renaming, UTF-8 text files up to 1 MB, new files of roughly 15 KB at most (one
+  reply). Secrets inside ordinarily named files are not recognized. Approved changes have no undo: use git. A project with a folder always
+  uses the agent for the owner's questions. Anyone who can use this Mac's `127.0.0.1` can register an account and attach a folder that the
+  server's user can read.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -497,11 +529,14 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. Settings modal with account memory (see and forget); the sidebar stays as it is.
-7. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Candidates: run the project's tests after approval, undo.
+7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
+8. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-27 (s)**: Pivot to Local Cortex. Phase 1: a project folder with a read/search/propose agent and approval cards, local mode only.
+  Suite **1,148 passed** (SQLite and Postgres). See section 0.14.
 - **2026-12-27 (r)**: Sources-Only mode and per-project instructions. Suite **982 passed** (SQLite and Postgres). See section 0.13.
 - **2026-12-27 (q)**: Forgotten account facts no longer come back, and "I'm ..." is no longer saved as a name. Suite **870 passed**
   (SQLite and Postgres). See section 0.12.
