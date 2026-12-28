@@ -32,6 +32,13 @@ class StopSignal:
         if self._stopped:
             raise Stopped()
 
+    def wait(self, seconds: float) -> None:
+        """Sleep, but not longer than until the user stops the turn."""
+        awake = threading.Event()
+        with self.on_stop(awake.set):
+            awake.wait(seconds)
+        self.check()
+
     @contextmanager
     def on_stop(self, action: Callable[[], None]) -> Generator[None, None, None]:
         """While this block waits for something, action ends the wait. It may run in another thread, and just after the block too."""

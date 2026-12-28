@@ -63,6 +63,7 @@ from .core.local_agent import TOOL_TOKENS, build_messages, run_agent
 from .core.local_commands import Command, CommandRunner, show
 from .core.local_git import GitError, find_repo
 from .core.local_github import GitHub, look_up, repo_name
+from .core.local_merge import Merger
 from .core.local_store import LocalStore
 from .core.local_workspace import Workspace, WorkspaceError, resolve_root
 from .core.pptx_text import PptxError, extract_pptx_text
@@ -1020,6 +1021,7 @@ def _ask_local_agent(
     changes = store.list_changes(conversation_id)
     waiting = [c for c in changes if c["status"] == "pending" and c["root"] == str(folder.root)]
     github = GitHub(git, connection, {c["path"] for c in waiting}) if connection else None
+    merger = Merger(github, store, str(workspace["id"]), runner) if github else None
     messages = build_messages(
         question=question,
         history=chat_service._trim_history(history),
@@ -1035,7 +1037,7 @@ def _ask_local_agent(
         waiting=waiting if goes_on else [],
         autonomous=pilot is not None,
     )
-    return run_agent(llm, folder, messages, model, runner, signal, git, github, effort, carried if goes_on else [], pilot)
+    return run_agent(llm, folder, messages, model, runner, signal, git, github, effort, carried if goes_on else [], pilot, merger)
 
 
 def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) -> CommandRunner | None:

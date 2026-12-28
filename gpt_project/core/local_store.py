@@ -103,6 +103,16 @@ _TABLES = (
         result TEXT
     )
     """,
+    # What the independent reviewer said about a commit (local_merge.py). Only the app writes it, never the model.
+    """
+    CREATE TABLE IF NOT EXISTS local_reviews (
+        workspace_id TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        head TEXT NOT NULL,
+        result TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, repo, head)
+    )
+    """,
     # Projects where the agent works without asking (Full Autonomy), and the folder this was switched on for.
     """
     CREATE TABLE IF NOT EXISTS local_autonomy (
@@ -288,6 +298,19 @@ class LocalStore:
             conn.execute("DELETE FROM local_github WHERE workspace_id = ?", (workspace_id,))
             if connection:
                 conn.execute("INSERT INTO local_github (workspace_id, root, connection) VALUES (?, ?, ?)", (workspace_id, root, json.dumps(connection)))
+
+    def get_review(self, workspace_id: str, repo: str, head: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT result FROM local_reviews WHERE workspace_id = ? AND repo = ? AND head = ?", (workspace_id, repo.casefold(), head)).fetchone()
+        return json.loads(row["result"]) if row else None
+
+    def save_review(self, workspace_id: str, repo: str, head: str, result: dict) -> None:
+        """The first one counts."""
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO local_reviews (workspace_id, repo, head, result) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (workspace_id, repo.casefold(), head, json.dumps(result)),
+            )
 
     def list_git_actions(self, conversation_id: str) -> list[dict]:
         with self.db.connect() as conn:
