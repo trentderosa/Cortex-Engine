@@ -292,6 +292,10 @@ class Workspace:
         except (WorkspaceError, OSError):
             return False
 
+    def locate(self, path: str) -> str:
+        """The path as it really is, relative to the folder. A WorkspaceError if it may not be used. The file may not exist."""
+        return self._locate(path)[1]
+
     def read_text(self, path: str) -> str:
         return self._read(*self._locate(path))
 
