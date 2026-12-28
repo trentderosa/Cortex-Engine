@@ -377,14 +377,20 @@ class Workspace:
         if shown != change.path:
             raise WorkspaceError(f"'{change.path}' now leads to another file, so nothing was written.")
         if change.kind == "new":
-            self._check_new(resolved, shown)
+            try:
+                self._check_new(resolved, shown)
+            except OSError as exc:
+                raise WorkspaceError(f"'{shown}' could not be checked, so nothing was written.") from exc
             folders = [p.relative_to(self.root).as_posix() for p in resolved.parents if not os.path.lexists(p)]
             return Snapshot(shown, None, change.new_text, folders)
         content = self._read(resolved, shown)
         at = _find_once(content, change.old_text)
         if at < 0:
             raise WorkspaceError(f"'{shown}' has changed since this was proposed, so nothing was written. Ask for a new proposal.")
-        return Snapshot(shown, content, content[:at] + change.new_text + content[at + len(change.old_text) :], [])
+        after = content[:at] + change.new_text + content[at + len(change.old_text) :]
+        if len(after.encode("utf-8")) > MAX_FILE_BYTES:  # it could not be read again, so not undone either
+            raise WorkspaceError(f"'{shown}' would become too large (the limit is {MAX_FILE_BYTES:,} bytes), so nothing was written.")
+        return Snapshot(shown, content, after, [])
 
     def write(self, snapshot: Snapshot) -> None:
         """Apply a prepared change, if the file is still as it was then."""

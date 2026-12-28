@@ -103,7 +103,7 @@ def build_messages(
     system = f"{AGENT_PROMPT}\n\nThe project folder is called '{folder_name}'." + instructions_block(instructions)
     changes = ""
     if earlier_changes:
-        state = {"applied": "approved and written to the file", "rejected": "rejected by the user", "undone": "approved, then undone by the user", "pending": "still waiting for approval"}
+        state = {"applied": "approved and written to the file", "rejected": "rejected by the user", "undone": "approved, then undone by the user", "unclear": "interrupted while being applied, so it may or may not be in the file", "pending": "still waiting for approval"}
         rows = [f"- {c['path']}: {state[c['status']]} ({c['reason'][:200]})" for c in earlier_changes[-10:]]
         changes = "Changes you proposed earlier in this chat:\n" + "\n".join(rows) + "\n\n"
     return [{"role": "system", "content": system}, *history, {"role": "user", "content": f"{context}{changes}User message:\n{question}"}]

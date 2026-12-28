@@ -33,7 +33,7 @@ _TABLES = (
         decided_at DATETIME
     )
     """,
-    # What an applied change replaced, so that it can be undone.
+    # What an applied change replaced, so that it can be undone. If the change is still pending, the app stopped while applying it.
     """
     CREATE TABLE IF NOT EXISTS local_undo (
         id INTEGER PRIMARY KEY AUTOINCREMENT, -- the order in which changes were applied
@@ -100,11 +100,15 @@ class LocalStore:
     def save_undo(self, change_id: int, snapshot: Snapshot) -> None:
         """Call before the file is written. Committed at once, so a crash after the write can't lose the original."""
         with self.db.connect() as conn:
-            conn.execute("DELETE FROM local_undo WHERE change_id = ?", (change_id,))
             conn.execute(
                 "INSERT INTO local_undo (change_id, before_text, after_hash, folders) VALUES (?, ?, ?, ?)",
                 (change_id, snapshot.before, text_fingerprint(snapshot.after), json.dumps(snapshot.folders)),
             )
+
+    def drop_undo(self, change_id: int) -> None:
+        """Only when the file is known to be as it was before the change."""
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_undo WHERE change_id = ?", (change_id,))
 
     def get_undo(self, change_id: int) -> dict | None:
         with self.db.connect() as conn:

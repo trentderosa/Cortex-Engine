@@ -385,27 +385,80 @@ def test_changes_to_one_file_are_undone_newest_first(local, owner, project, fold
     assert decide(local, owner, second, "undo").json()["status"] == "undone" and (folder / "calc.py").read_text() == BUGGY
 
 
-@pytest.mark.parametrize("decision", ["approve", "undo"])
-def test_a_crash_right_after_the_file_is_written_is_recovered(local, owner, project, folder, monkeypatch, decision):
-    (change,) = propose(local, monkeypatch, owner, project)["agent"]["changes"]
-    if decision == "undo":
-        decide(local, owner, change, "approve")
-    step, write = ("write", Workspace.write) if decision == "approve" else ("restore", Workspace.restore)
+def crash_after(monkeypatch, step, act):
+    """Do act, with the app stopping right after it wrote the file, so the status is not saved."""
+    write = getattr(Workspace, step)
 
-    def crash(*args, **kwargs):
+    def stop(*args, **kwargs):
         write(*args, **kwargs)
-        raise WorkspaceError("crash")  # so the status is not saved
+        raise RuntimeError("stopped")
 
     with monkeypatch.context() as patch:
-        patch.setattr(Workspace, step, crash)
-        assert decide(local, owner, change, decision).status_code == 409
-    fixed = BUGGY.replace("-", "+")
-    assert (folder / "calc.py").read_text() == (fixed if decision == "approve" else BUGGY)
-    assert decide(local, owner, change, decision).json()["status"] == ("applied" if decision == "approve" else "undone")
-    if decision == "approve":
-        assert (folder / "calc.py").read_text() == fixed
-        decide(local, owner, change, "undo")
+        patch.setattr(Workspace, step, stop)
+        with pytest.raises(RuntimeError):
+            act()
+
+
+IMPORT = {"path": "calc.py", "old_text": "def add", "new_text": "import os\n\ndef add", "reason": "r"}  # still matches once applied
+
+
+def test_approving_again_after_a_crash_finishes_the_job(local, owner, project, folder, monkeypatch):
+    (change,) = propose(local, monkeypatch, owner, project, call("propose_file_edit", **IMPORT))["agent"]["changes"]
+    crash_after(monkeypatch, "write", lambda: decide(local, owner, change, "approve"))
+    written = (folder / "calc.py").read_text()
+    assert written == "import os\n\n" + BUGGY
+    response = decide(local, owner, change, "reject")  # would say that nothing was written
+    assert response.status_code == 409 and "already in the file" in response.json()["detail"]
+    assert decide(local, owner, change, "approve").json()["status"] == "applied"
+    assert (folder / "calc.py").read_text() == written
+    crash_after(monkeypatch, "restore", lambda: decide(local, owner, change, "undo"))
     assert (folder / "calc.py").read_text() == BUGGY
+    assert decide(local, owner, change, "undo").json()["status"] == "undone" and (folder / "calc.py").read_text() == BUGGY
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_a_file_edited_after_a_crash_is_left_alone(local, owner, project, folder, monkeypatch, decision):
+    payload = propose(local, monkeypatch, owner, project, call("propose_file_edit", **IMPORT))
+    (change,) = payload["agent"]["changes"]
+    crash_after(monkeypatch, "write", lambda: decide(local, owner, change, "approve"))
+    mine = (folder / "calc.py").read_text() + "# mine\n"
+    (folder / "calc.py").write_text(mine)
+    assert decide(local, owner, change, decision).json() == {**change, "status": "unclear"}
+    assert (folder / "calc.py").read_text() == mine
+    assert api._local_store().get_undo(change["id"])["before"] == BUGGY  # the real original
+    model = script(monkeypatch, "Ok.")
+    chat(local, owner, conversation_id=payload["conversation_id"])
+    assert "may or may not be in the file" in model.seen[0][0][-1]["content"]
+
+
+@pytest.mark.parametrize("decision, status", [("approve", "applied"), ("reject", "rejected")])
+def test_a_crash_before_the_file_is_written_changes_nothing(local, owner, project, folder, monkeypatch, decision, status):
+    (change,) = propose(local, monkeypatch, owner, project, call("propose_file_edit", **IMPORT))["agent"]["changes"]
+
+    def stop(*_):
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Workspace, "write", stop)
+        with pytest.raises(RuntimeError):
+            decide(local, owner, change, "approve")
+    assert decide(local, owner, change, decision).json()["status"] == status
+    assert (folder / "calc.py").read_text() == ("import os\n\n" if decision == "approve" else "") + BUGGY
+
+
+def test_a_failed_approval_never_lets_undo_delete_the_users_file(local, owner, project, folder, monkeypatch):
+    new = call("propose_new_file", path="new.py", content="x\n", reason="r")
+    (change,) = propose(local, monkeypatch, owner, project, new)["agent"]["changes"]
+
+    def fail(*_):
+        raise WorkspaceError("read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Workspace, "write", fail)
+        assert decide(local, owner, change, "approve").status_code == 409
+    (folder / "new.py").write_text("x\n")  # the user made it, with the same content
+    assert "already exists" in decide(local, owner, change, "approve").json()["detail"]
+    assert decide(local, owner, change, "undo").status_code == 409 and (folder / "new.py").exists()
 
 
 def test_the_original_is_kept_before_anything_is_written(local, owner, project, folder, monkeypatch):

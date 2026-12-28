@@ -489,6 +489,9 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 **PR A, Undo (branch `feat/undo-local-changes`):**
 - Before an approved change is written, the original is saved in `local_undo` (created on first local use, like the other tables). That is
   committed first, so a crash can't lose it. Approving or undoing again after a crash halfway finishes the job.
+- An undo record on a pending change means the app stopped while applying it. If the file was edited since, nobody can tell whether the
+  change got in: the card settles as `unclear`, nothing more is written, and the original stays in the table (found in review: applying again
+  could insert text twice and replace the original).
 - `POST /workspaces/{id}/changes/{id}/undo` works only if the file is exactly as the change left it. Otherwise nothing is written.
   Several changes to one file are undone newest first. A new file is deleted, with the folders made for it if they are empty.
 - Undone is final: ask for a new proposal. Deleting a chat deletes its originals. Changes applied before this version can't be undone.
@@ -562,7 +565,7 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 
 ## Changelog (newest first)
 
-- **2026-12-27 (t)**: Undo for approved changes; sandbox trial for Phase 2 passed. Suite **1,166 passed** (SQLite and Postgres). See section 0.15.
+- **2026-12-27 (t)**: Undo for approved changes; sandbox trial for Phase 2 passed. Suite **1,173 passed** (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (s)**: Pivot to Local Cortex. Phase 1: a project folder with a read/search/propose agent and approval cards, local mode only.
   Suite **1,154 passed** (SQLite and Postgres). See section 0.14.
 - **2026-12-27 (r)**: Sources-Only mode and per-project instructions. Suite **982 passed** (SQLite and Postgres). See section 0.13.

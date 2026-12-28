@@ -376,6 +376,27 @@ def test_restore_puts_back_exact_bytes_mode_and_folders(ws, folder):
     assert sorted(p.name for p in (folder / "a").iterdir()) == ["yours.txt"]  # only what was made and is empty goes
 
 
+def test_an_edit_can_not_make_a_file_too_large_to_undo(ws, folder, monkeypatch):
+    monkeypatch.setattr(lw, "MAX_FILE_BYTES", 100)
+    change = ws.propose_edit("src/app.py", "return a - b", "return a + b", "r")
+    (folder / "src" / "app.py").write_text("return a - b" + "#" * 88)  # full
+    ws.prepare(change)
+    big = lw.Change("edit", "src/app.py", "return a - b", "return a + b + c", "r", "")
+    with pytest.raises(WorkspaceError, match="too large"):
+        ws.prepare(big)
+
+
+def test_a_file_system_error_while_checking_is_explained(ws, monkeypatch):
+    change = ws.propose_new_file("n.py", "x", "r")
+
+    def deny(*_):
+        raise PermissionError
+
+    monkeypatch.setattr(Workspace, "_check_new", deny)
+    with pytest.raises(WorkspaceError, match="could not be checked"):
+        ws.prepare(change)
+
+
 def test_an_edit_made_between_checking_and_writing_is_kept(ws, folder):
     change = ws.prepare(ws.propose_edit("src/app.py", "return a - b", "return a + b", "r"))
     (folder / "src" / "app.py").write_text("yours")

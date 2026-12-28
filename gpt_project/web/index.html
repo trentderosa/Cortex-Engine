@@ -1311,7 +1311,7 @@
         diff.appendChild(row);
       }
       const actions = add("change-actions", "");
-      const settled = { applied: "\u2713 Approved and applied", rejected: "Rejected. Nothing was written.", undone: "Undone. The file is as it was before." };
+      const settled = { applied: "\u2713 Approved and applied", rejected: "Rejected. Nothing was written.", undone: "Undone. The file is as it was before.", unclear: "Cortex stopped while applying this, and the file was edited since. Compare it with the diff above. Nothing more was written." };
       if (settled[change.status]) {
         const state = document.createElement("span");
         state.textContent = settled[change.status];

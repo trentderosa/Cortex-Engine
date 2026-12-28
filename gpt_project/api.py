@@ -57,7 +57,7 @@ from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
 from .core.local_agent import TOOL_TOKENS, build_messages, run_agent
 from .core.local_store import LocalStore
-from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_root
+from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_root, text_fingerprint
 from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
 from .core.safe_logging import install_safe_exception_logging
@@ -2499,23 +2499,41 @@ def detach_local_folder(workspace_id: str, request: Request) -> dict:
 _changing_files = threading.Lock()
 
 
-def _approve_change(store: LocalStore, change: dict) -> bool:
+def _settle_interrupted(store: LocalStore, change: dict, undo: dict, decision: str) -> bool:
+    """The app stopped while applying this change: an undo record is there, but the change is still pending. False: nothing was written."""
+    try:
+        now = Workspace(change["root"]).fingerprint(change["path"])
+    except WorkspaceError:
+        now = "unreadable"
+    if now == undo["after"]:
+        if decision == "reject":
+            raise WorkspaceError("Cortex stopped right after writing this change, so it is already in the file. Approve it, then use Undo.")
+        return store.decide(change["id"], "applied")
+    if now == (None if undo["before"] is None else text_fingerprint(undo["before"])):
+        store.drop_undo(change["id"])
+        return False
+    # Edited since, so nobody can tell whether the change got in. Writing now could apply it twice.
+    return store.decide(change["id"], "unclear")
+
+
+def _approve_change(store: LocalStore, change: dict) -> None:
     folder = Workspace(change["root"])
-    undo = store.get_undo(change["id"])
-    if undo and folder.fingerprint(change["path"]) == undo["after"]:
-        return store.decide(change["id"], "applied")  # the app stopped right after writing the file
     snapshot = folder.prepare(Change(**{key: change[key] for key in Change.__dataclass_fields__}))
     store.save_undo(change["id"], snapshot)
-    return store.decide(change["id"], "applied", lambda: folder.write(snapshot))
+    try:
+        store.decide(change["id"], "applied", lambda: folder.write(snapshot))
+    except WorkspaceError:  # nothing was written
+        store.drop_undo(change["id"])
+        raise
 
 
-def _undo_change(store: LocalStore, change: dict) -> bool:
+def _undo_change(store: LocalStore, change: dict) -> None:
     undo = store.get_undo(change["id"])
     if not undo:
         raise WorkspaceError("This change was applied before Undo existed, so its original was not kept.")
     if store.later_change(change):
         raise WorkspaceError("A later change to this file is still applied. Undo that one first.")
-    return store.decide(change["id"], "undone", lambda: Workspace(change["root"]).restore(change["path"], **undo), was="applied")
+    store.decide(change["id"], "undone", lambda: Workspace(change["root"]).restore(change["path"], **undo), was="applied")
 
 
 @app.post("/workspaces/{workspace_id}/changes/{change_id}/{decision}", dependencies=[Depends(_check_local_request)])
@@ -2531,7 +2549,10 @@ def decide_change(workspace_id: str, change_id: int, decision: Literal["approve"
             detail = "This change is not applied." if decision == "undo" else f"This change was already {change['status']}."
             raise HTTPException(status_code=409, detail=detail)
         try:
-            if decision == "reject":
+            interrupted = store.get_undo(change_id) if decision != "undo" else None
+            if interrupted and _settle_interrupted(store, change, interrupted, decision):
+                pass
+            elif decision == "reject":
                 store.decide(change_id, "rejected")
             elif store.get_folder(workspace_id) != change["root"]:
                 raise WorkspaceError("This change was proposed for another folder than the one attached now, so nothing was written.")
