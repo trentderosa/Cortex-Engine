@@ -349,3 +349,50 @@ def test_unusual_fences(page):  # noqa: F811
 def test_html_in_an_answer_is_text(page):  # noqa: F811
     bad = "<pre><code><img src=x onerror=alert(1)></code></pre>"
     assert "<img" not in shown(page, bad) and "<img" not in shown(page, f"```\n{bad}\n```") and "<img" not in shown(page, f"```{bad}\nx\n```")
+
+
+# -- Full Autonomy ------------------------------------------------------------------------------------------
+
+AUTONOMY = "[byId('autonomySection').style.display, autonomyToggleEl.checked, byId('autonomyBadge').style.display]"
+
+
+def switch_autonomy(page, on):  # noqa: F811
+    page.run(f"(autonomyToggleEl.checked = {json.dumps(on)}, autonomyToggleEl.fire('change'))")
+
+
+def test_full_autonomy_is_switched_on_shown_and_used(agent_page, folder, monkeypatch):
+    page = agent_page  # noqa: F811
+    project = page.run("activeProjectId")
+    assert page.run(AUTONOMY) == ["", False, "none"]
+    switch_autonomy(page, True)
+    assert page.run(AUTONOMY) == ["", True, ""] and api._local_store().get_autonomy(project, str(folder))
+    ask(page, monkeypatch, [call("propose_file_edit", **EDIT)], "Fixed.")
+    assert (folder / "calc.py").read_text() == BUGGY.replace("-", "+")
+    (card,) = cards(page)
+    assert "Applied automatically" in card and "Show the change" in card and "+    return a + b" in card and "Approve" not in card
+    assert "Edit calc.py \u2014 edit applied" in page.chat and "Proposed an edit" not in page.chat
+    click(page, "undo")
+    assert "Undone" in cards(page)[0] and (folder / "calc.py").read_text() == BUGGY
+    switch_autonomy(page, False)
+    assert page.run(AUTONOMY) == ["", False, "none"]
+    ask(page, monkeypatch, [call("propose_file_edit", **EDIT)], "Please approve.")
+    assert "Approve & Apply" in cards(page)[1] and (folder / "calc.py").read_text() == BUGGY
+
+
+def test_the_switch_shows_what_the_server_says(agent_page, folder):
+    page = agent_page  # noqa: F811
+    page.run("(network.fail = (url) => url.endsWith('/autonomy') ? 500 : null)")
+    switch_autonomy(page, True)
+    assert page.run(AUTONOMY) == ["", False, "none"] and "broken on purpose" in page.run("byId('autonomyStatus').textContent")
+    page.run("(network.fail = null)")
+    switch_autonomy(page, True)
+    page.run("(sourcesOnlyEl.checked = true, sourcesOnlyEl.fire('change'))")
+    assert page.run(AUTONOMY) == ["", True, "none"], "Sources only switches the agent off"
+    page.run("(sourcesOnlyEl.checked = false, sourcesOnlyEl.fire('change'))")
+    first = page.run("activeProjectId")
+    page.run("createProject('Other')")
+    assert page.run(AUTONOMY) == ["none", False, "none"]
+    page.run(f"activateProject({json.dumps(first)})")
+    assert page.run(AUTONOMY) == ["", True, ""]
+    page.run("byId('detachFolderBtn').click()")
+    assert page.run(AUTONOMY) == ["none", False, "none"]

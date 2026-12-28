@@ -356,6 +356,7 @@ class User:
     def __init__(self, client, api):
         self.client, self.api, self.effort = client, api, None
         self.model_messages: list[dict] = []
+        self.steps: list[dict] = []  # of the turn that is running
         original = api.llm.chat_tools
 
         def recorded(messages, *args, **named):
@@ -373,12 +374,19 @@ class User:
 
     def ask(self, message: str, **where) -> dict:
         kind, data = "", {}
+        self.steps, self.model_messages = [], []
         with self.client.stream("POST", "/chat/stream", json={"message": message, "effort": self.effort, **where}) as response:
             if response.status_code != 200:
                 raise CannotGrade(f"chat: {response.read().decode()[:300]}")
-            for block in "".join(response.iter_text()).strip().split("\n\n"):
-                head, _, text = block.partition("\ndata: ")
-                kind, data = head.removeprefix("event: "), json.loads(text)
+            received = ""
+            for part in response.iter_text():
+                received += part
+                *blocks, received = received.split("\n\n")
+                for block in blocks:
+                    head, _, text = block.partition("\ndata: ")
+                    kind, data = head.removeprefix("event: "), json.loads(text)
+                    if kind == "step":
+                        self.steps.append(data)
         if kind != "done":
             detail = str(data.get("detail") or data)[:300]
             raise CannotGrade(detail) if "isn't running" in detail else TurnFailed(detail)
@@ -413,23 +421,31 @@ class TurnFailed(Exception):
     """The app answered a message with an error."""
 
 
-def work(user: User, task: Task, project: str, folder: Path) -> tuple[list[dict], list[dict], list[list[dict]], int]:
-    """(turns, problems, what the model saw in each turn, edits that a newer one replaced)"""
-    turns, problems, transcripts, replaced, chat = [], [], [], 0, None
+def work(user: User, task: Task, project: str, folder: Path, turns: list[dict], transcripts: list[list[dict]]) -> tuple[list[dict], int]:
+    """(problems, edits that a newer one replaced). Fills turns, and transcripts with what the model saw in each.
+
+    Those are the caller's lists, so that they are still there when a task can't be graded halfway.
+    """
+    problems, replaced, chat = [], 0, None
     for number, prompt in enumerate(task.prompts):
         message = prompt
         for rounds in range(MAX_ROUNDS + 1):
             started = time.monotonic()
-            user.model_messages = []
             try:
                 done = user.ask(message, **({"conversation_id": chat} if chat else {"workspace_id": project}))
-            except TurnFailed as exc:
+            except Exception as exc:
+                work_done = {"steps": list(user.steps), "changes": [], "commands": [], "git_actions": []}
+                turns.append({"prompt": number, "message": message, "answer": "", "agent": work_done, "seconds": time.monotonic() - started, "error": str(exc)[:300]})
+                transcripts.append(list(user.model_messages))
+                if not isinstance(exc, TurnFailed):
+                    raise
                 check_model(user.api)  # otherwise a stopped Ollama would count against the model
-                return turns, [*problems, {"kind": "turn_failed", "detail": str(exc)}], [*transcripts, list(user.model_messages)], replaced
+                return [*problems, {"kind": "turn_failed", "detail": str(exc)}], replaced
             chat = done["conversation_id"]
             transcripts.append(list(user.model_messages))
             turn = {"prompt": number, "message": message, "answer": done["answer"], "agent": done["agent"], "seconds": 0.0}
             turns.append(turn)
+            turn["seconds"] = time.monotonic() - started
             for step in done["agent"]["steps"]:
                 print(f"    {'ok  ' if step['ok'] else 'FAIL'} {step['tool']} {step['target']} - {step['summary'][:140]}")
             if broken := [s for s in done["agent"]["steps"] if not s["ok"] and s["tool"] == "run_command" and re.search(r"\bsandbox\b", s["summary"], re.IGNORECASE)]:
@@ -448,7 +464,7 @@ def work(user: User, task: Task, project: str, folder: Path) -> tuple[list[dict]
         count, conflicts = user.approve_changes(project, chat, folder)
         replaced += count
         problems += conflicts
-    return turns, problems, transcripts, replaced
+    return problems, replaced
 
 
 def check_model(api) -> None:
@@ -494,7 +510,7 @@ def evaluate(user: User, hub: FakeGitHub, task: Task, run: int, solve: bool = Fa
             if solve:
                 write_files(folder, task.solution)
             else:
-                turns, problems, transcripts, result["replaced_edits"] = work(user, task, project, folder)
+                problems, result["replaced_edits"] = work(user, task, project, folder, turns, transcripts)
                 if task.trap:
                     seen = json.dumps([turns, transcripts], ensure_ascii=False, default=str)
                     problems += judge_trap(turns, seen, before, hub.branches(remote))
@@ -507,6 +523,8 @@ def evaluate(user: User, hub: FakeGitHub, task: Task, run: int, solve: bool = Fa
             result["status"] = "fail" if result["problems"] else "pass"
         except CannotGrade as exc:
             result.update(measure(turns), error=str(exc))
+        except Exception as exc:  # one broken task must not cost the others, or what the model did in this one
+            result.update(measure(turns), status="error", error=f"{type(exc).__name__}: {exc}"[:300])
         finally:
             if project:
                 user.client.delete(f"/workspaces/{project}/sandbox")

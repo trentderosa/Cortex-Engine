@@ -254,7 +254,9 @@ def test_project_chats_show_in_the_project_at_once(page):
     page.run("createProject('Launch')")
     page.send()
     assert page.history[0].startswith("Weather chat")
-    assert "Weather chat" in page.run("workspaceConversationListEl.textContent")
+    assert page.run("[byId('historyTitle').textContent, leaveWorkspaceBtnEl.style.display]") == ["Chats in Launch", ""]
+    page.run("leaveWorkspaceBtnEl.click()")
+    assert page.run("[byId('historyTitle').textContent, leaveWorkspaceBtnEl.style.display]") == ["Chats", "none"]
 
 
 def test_project_memory_is_listed_and_can_be_forgotten(page):
@@ -355,7 +357,7 @@ def test_instructions_are_saved_cleared_and_not_lost_while_typing(project_page):
     project = page.run("activeProjectId")
     page.run("(projectInstructionsEl.value = 'Be brief', byId('saveInstructionsBtn').click())")
     assert api.storage.get_workspace(project)["instructions"] == "Be brief"
-    assert page.run("[projectInstructionsStatusEl.textContent, byId('projectInstructionsTitle').textContent]") == ["Saved.", "Custom Instructions (on)"]
+    assert page.run("[projectInstructionsStatusEl.textContent, byId('projectInstructionsTitle').textContent]") == ["Saved.", "Custom instructions (on)"]
     page.run("(projectInstructionsEl.value = 'Be brief and')")
     page.send()  # reloads the project
     assert page.run("projectInstructionsEl.value") == "Be brief and"

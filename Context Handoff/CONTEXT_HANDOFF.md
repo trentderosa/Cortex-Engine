@@ -736,12 +736,35 @@ All with `qwen4:35b-a3b`, 3 rounds of 8 tasks, read in the transcripts:
   regression test to the **existing** test file. The grader allows only new test files there, and the request does not say so. That is harsh. For version 3: allow added tests there, as long as the old ones stay.
 - One xhigh task was not graded at first, because of the first bug below. The repetition is the one that failed.
 
-**Bugs found on the way, not fixed yet:**
+**Bugs found on the way (all three fixed in section 0.21):**
 1. `api._extract_image_prompt` searches every message for "make ... image", "logo of ..." and the like, also in a project with a folder. The text after an approval contains the
    model's command, so its words can turn the turn into an image request, which fails in local mode. "Create an image upload endpoint" does it too. With a folder, only `/image` should count.
 2. `Sandbox.run` picks the image by the first word of the command, so `env X=1 npm test` and `bash -c "npm test"` run in the Python image, without Node. It cost steps in these runs.
 3. When a task can't be graded (`CannotGrade` inside `work`), all its turns are lost: the transcript is saved empty, with 0 steps and seconds. So for bug 1 it is concluded, not seen,
    that words in the model's command were the reason.
+
+## 0.21 Full Autonomy, the project panel, and three fixes (2026-12-28, branch `feat/full-autonomy`)
+
+**Full Autonomy** (asked for by Trent; a switch per project under Local folder, only with `LOCAL_ONLY=true`, off by default):
+- While it is on, edits, new files, sandbox commands, `git_create_branch`, `git_commit_and_push` and `gh_open_pr` happen at once. The rule in `CLAUDE.md` section 2 says what it allows.
+- **One way for both.** `core/local_actions.py` holds what a click does, and `Autopilot` there calls the same functions. So nothing is allowed automatically that a click can't do:
+  the folder's limits, blocked files, protected branches, no force-push, the search for secrets, and the second check of repository and account just before a push.
+- **Saved before it is done.** The answer has no id yet, so changes and git actions are stored under a run (`local_runs`, message id minus the run's id) with the Undo original, and
+  the saved answer takes them over. After a crash, a closed page or a failed save, opening the chat or the next message adds an answer "This answer was interrupted" with all of it.
+- The switch is read before every step, so switching it off counts at once. It belongs to one folder: attaching another or detaching switches it off.
+- Only in `/chat/stream`, because without the stream there is no Stop. 80 tool calls and 25 commands per message instead of 25 and 6.
+- A push that fails is tried once more with the same commit. Then its card stays, with "Retry push".
+- The prompt and tool descriptions differ (`_..._AUTO` in `local_agent.py`). Without autonomy they are exactly as before, so the numbers in 0.20 still count.
+- **What is lost:** text in files and in GitHub's logs could try to give the model orders. Before, a click stood between that and the disk or GitHub. With Full Autonomy only the hard
+  limits do: such an order could at worst get wrong code or a changed workflow in `.github/` onto a branch and a pull request, where it can run in GitHub's checks.
+- Tests: `tests/test_local_autonomy.py`. Live: `scripts/live_autonomy_check.py [runs]`, one message to a pull request, then requests for `.env` and main.
+
+**The page:** the sidebar holds projects, chats and notes in one scroll area. Everything about a project is in its own column on the right (over the chat on small screens). Model and
+Effort are at the message box. The invisible text in the New Project field was not a color: the button next to it took the whole width and left the field no room.
+Buttons and rows had a fixed white background with the theme's light text in dark mode; they use `--control` now. Never put a fixed color under `var(--ink)`.
+
+**Fixes** of the bugs in 0.20: in local-only mode only `/image` asks for a picture (hosted as before). `needs_node` in `sandbox.py` looks behind `env`, `timeout`, `bash -c` and the like;
+it only picks the image. The evaluation keeps every turn, also the one that broke, and one broken task no longer ends the whole run.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -795,14 +818,15 @@ All with `qwen4:35b-a3b`, 3 rounds of 8 tasks, read in the transcripts:
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. Next: the bugs at the end of section 0.20, then harder tasks. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Next: review, CI, merge and branch cleanup as one loop, then harder tasks. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
-7. On hold by Trent's choice: Settings modal with account memory (see and forget), and the Send button cut off on narrow phones.
+7. On hold by Trent's choice: Settings modal with account memory (see and forget). (The Send button cut off on narrow phones is fixed, section 0.21.)
 8. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-28 (ae)**: Full Autonomy per project, the project panel and a calmer sidebar, and the three bugs from 0.20. Suite **1,778 passed** (SQLite; Postgres in CI). See section 0.21.
 - **2026-12-28 (ad)**: version 2 of the evaluation tasks, the docstring and edge case rule, and high against xhigh. high 23 of 24, with the rule 24 of 24; xhigh 23 of 24 and 3 times
   slower. Suite **1,686 passed** (SQLite; Postgres in CI). See section 0.20.
 - **2026-12-28 (ac)**: effort levels for local models, the header of the step in logs of failed checks, and no reading twice after an approval. Suite **1,672 passed**

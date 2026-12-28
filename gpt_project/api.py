@@ -57,12 +57,14 @@ from .core.llm_wrapper import IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteMod
 from .core.dependencies import Dependencies, read_dependencies
 from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
+from .core.local_actions import GIT_BUSY, Autopilot, as_change, changing_files, perform_git_action, using_git
+from .core.local_actions import decide_change as settle_change
 from .core.local_agent import TOOL_TOKENS, build_messages, run_agent
 from .core.local_commands import Command, CommandRunner, show
 from .core.local_git import GitError, find_repo
 from .core.local_github import GitHub, look_up, repo_name
 from .core.local_store import LocalStore
-from .core.local_workspace import Change, Workspace, WorkspaceError, resolve_root, text_fingerprint
+from .core.local_workspace import Workspace, WorkspaceError, resolve_root
 from .core.pptx_text import PptxError, extract_pptx_text
 from .core.retriever import load_knowledge_chunks
 from .core.safe_logging import install_safe_exception_logging
@@ -288,6 +290,8 @@ def _extract_image_prompt(raw_message: str) -> str | None:
 
     if lower.startswith("/image ") or lower.startswith("/img "):
         return text.split(" ", 1)[1].strip()
+    if LLM_SETTINGS.local_only:
+        return None  # no image can be made here, so words like "create an image upload endpoint" are an ordinary question
 
     direct_prefixes = [
         "create an image of ",
@@ -990,7 +994,9 @@ def _open_local_folder(
         return None
     try:
         _check_local_request(request)
-        return Workspace(path)
+        folder = Workspace(path)
+        _recover_interrupted_runs(conversation_id)  # before the chat so far is read
+        return folder
     except (HTTPException, WorkspaceError) as exc:
         if chat_request.conversation_id is None:
             storage.delete_conversation(conversation_id)  # it was made for this message, which gets no answer
@@ -1001,7 +1007,7 @@ def _open_local_folder(
 
 def _ask_local_agent(
     folder: Workspace, conversation_id: str, workspace: dict, history: list[dict], memory_context: str, files_text: str, question: str, model: str,
-    signal: StopSignal | None = None, effort: str | None = None,
+    signal: StopSignal | None = None, effort: str | None = None, pilot: Autopilot | None = None,
 ) -> Generator[tuple[str, object], None, None]:
     store = _local_store()
     root, carried = _carried.get(conversation_id, ("", []))
@@ -1025,8 +1031,9 @@ def _ask_local_agent(
         has_github=github is not None,
         earlier_git=store.list_git_actions(conversation_id),
         waiting=waiting if goes_on else [],
+        autonomous=pilot is not None,
     )
-    return run_agent(llm, folder, messages, model, runner, signal, git, github, effort, carried if goes_on else [])
+    return run_agent(llm, folder, messages, model, runner, signal, git, github, effort, carried if goes_on else [], pilot)
 
 
 def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) -> CommandRunner | None:
@@ -1039,11 +1046,10 @@ def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) 
     return CommandRunner(folder, sandbox["volume"], sandbox["fingerprint"], store.list_allowed(workspace_id), waiting)
 
 
-def _as_change(row: dict) -> Change:
-    return Change(**{key: row[key] for key in Change.__dataclass_fields__})
+_as_change = as_change
 
 
-def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversation_id: str, result: dict):
+def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversation_id: str, result: dict, run: int | None = None):
     """What storage.add_turn saves with the answer of an agent turn."""
     _carried.pop(conversation_id, None)  # it was for this turn, whether or not it was used
     if not folder:
@@ -1055,13 +1061,28 @@ def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversat
             _carried.pop(next(iter(_carried)))
     return lambda conn, message_id: LocalStore.add_turn(
         conn, str(workspace["id"]), conversation_id, message_id, str(folder.root), result["steps"], result["changes"], result["commands"],
-        result["git_actions"],
+        result["git_actions"], run,
     )
+
+
+_recovering = threading.Lock()
+
+
+def _recover_interrupted_runs(conversation_id: str) -> None:
+    """Full Autonomy did something, and then the app or the page was closed before the answer was saved. The user must still see it."""
+    store = _local_store()
+    with _recovering:
+        for run in Autopilot.interrupted_runs(store, conversation_id):
+            steps = [*run["steps"], {"tool": "stop", "target": "", "ok": False, "summary": "Interrupted"}]
+            storage.add_turn(
+                conversation_id, run["question"], "This answer was interrupted before I was done. What I had already done is listed here.", None, False,
+                lambda conn, message_id: LocalStore.add_turn(conn, run["workspace_id"], conversation_id, message_id, run["root"], steps, [], run=run["id"]),
+            )
 
 
 def _public_change(change: dict) -> dict:
     shown = {key: change[key] for key in ("id", "workspace_id", "kind", "path", "reason", "diff", "status")}
-    return {**shown, "can_undo": change["status"] == "applied" and change["undo_id"] is not None}
+    return {**shown, "can_undo": change["status"] == "applied" and change["undo_id"] is not None, "auto": bool(change["auto"])}
 
 
 def _public_command(command: dict) -> dict:
@@ -1072,7 +1093,7 @@ def _public_command(command: dict) -> dict:
 def _public_git_action(action: dict, problem: str = "") -> dict:
     shown = {key: action[key] for key in ("id", "workspace_id", "conversation_id", "kind", "reason", "status", "result")}
     details = {key: value for key, value in action["details"].items() if key not in ("tree", "parent", "head")}
-    return {**shown, "details": details, "problem": problem}
+    return {**shown, "details": details, "problem": problem, "auto": bool(action["auto"])}
 
 
 def _agent_work(conversation_id: str) -> dict[int, dict]:
@@ -1080,11 +1101,13 @@ def _agent_work(conversation_id: str) -> dict[int, dict]:
     store = _local_store()
     work = {message_id: {"steps": steps, "changes": [], "commands": [], "git_actions": []} for message_id, steps in store.get_steps(conversation_id).items()}
     for change in store.list_changes(conversation_id):
-        work[change["message_id"]]["changes"].append(_public_change(change))
+        if change["message_id"] > 0:  # else its turn is still running
+            work[change["message_id"]]["changes"].append(_public_change(change))
     for command in store.list_commands(conversation_id):
         work[command["message_id"]]["commands"].append(_public_command(command))
     for action in store.list_git_actions(conversation_id):
-        work[action["message_id"]]["git_actions"].append(_public_git_action(action))
+        if action["message_id"] > 0:
+            work[action["message_id"]]["git_actions"].append(_public_git_action(action))
     return work
 
 
@@ -1914,9 +1937,12 @@ async def upload_file(
 def get_conversation(conversation_id: str, request: Request) -> ConversationResponse:
     user = _current_user(request)
     _conversation_access_check(conversation_id, user)
-    messages = [{**m, "citations": _public_citations(m["citations"])} for m in storage.get_cited_messages(conversation_id)]
     conversation = storage.get_conversation_record(conversation_id) or {}
-    if _owns_local_project(user, conversation.get("workspace_id")):
+    owns_folder = _owns_local_project(user, conversation.get("workspace_id"))
+    if owns_folder:
+        _recover_interrupted_runs(conversation_id)
+    messages = [{**m, "citations": _public_citations(m["citations"])} for m in storage.get_cited_messages(conversation_id)]
+    if owns_folder:
         work = _agent_work(conversation_id)
         messages = [{**m, "agent": work[m["id"]]} if m["id"] in work else m for m in messages]
     return ConversationResponse(
@@ -2338,8 +2364,20 @@ def chat_stream(chat_request: ChatRequest, request: Request):
 
     chat_request.conversation_id = conversation_id
     chat_request.workspace_id = workspace["id"] if workspace else chat_request.workspace_id
+    signal = StopSignal()
+    pilot = None  # only here: without the stream there is no Stop button
+    if folder and _local_store().get_autonomy(str(workspace["id"]), str(folder.root)):
+        pilot = Autopilot(_local_store(), folder, str(workspace["id"]), conversation_id, sanitized_message, signal)
+
     def event_gen():
-        run_id, signal = uuid.uuid4().hex, StopSignal()
+        try:
+            yield from answer()
+        finally:
+            if pilot:
+                pilot.close()
+
+    def answer():
+        run_id = uuid.uuid4().hex
         meta = {"conversation_id": conversation_id}
         if folder:
             meta.update(workspace_id=str(workspace["id"]), run_id=run_id)  # what the Stop button needs
@@ -2354,7 +2392,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 _agent_runs[run_id] = (str(workspace["id"]), signal)
             yield f"event: meta\ndata: {json.dumps(meta)}\n\n"
             for event_type, event_data in _ask_local_agent(
-                folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, signal, effort
+                folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, signal, effort, pilot
             ) if folder else chat_service.ask_stream(
                 question=sanitized_message,
                 history=history,
@@ -2400,7 +2438,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         citations = find_citations(final_answer, files.passages)
         try:
             turn = storage.add_turn(
-                conversation_id, sanitized_message, final_answer, citations, sources_only, _save_agent_work(folder, workspace, conversation_id, agent)
+                conversation_id, sanitized_message, final_answer, citations, sources_only,
+                _save_agent_work(folder, workspace, conversation_id, agent, pilot.run if pilot else None),
             )
         except Exception:
             logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
@@ -2578,7 +2617,7 @@ def _describe_local_folder(workspace_id: str) -> dict | None:
     except WorkspaceError as exc:
         problem = str(exc)
     allowed = [{"argv": argv, "command": show(argv)} for argv in store.list_allowed(workspace_id)]
-    return {"path": path, "problem": problem, "sandbox": store.get_sandbox(workspace_id) is not None, "allowed_commands": allowed, **github}
+    return {"path": path, "problem": problem, "sandbox": store.get_sandbox(workspace_id) is not None, "allowed_commands": allowed, "autonomy": store.get_autonomy(workspace_id, path), **github}
 
 
 def _own_local_project(workspace_id: str, request: Request) -> None:
@@ -2601,6 +2640,7 @@ def attach_local_folder(workspace_id: str, body: LocalFolderRequest, request: Re
         _remove_sandbox(workspace_id)
         _local_store().disallow(workspace_id)
         _local_store().set_github(workspace_id)
+        _local_store().set_autonomy(workspace_id)
     _local_store().set_folder(workspace_id, str(root))
     return {"local_folder": _describe_local_folder(workspace_id)}
 
@@ -2612,8 +2652,24 @@ def detach_local_folder(workspace_id: str, request: Request) -> dict:
     _local_store().set_folder(workspace_id, None)
     _local_store().disallow(workspace_id)
     _local_store().set_github(workspace_id)
+    _local_store().set_autonomy(workspace_id)
     _remove_sandbox(workspace_id)
     return {"local_folder": None}
+
+
+class AutonomyRequest(BaseModel):
+    on: bool
+
+
+@app.put("/workspaces/{workspace_id}/autonomy", dependencies=[Depends(_check_local_request)])
+def set_autonomy(workspace_id: str, body: AutonomyRequest, request: Request) -> dict:
+    """Full Autonomy: the agent works in this project without cards, until it is switched off or another folder is attached."""
+    _own_local_project(workspace_id, request)
+    path = _local_store().get_folder(workspace_id)
+    if not path:
+        raise HTTPException(status_code=409, detail="Attach a folder first.")
+    _local_store().set_autonomy(workspace_id, path if body.on else None)
+    return {"local_folder": _describe_local_folder(workspace_id)}
 
 
 class GitHubRequest(BaseModel):
@@ -2648,16 +2704,13 @@ def disconnect_github(workspace_id: str, request: Request) -> dict:
     return {"local_folder": _describe_local_folder(workspace_id)}
 
 
-_using_git = threading.Lock()
-
-
 @app.post("/workspaces/{workspace_id}/git-actions/{action_id}/{decision}", dependencies=[Depends(_check_local_request)])
 def decide_git_action(workspace_id: str, action_id: int, decision: Literal["approve", "reject"], request: Request) -> dict:
-    """The only way the agent's work gets into git or to GitHub: exactly what the card showed, after a click."""
+    """Exactly what the card showed, after a click. With Full Autonomy the same is done without one (local_actions.py)."""
     _own_local_project(workspace_id, request)
     store = _local_store()
-    if not _using_git.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="Another git action is still running. Wait until it is done.")
+    if not using_git.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail=GIT_BUSY)
     try:
         action = store.get_git_action(workspace_id, action_id)
         if not action:
@@ -2676,20 +2729,13 @@ def decide_git_action(workspace_id: str, action_id: int, decision: Literal["appr
                     GitHub(repo, {}).leave(details)  # if git is busy, the card stays open
             store.settle_git_action(action_id, "rejected", {"summary": f"Commit {made[:9]} stays on this computer. It was not pushed."} if made else None)
         else:
-            connection = store.get_github(workspace_id, action["root"])
-            if store.get_folder(workspace_id) != action["root"] or not connection:
-                raise WorkspaceError("GitHub is not connected any more for the folder this was meant for, so nothing was done.")
-            repo = find_repo(Workspace(action["root"]))
-            if not repo:
-                raise WorkspaceError("The folder is not a git repository any more.")
-            result = GitHub(repo, connection).perform(action["kind"], details, lambda changed: store.save_git_details(action_id, changed))
-            store.settle_git_action(action_id, "done", result)
+            perform_git_action(store, action)
     except WorkspaceError as exc:
         if not (action["details"].get("commit") and decision == "approve"):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return _public_git_action(action, problem=str(exc))  # the commit was made: the card now offers to push it again
     finally:
-        _using_git.release()
+        using_git.release()
     return _public_git_action(store.get_git_action(workspace_id, action_id) or action)
 
 
@@ -2825,49 +2871,12 @@ def disallow_command(workspace_id: str, body: AllowedCommandRequest, request: Re
     return {"local_folder": _describe_local_folder(workspace_id)}
 
 
-_changing_files = threading.Lock()
-
-
-def _settle_interrupted(store: LocalStore, change: dict, undo: dict, decision: str) -> bool:
-    """The app stopped while applying this change: an undo record is there, but the change is still pending. False: nothing was written."""
-    now = Workspace(change["root"]).fingerprint(change["path"])  # if it can't be read now, the change stays open for a later try
-    if now == undo["after"]:
-        if decision == "reject":
-            raise WorkspaceError("Cortex stopped right after writing this change, so it is already in the file. Approve it, then use Undo.")
-        return store.decide(change["id"], "applied")
-    if now == (None if undo["before"] is None else text_fingerprint(undo["before"])):
-        store.drop_undo(change["id"])
-        return False
-    # Edited since, so nobody can tell whether the change got in. Writing now could apply it twice.
-    return store.decide(change["id"], "unclear")
-
-
-def _approve_change(store: LocalStore, change: dict) -> None:
-    folder = Workspace(change["root"])
-    snapshot = folder.prepare(_as_change(change))
-    store.save_undo(change["id"], snapshot)
-    try:
-        store.decide(change["id"], "applied", lambda: folder.write(snapshot))
-    except WorkspaceError:  # nothing was written
-        store.drop_undo(change["id"])
-        raise
-
-
-def _undo_change(store: LocalStore, change: dict) -> None:
-    undo = store.get_undo(change["id"])
-    if not undo:
-        raise WorkspaceError("This change was applied before Undo existed, so its original was not kept.")
-    if store.later_change(change):
-        raise WorkspaceError("A later change to this file is still applied. Undo that one first.")
-    store.decide(change["id"], "undone", lambda: Workspace(change["root"]).restore(change["path"], **undo), was="applied")
-
-
 @app.post("/workspaces/{workspace_id}/changes/{change_id}/{decision}", dependencies=[Depends(_check_local_request)])
 def decide_change(workspace_id: str, change_id: int, decision: Literal["approve", "reject", "undo"], request: Request) -> dict:
-    """The only way the agent's work reaches the disk, or is taken back from it."""
+    """The agent's work reaches the disk with a click here, or without one when Full Autonomy is on (local_actions.py). Undo is always here."""
     _own_local_project(workspace_id, request)
     store = _local_store()
-    with _changing_files:  # one at a time, so that what is kept for Undo is always the original
+    with changing_files:
         change = store.get_change(workspace_id, change_id)
         if not change:
             raise HTTPException(status_code=404, detail="Change not found.")
@@ -2875,15 +2884,7 @@ def decide_change(workspace_id: str, change_id: int, decision: Literal["approve"
             detail = "This change is not applied." if decision == "undo" else f"This change was already {change['status']}."
             raise HTTPException(status_code=409, detail=detail)
         try:
-            interrupted = store.get_undo(change_id) if decision != "undo" else None
-            if interrupted and _settle_interrupted(store, change, interrupted, decision):
-                pass
-            elif decision == "reject":
-                store.decide(change_id, "rejected")
-            elif store.get_folder(workspace_id) != change["root"]:
-                raise WorkspaceError("This change was proposed for another folder than the one attached now, so nothing was written.")
-            else:
-                (_undo_change if decision == "undo" else _approve_change)(store, change)
+            settle_change(store, change, decision)
         except WorkspaceError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return _public_change(store.get_change(workspace_id, change_id) or change)

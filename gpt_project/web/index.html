@@ -28,6 +28,8 @@
       --code-bg: #eef4ff;
       --code-border: #d6e4ff;
       --pre-bg: #f8fbff;
+      --control: #ffffff; /* buttons, inputs and rows: always with --ink on them */
+      --link: #2e6fb0;
     }
     .dark {
       --bg-a: #0d1117;
@@ -52,6 +54,8 @@
       --code-bg: #1e2838;
       --code-border: #2d3748;
       --pre-bg: #161b22;
+      --control: #1c2128;
+      --link: #58a6ff;
     }
     * { box-sizing: border-box; }
     body {
@@ -87,16 +91,16 @@
       backdrop-filter: blur(12px);
       box-shadow: none;
       display: grid;
-      grid-template-columns: 280px 1fr;
+      grid-template-columns: 272px minmax(0, 1fr);
       overflow: hidden;
       transform: translateY(14px);
       opacity: 0;
       animation: fadeIn 450ms ease forwards;
       transition: grid-template-columns 0.25s ease;
     }
-    .app.sidebar-hidden {
-      grid-template-columns: 0 1fr;
-    }
+    .app.panel-open { grid-template-columns: 272px minmax(0, 1fr) 360px; }
+    .app.sidebar-hidden { grid-template-columns: 0 minmax(0, 1fr); }
+    .app.sidebar-hidden.panel-open { grid-template-columns: 0 minmax(0, 1fr) 360px; }
     .app.sidebar-hidden aside {
       width: 0;
       min-width: 0;
@@ -111,13 +115,12 @@
     }
     aside {
       border-right: 1px solid var(--line);
-      padding: 22px 18px;
+      padding: 18px 12px 12px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
       background: var(--aside-bg);
-      overflow-y: auto;
-      overflow-x: hidden;
+      overflow: hidden; /* only .sidebar-scroll scrolls */
       min-height: 0;
       transition: opacity 0.2s ease, padding 0.25s ease;
     }
@@ -128,31 +131,20 @@
       overflow-x: hidden;
       display: flex;
       flex-direction: column;
-      gap: 12px;
-      padding-right: 2px;
+      gap: 24px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--line) transparent;
     }
+    .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px 0 8px; }
     .logo {
       font-family: "Space Grotesk", system-ui, sans-serif;
-      font-size: 27px;
-      letter-spacing: 0.2px;
+      font-size: 19px;
       font-weight: 700;
     }
-    .tag {
-      margin-top: -8px;
-      color: var(--muted);
-      font-size: 13px;
-    }
-    .controls {
-      margin-top: 8px;
-      display: grid;
-      gap: 10px;
-    }
+    .tag { color: var(--muted); font-size: 12px; }
     .auth-box {
-      margin-top: 4px;
-      border: 1px solid var(--line);
-      background: var(--panel);
-      border-radius: 12px;
-      padding: 10px;
+      border-top: 1px solid var(--line);
+      padding: 12px 8px 0;
       display: grid;
       gap: 8px;
     }
@@ -170,9 +162,9 @@
     }
     .plan-actions button {
       flex: 1;
-      border: 1px solid #b9d8ff;
-      background: #edf6ff;
-      color: #1a4f83;
+      border: 1px solid var(--line);
+      background: var(--brand-soft);
+      color: var(--ink);
       border-radius: 9px;
       padding: 7px 8px;
       font-size: 12px;
@@ -182,7 +174,7 @@
     .auth-actions button {
       flex: 1;
       border: 1px solid var(--line);
-      background: #fff;
+      background: var(--control);
       color: var(--ink);
       border-radius: 9px;
       padding: 7px 8px;
@@ -191,16 +183,16 @@
       cursor: pointer;
     }
     .auth-secondary {
-      border: 1px solid #c7d8ef;
-      background: #f7fbff;
-      color: #2a4d75;
-      border-radius: 9px;
-      padding: 7px 8px;
-      font-size: 12px;
-      font-weight: 700;
+      border: 1px solid var(--line);
+      background: var(--control);
+      color: var(--ink);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
       cursor: pointer;
-      width: 100%;
     }
+    .auth-secondary:hover, .section-toggle-btn:hover, .sidebar-toggle:hover, .attach-btn:hover { background: var(--hover); }
     .auth-user {
       font-size: 12px;
       color: var(--muted);
@@ -210,7 +202,7 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 14px;
+      font-size: 12px;
       color: var(--muted);
     }
     .btn {
@@ -245,7 +237,7 @@
     }
     .sidebar-toggle {
       border: 1px solid var(--line);
-      background: #fff;
+      background: var(--control);
       color: var(--ink);
       font-weight: 700;
       font-size: 12px;
@@ -338,7 +330,7 @@
       from { transform: translateY(6px); opacity: 0.25; }
       to { transform: translateY(0); opacity: 1; }
     }
-    .user { align-self: flex-end; background: var(--user); border-color: #bfd9fb; }
+    .user { align-self: flex-end; background: var(--user); }
     .bot { align-self: flex-start; background: var(--bot); }
     .thinking {
       display: inline-flex;
@@ -380,7 +372,7 @@
       border-top: 1px solid var(--line);
       padding: 12px;
       display: grid;
-      grid-template-columns: auto 1fr auto;
+      grid-template-columns: auto minmax(0, 1fr) auto;
       grid-template-rows: auto auto;
       gap: 10px;
       background: var(--form-bg);
@@ -410,13 +402,14 @@
       grid-column: 1 / -1;
       display: flex;
       flex-wrap: wrap;
+      align-items: center;
       gap: 8px;
       padding-top: 2px;
     }
     .starter-chip {
-      border: 1px solid #b8d7ff;
-      background: #eef6ff;
-      color: #234f7b;
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--muted);
       border-radius: 999px;
       padding: 6px 10px;
       font-size: 12px;
@@ -428,9 +421,9 @@
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      border: 1px solid #bfd9fb;
-      background: #eef6ff;
-      color: #23476d;
+      border: 1px solid var(--line);
+      background: var(--brand-soft);
+      color: var(--ink);
       border-radius: 999px;
       padding: 6px 10px;
       font-size: 12px;
@@ -444,22 +437,20 @@
       font-weight: 700;
     }
     .attachment-state {
-      color: #416993;
+      color: var(--muted);
       font-size: 11px;
     }
     .attachment-remove {
       border: none;
       background: transparent;
-      color: #2d5b8a;
+      color: var(--muted);
       cursor: pointer;
       font-size: 14px;
       line-height: 1;
       padding: 0;
     }
     .attachment-chip.uploaded {
-      background: #e8fff3;
-      border-color: #b8eccf;
-      color: #1f5c3f;
+      border-color: #2da44e;
     }
     input, button {
       font: inherit;
@@ -485,7 +476,7 @@
     }
     .attach-btn {
       border: 1px solid var(--line);
-      background: #fff;
+      background: var(--control);
       color: var(--ink);
       font-weight: 700;
       min-width: 80px;
@@ -509,7 +500,7 @@
     }
     @media (max-width: 920px) {
       .app {
-        grid-template-columns: 1fr !important;
+        grid-template-columns: minmax(0, 1fr) !important;
         height: 100vh;
         width: 100vw;
         transition: none;
@@ -517,7 +508,7 @@
       .app.sidebar-hidden aside {
         width: 280px;
         min-width: unset;
-        padding: 22px 18px;
+        padding: 18px 12px 12px;
         opacity: 1;
         pointer-events: auto;
         border-right: 1px solid var(--line);
@@ -532,167 +523,123 @@
         z-index: 200;
         border-right: 1px solid var(--line);
         border-bottom: none;
-        padding: 22px 18px;
-        gap: 16px;
+        background: var(--input-bg);
         transform: translateX(-100%);
         transition: transform 0.25s ease;
-        overflow-y: auto;
-        overflow-x: hidden;
       }
       aside.mobile-open {
         transform: translateX(0);
         box-shadow: 4px 0 24px rgba(10, 20, 40, 0.18);
       }
       .sidebar-backdrop { display: block; }
-      .logo { font-size: 22px; }
-      .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
       #chat { padding-bottom: 18px; }
-    }
-    .history-wrap {
-      flex: 1 1 auto;
-      min-height: 160px;
-      display: grid;
-      grid-template-rows: auto 1fr;
-      margin-top: 4px;
+      .composer-options { margin-left: 0; }
+      .autonomy-badge { margin-left: 0; }
     }
     .legal-links {
-      margin-top: auto;
       display: flex;
-      gap: 10px;
+      gap: 12px;
       font-size: 12px;
-      color: var(--muted);
-      padding-top: 8px;
+      padding: 0 8px;
     }
     .legal-links a {
-      color: #2e6fb0;
+      color: var(--muted);
       text-decoration: none;
-      font-weight: 700;
     }
     .legal-links a:hover { text-decoration: underline; }
-    .history-title {
-      font-size: 12px;
-      color: var(--muted);
-      margin-bottom: 6px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-    }
-    .history-list {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-      overflow-y: auto;
-      display: grid;
-      gap: 6px;
-      max-height: 200px;
-    }
-    .history-item {
-      display: flex;
-      align-items: stretch;
-      gap: 4px;
-    }
-    .history-item-btn {
+    .side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding: 0 4px 0 8px; margin-bottom: 4px; }
+    .history-title, .knowledge-title { font-size: 13px; color: var(--muted); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .history-list, .knowledge-list, .workspace-proj-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+    .history-item, .workspace-item { position: relative; display: flex; align-items: center; min-width: 0; border-radius: 8px; color: var(--ink); }
+    .history-item:hover, .workspace-item:hover { background: var(--hover); }
+    .history-item:has(.active), .workspace-item.active { background: var(--brand-soft); }
+    .history-item-btn, .workspace-item-btn {
       flex: 1;
       min-width: 0;
       text-align: left;
-      border: 1px solid var(--line);
-      background: var(--bot);
-      color: var(--ink);
-      border-radius: 10px;
-      padding: 8px 10px;
-      font-size: 12px;
-      line-height: 1.3;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      border-radius: 8px;
+      padding: 8px;
+      font-size: 14px;
+      line-height: 1.35;
       cursor: pointer;
     }
-    .history-item-btn.active {
-      border-color: var(--brand);
-      background: var(--brand-soft);
-    }
-    .history-del-btn {
-      border: 1px solid var(--line);
-      background: var(--bot);
+    .workspace-item-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .history-item-btn:focus-visible, .workspace-item-btn:focus-visible, .history-del-btn:focus-visible, .project-section > summary:focus-visible, .link-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+    .history-del-btn, .knowledge-del-btn {
+      border: 0;
+      background: transparent;
       color: var(--muted);
-      border-radius: 8px;
-      padding: 4px 7px;
-      font-size: 13px;
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 15px;
+      line-height: 1;
       cursor: pointer;
       flex-shrink: 0;
-      align-self: center;
-      line-height: 1;
     }
-    .history-del-btn:hover { background: var(--error); color: #fff; border-color: var(--error); }
-    .history-preview {
-      display: block;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      font-weight: 600;
-    }
-    .history-time {
-      display: block;
-      color: var(--muted);
-      margin-top: 3px;
-    }
+    .history-del-btn { margin-right: 4px; opacity: 0; }
+    .history-item:hover .history-del-btn, .history-del-btn:focus-visible { opacity: 1; }
+    @media (hover: none) { .history-del-btn { opacity: 1; } }
+    .history-del-btn:hover, .knowledge-del-btn:hover { color: var(--error); }
+    .history-preview, .workspace-item-name { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .history-time { display: block; color: var(--muted); font-size: 12px; }
+    .link-btn { border: 0; background: transparent; color: var(--link); padding: 4px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+    .link-btn:hover { text-decoration: underline; }
     .bubble-actions {
       display: flex;
       gap: 6px;
       margin-top: 8px;
     }
-    .knowledge-section { margin-top: 6px; }
-    .section-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .section-toggle-btn {
       border: 1px solid var(--line);
-      background: #fff;
+      background: var(--control);
       color: var(--ink);
       border-radius: 8px;
-      padding: 5px 8px;
-      font-size: 11px;
-      font-weight: 700;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
       cursor: pointer;
       flex-shrink: 0;
     }
-    .section-toggle-btn.primary {
-      background: var(--brand-soft);
-      color: var(--brand);
-      border-color: #c3deff;
-    }
-    .knowledge-title { font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
-    .knowledge-list { list-style: none; margin: 6px 0 0 0; padding: 0; display: grid; gap: 4px; max-height: 160px; overflow-y: auto; }
-    .knowledge-item { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; background: #fff; }
-    .knowledge-item-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .knowledge-del-btn { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; line-height: 1; }
-    .knowledge-del-btn:hover { color: var(--error); }
-    .workspace-section { margin-top: 6px; display: grid; gap: 8px; }
-    .workspace-section > *, .knowledge-item { min-width: 0; } /* long text is cut short instead of widening the sidebar */
-    .workspace-creator { display: grid; gap: 4px; }
-    .workspace-empty { font-size: 11px; color: var(--muted); padding: 4px 0; }
-    .workspace-proj-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 220px; overflow-y: auto; }
-    .workspace-summary { font-size: 11px; color: var(--muted); line-height: 1.45; margin-bottom: 4px; }
-    .workspace-item { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: #fff; cursor: pointer; transition: background 0.12s; }
-    .workspace-item:hover { background: var(--hover); }
-    .workspace-item.active { border-color: var(--accent); background: var(--accent-pale, #e8f0fe); font-weight: 700; color: var(--brand); }
-    .workspace-item-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .workspace-item-meta { font-size: 10px; color: var(--muted); flex-shrink: 0; }
-    .workspace-panel { margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
-    .workspace-panel-name { font-size: 12px; font-weight: 700; margin-bottom: 6px; color: var(--ink); }
-    .workspace-input { font-size: 11px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); flex: 1; min-width: 0; }
-    .workspace-row { display: flex; gap: 4px; margin-top: 4px; }
-    .workspace-meta-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-      color: var(--muted);
-      margin-bottom: 6px;
+    .knowledge-item { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: 13px; line-height: 1.45; color: var(--ink); padding: 6px 0; }
+    .sidebar-scroll .knowledge-item { padding: 6px 4px 6px 8px; font-size: 14px; }
+    .knowledge-item-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .workspace-creator { display: grid; gap: 8px; padding: 4px 8px 10px; }
+    .workspace-empty { font-size: 13px; color: var(--muted); padding: 4px 8px; }
+    .workspace-item-meta { font-size: 12px; color: var(--muted); flex-shrink: 0; }
+    .workspace-input { width: 100%; min-width: 0; font-size: 14px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--input-bg); color: var(--ink); }
+    .workspace-input::placeholder { color: var(--muted); opacity: 1; }
+    .workspace-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .workspace-row .workspace-input { flex: 1 1 140px; width: auto; }
+    /* Everything about one project, in a column of its own. Only the column scrolls. */
+    .project-panel { display: none; min-width: 0; min-height: 0; overflow-y: auto; border-left: 1px solid var(--line); background: var(--aside-bg); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+    .panel-open .project-panel { display: block; }
+    .project-panel-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 12px; background: var(--input-bg); }
+    .workspace-panel-name { font-size: 18px; line-height: 1.3; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+    .workspace-summary { margin: 0 20px 16px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 13px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+    .project-section { border-top: 1px solid var(--line); padding: 0 20px; }
+    .project-section > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 0; font-size: 14px; font-weight: 600; cursor: pointer; list-style: none; }
+    .project-section > summary::-webkit-details-marker { display: none; }
+    .project-section > summary::after { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform 0.15s ease; flex-shrink: 0; margin-right: 4px; }
+    .project-section[open] > summary::after { transform: rotate(-135deg); }
+    .project-section-body { display: grid; gap: 10px; padding-bottom: 20px; }
+    .project-section-body > * { min-width: 0; }
+    .project-block { display: grid; gap: 10px; padding-top: 14px; }
+    @media (prefers-reduced-motion: reduce) { .project-section > summary::after, .app, aside { transition: none; } }
+    @media (max-width: 1180px) {
+      .app.panel-open { grid-template-columns: 272px minmax(0, 1fr); }
+      .app.sidebar-hidden.panel-open { grid-template-columns: 0 minmax(0, 1fr); }
+      .project-panel { position: fixed; inset: 0 0 0 auto; width: min(380px, 100vw); z-index: 198; background: var(--input-bg); box-shadow: -4px 0 24px rgba(10, 20, 40, 0.18); }
     }
     .workspace-chip {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      border: 1px solid #c3deff;
+      border: 1px solid var(--line);
       background: var(--brand-soft);
-      color: var(--brand);
+      color: var(--ink);
       border-radius: 999px;
       padding: 5px 10px;
       font-size: 11px;
@@ -721,13 +668,23 @@
     .sources-toggle input { margin: 0; }
     .sources-toggle.on { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); }
     .sources-toggle.locked { cursor: default; }
-    .project-setting { display: flex; align-items: flex-start; gap: 6px; font-size: 11px; line-height: 1.45; color: var(--ink); }
-    .project-setting input { margin: 2px 0 0 0; }
-    .project-instructions summary { cursor: pointer; font-size: 11px; font-weight: 700; color: var(--muted); }
-    .project-instructions textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; resize: vertical; font-family: inherit; line-height: 1.4; }
-    .project-instructions-status { font-size: 11px; color: var(--muted); }
-    .local-folder-path { font-size: 11px; overflow-wrap: anywhere; color: var(--ink); }
-    .sandbox-packages { margin: 4px 0; padding-left: 16px; max-height: 160px; overflow: auto; font-size: 11px; overflow-wrap: anywhere; color: var(--ink); }
+    .project-setting { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.5; color: var(--ink); cursor: pointer; }
+    .project-setting input { margin: 3px 0 0 0; flex-shrink: 0; }
+    .project-setting b { display: block; font-size: 14px; }
+    .project-setting span { color: var(--muted); }
+    .project-setting b { color: var(--ink); }
+    .switch { appearance: none; width: 36px; height: 20px; padding: 0; border-radius: 999px; background: var(--line); border: 0; position: relative; cursor: pointer; transition: background 0.15s ease; }
+    .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left 0.15s ease; }
+    .switch:checked { background: #c2570c; } /* not blue: it lets Cortex act without asking */
+    .switch:checked::after { left: 18px; }
+    .switch:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+    .autonomy-badge { display: inline-block; margin: 6px 0 0 6px; padding: 5px 10px; border-radius: 999px; background: #c2570c; color: #fff; font-size: 11px; font-weight: 700; }
+    textarea.workspace-input { display: block; resize: vertical; font-family: inherit; line-height: 1.5; min-height: 110px; }
+    .project-instructions-status { font-size: 13px; line-height: 1.45; color: var(--muted); }
+    .project-instructions-status:empty { display: none; }
+    .local-folder-path { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; color: var(--ink); }
+    .sandbox-packages { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; overflow-wrap: anywhere; color: var(--ink); }
+    .sandbox-packages:empty { display: none; }
     .agent-steps { margin: 0 0 8px 0; font-size: 12px; color: var(--muted); }
     .agent-steps summary { cursor: pointer; font-weight: 700; }
     .agent-steps ul { list-style: none; margin: 6px 0 0 0; padding: 0; display: grid; gap: 3px; }
@@ -747,56 +704,13 @@
     .dark .change-actions .approve { color: #0d1117; }
     .change-actions button:disabled { opacity: 0.5; cursor: default; }
     .change-actions span:empty { display: none; }
+    .change-actions a { color: var(--link); }
     .command-line { margin: 0 10px 6px 10px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
     .command-output { padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .allowed-command { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .change-problem { color: var(--error); }
     .git-facts { margin: 0; padding: 0 10px 8px 10px; list-style: none; font-size: 12px; overflow-wrap: anywhere; }
     .git-warning { padding: 0 10px 8px 10px; font-size: 12px; font-weight: 700; color: var(--error); overflow-wrap: anywhere; }
-    .workspace-chat-list {
-      list-style: none;
-      margin: 6px 0 0 0;
-      padding: 0;
-      display: grid;
-      gap: 4px;
-      max-height: 180px;
-      overflow-y: auto;
-    }
-    .workspace-chat-btn {
-      width: 100%;
-      text-align: left;
-      border: 1px solid var(--line);
-      background: #fff;
-      color: var(--ink);
-      border-radius: 9px;
-      padding: 7px 8px;
-      font-size: 11px;
-      cursor: pointer;
-    }
-    .workspace-chat-btn.active {
-      border-color: var(--accent);
-      background: var(--accent-pale);
-    }
-    .workspace-chat-title {
-      display: block;
-      font-weight: 700;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .workspace-chat-meta {
-      display: block;
-      color: var(--muted);
-      margin-top: 3px;
-    }
-    .workspace-active-bar {
-      display: none;
-      align-items: center;
-      gap: 8px;
-      margin-top: 4px;
-      flex-wrap: wrap;
-    }
-    .workspace-active-bar.visible { display: flex; }
     .dark-toggle {
       border: 1px solid var(--line);
       background: var(--bot);
@@ -812,19 +726,20 @@
     .model-select-wrap {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       font-size: 12px;
       color: var(--muted);
     }
-    .model-select-wrap label { min-width: 38px; }
     .model-select-wrap select {
       font-size: 12px;
       padding: 6px 8px;
       border-radius: 9px;
       font-family: "Space Grotesk", system-ui, sans-serif;
       font-weight: 600;
-      flex: 1;
+      max-width: 220px;
     }
+    .composer-options { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-left: auto; }
+    .auto-diff summary { padding: 8px 10px; font-size: 12px; font-weight: 700; cursor: pointer; border-top: 1px solid var(--line); }
     .bubble-copy-btn, .bubble-retry-btn {
       border: 1px solid var(--line);
       background: var(--bot);
@@ -874,7 +789,7 @@
       font-weight: 700;
       color: var(--brand);
       background: var(--brand-soft);
-      border: 1px solid #c3deff;
+      border: 1px solid var(--line);
       border-radius: 8px;
       padding: 3px 8px;
       font-family: "Space Grotesk", system-ui, sans-serif;
@@ -899,21 +814,40 @@
   <div class="bg-grid"></div>
   <div class="app">
     <aside id="sidebar">
-      <div class="logo">Cortex Engine</div>
-      <div class="tag">Created by Trent DeRosa</div>
-      <div class="controls">
-        <label id="webSearchToggle" class="toggle" style="display:none"><input id="webSearch" type="checkbox" disabled> Web search</label>
-        <div class="model-select-wrap">
-          <label for="modelSelect">Model</label>
-          <select id="modelSelect" disabled><option value="">Loading models…</option></select>
+      <div class="sidebar-top">
+        <div>
+          <div class="logo">Cortex Engine</div>
+          <div class="tag">Created by Trent DeRosa</div>
         </div>
-        <div id="effortWrap" class="model-select-wrap" style="display:none">
-          <label for="effortSelect">Effort</label>
-          <select id="effortSelect" title="How long the model thinks before it answers. More can be more accurate, and is slower."></select>
+        <button id="darkToggle" class="dark-toggle" type="button" title="Toggle dark mode">🌙</button>
+      </div>
+      <button id="newChat" class="btn" type="button">New chat</button>
+      <div class="sidebar-scroll">
+        <div id="workspaceSection" style="display:none;">
+          <div class="side-head">
+            <div class="knowledge-title">Projects</div>
+            <button id="workspaceToggleBtn" class="link-btn" type="button">+ New</button>
+          </div>
+          <div id="workspaceCreator" class="workspace-creator" style="display:none;">
+            <input id="newWorkspaceName" class="workspace-input" type="text" placeholder="Project name" aria-label="Project name" maxlength="80">
+            <button id="createWorkspaceBtn" class="auth-secondary" type="button">Create project</button>
+          </div>
+          <ul id="workspaceList" class="workspace-proj-list"></ul>
         </div>
-        <div style="display:flex;gap:8px;">
-          <button id="newChat" class="btn" type="button" style="flex:1;">New Chat</button>
-          <button id="darkToggle" class="dark-toggle" type="button" title="Toggle dark mode">🌙</button>
+        <div>
+          <div class="side-head">
+            <div id="historyTitle" class="history-title">Chats</div>
+            <button id="leaveWorkspaceBtn" class="link-btn" type="button" style="display:none;">All chats</button>
+          </div>
+          <ul id="historyList" class="history-list"></ul>
+        </div>
+        <div id="knowledgeSection" style="display:none;">
+          <div class="side-head">
+            <div class="knowledge-title">My notes</div>
+            <button id="uploadNoteBtn" class="link-btn" type="button">+ Upload</button>
+          </div>
+          <input id="noteFileInput" type="file" style="display:none" accept=".txt,.md,.pdf,.docx,.pptx">
+          <ul id="notesList" class="knowledge-list"></ul>
         </div>
       </div>
       <div class="auth-box">
@@ -933,94 +867,8 @@
           <button id="manageBillingBtn" type="button">Manage Billing</button>
         </div>
         <a id="adminLink" class="auth-secondary" href="/admin" style="display:none;text-align:center;text-decoration:none;">Admin</a>
-        <button id="logoutBtn" type="button" class="btn" style="display:none;padding:8px 10px;">Logout</button>
         <div id="authStatus" class="auth-user">Not logged in.</div>
-      </div>
-      <div class="sidebar-scroll">
-      <div class="history-wrap">
-        <div class="history-title">Past Conversations</div>
-        <ul id="historyList" class="history-list"></ul>
-      </div>
-      <div id="knowledgeSection" class="knowledge-section" style="display:none;">
-        <div class="knowledge-title">My Notes</div>
-        <button id="uploadNoteBtn" class="auth-secondary" type="button">+ Upload Note</button>
-        <input id="noteFileInput" type="file" style="display:none" accept=".txt,.md,.pdf,.docx,.pptx">
-        <ul id="notesList" class="knowledge-list"></ul>
-      </div>
-      <div id="workspaceSection" class="workspace-section" style="display:none;">
-        <div class="section-title-row">
-          <div class="knowledge-title" style="margin-bottom:0;">Projects</div>
-          <button id="workspaceToggleBtn" class="section-toggle-btn primary" type="button">+ New</button>
-        </div>
-        <div id="workspaceCreator" class="workspace-creator" style="display:none;">
-          <div class="workspace-row">
-            <input id="newWorkspaceName" class="workspace-input" type="text" placeholder="Project name..." maxlength="80">
-            <button id="createWorkspaceBtn" class="auth-secondary" type="button">Create</button>
-          </div>
-        </div>
-        <div id="workspaceActiveBar" class="workspace-active-bar">
-          <span id="workspaceActiveBadge" class="workspace-chip"></span>
-          <button id="leaveWorkspaceBtn" class="section-toggle-btn" type="button">Leave</button>
-        </div>
-        <ul id="workspaceList" class="workspace-proj-list"></ul>
-        <div id="activeWorkspacePanel" class="workspace-panel" style="display:none;">
-          <div id="activeWorkspaceName" class="workspace-panel-name"></div>
-          <div id="activeWorkspaceSummary" class="workspace-summary"></div>
-          <label class="project-setting"><input id="projectSourcesOnly" type="checkbox"> <span><b>Sources only.</b> Every chat here answers only from this project's files and memory, with citations. No web.</span></label>
-          <details class="project-instructions" style="margin-top:6px;">
-            <summary id="projectInstructionsTitle">Custom Instructions</summary>
-            <textarea id="projectInstructions" class="workspace-input" rows="4" maxlength="4000" aria-label="Custom instructions for this project" placeholder="For example: Write for a finance audience. Keep answers under 200 words."></textarea>
-            <div id="projectInstructionsActions" class="workspace-row">
-              <button id="saveInstructionsBtn" class="auth-secondary" type="button">Save</button>
-              <button id="clearInstructionsBtn" class="section-toggle-btn" type="button">Clear</button>
-            </div>
-            <div id="projectInstructionsStatus" class="project-instructions-status" role="status"></div>
-          </details>
-          <details id="localFolderSection" class="project-instructions" style="display:none;margin-top:6px;">
-            <summary id="localFolderTitle">Local Folder</summary>
-            <div id="localFolderPath" class="local-folder-path"></div>
-            <input id="localFolderInput" class="workspace-input" type="text" style="width:100%;margin:4px 0;" maxlength="1000" spellcheck="false" autocomplete="off" aria-label="Path of a folder on this computer" placeholder="~/code/my-project">
-            <div class="workspace-row">
-              <button id="attachFolderBtn" class="auth-secondary" type="button">Attach</button>
-              <button id="detachFolderBtn" class="auth-secondary" type="button">Detach</button>
-            </div>
-            <div id="localFolderStatus" class="project-instructions-status" role="status"></div>
-            <div id="sandboxSection" style="display:none;margin-top:6px;">
-              <div id="sandboxText" class="local-folder-path"></div>
-              <ul id="sandboxPackages" class="sandbox-packages"></ul>
-              <div class="workspace-row">
-                <button id="showSandboxBtn" class="auth-secondary" type="button">Set up sandbox</button>
-                <button id="installSandboxBtn" class="auth-secondary" type="button">Download and install</button>
-                <button id="cancelSandboxBtn" class="auth-secondary" type="button">Cancel</button>
-                <button id="removeSandboxBtn" class="auth-secondary" type="button">Remove sandbox</button>
-              </div>
-              <div id="allowedCommandsTitle" class="project-instructions-status" style="margin-top:6px;">These run without asking, also on changes you have not approved yet:</div>
-              <ul id="allowedCommands" class="sandbox-packages"></ul>
-              <div id="sandboxStatus" class="project-instructions-status" style="white-space:pre-wrap;overflow-wrap:anywhere;" role="status"></div>
-            </div>
-            <div id="githubSection" style="display:none;margin-top:6px;">
-              <div id="githubText" class="local-folder-path"></div>
-              <div class="workspace-row">
-                <button id="connectGithubBtn" class="auth-secondary" type="button">Connect GitHub</button>
-                <button id="disconnectGithubBtn" class="auth-secondary" type="button">Disconnect GitHub</button>
-              </div>
-              <div id="githubStatus" class="project-instructions-status" style="overflow-wrap:anywhere;" role="status"></div>
-            </div>
-          </details>
-          <div class="knowledge-title" style="margin-top:6px;">Project Memory</div>
-          <ul id="workspaceMemoryList" class="knowledge-list"></ul>
-          <div class="knowledge-title" style="margin-top:6px;">Project Chats</div>
-          <ul id="workspaceConversationList" class="workspace-chat-list"></ul>
-          <div class="knowledge-title" style="margin-top:8px;">Project Files</div>
-          <ul id="workspaceFilesList" class="knowledge-list"></ul>
-          <button id="uploadWorkspaceNoteBtn" class="auth-secondary" type="button" style="margin-top:4px;">+ Upload to Project</button>
-          <input id="workspaceNoteFileInput" type="file" style="display:none" accept=".txt,.md,.pdf,.docx,.pptx">
-          <div class="workspace-row" style="margin-top:8px;">
-            <input id="inviteEmail" class="workspace-input" type="email" placeholder="Invite by email">
-            <button id="inviteBtn" class="auth-secondary" type="button">Invite</button>
-          </div>
-        </div>
-      </div>
+        <button id="logoutBtn" type="button" class="auth-secondary" style="display:none;">Log out</button>
       </div>
       <div class="legal-links">
         <a href="/privacy" target="_blank" rel="noopener">Privacy</a>
@@ -1033,8 +881,10 @@
         <div>
           <div class="title">Conversation</div>
           <div id="headerWorkspaceBadge" class="workspace-chip muted" style="display:none;margin-top:6px;"></div>
+          <span id="autonomyBadge" class="autonomy-badge" style="display:none;">Full Autonomy is on</span>
         </div>
         <div class="header-actions">
+          <button id="toggleProjectPanelBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="projectPanel">Project</button>
           <button id="toggleSidebarBtn" class="sidebar-toggle" type="button">Hide Sidebar</button>
         </div>
       </header>
@@ -1051,9 +901,99 @@
           <button class="starter-chip" type="button" data-action="weather">Weather</button>
           <button class="starter-chip" type="button" data-action="markets">Stocks</button>
           <button class="starter-chip" type="button" data-action="ai_news">AI News</button>
+          <div class="composer-options">
+            <label id="webSearchToggle" class="toggle" style="display:none"><input id="webSearch" type="checkbox" disabled> Web search</label>
+            <div class="model-select-wrap">
+              <label for="modelSelect">Model</label>
+              <select id="modelSelect" disabled><option value="">Loading models…</option></select>
+            </div>
+            <div id="effortWrap" class="model-select-wrap" style="display:none">
+              <label for="effortSelect">Effort</label>
+              <select id="effortSelect" title="How long the model thinks before it answers. More can be more accurate, and is slower."></select>
+            </div>
+          </div>
         </div>
       </form>
     </main>
+    <section id="projectPanel" class="project-panel" aria-label="Project">
+      <div id="activeWorkspacePanel" style="display:none;">
+        <div class="project-panel-head">
+          <div id="activeWorkspaceName" class="workspace-panel-name"></div>
+          <button id="closeProjectPanelBtn" class="section-toggle-btn" type="button">Close</button>
+        </div>
+        <div id="activeWorkspaceSummary" class="workspace-summary"></div>
+        <details class="project-section">
+          <summary id="projectInstructionsTitle">Custom instructions</summary>
+          <div class="project-section-body">
+            <textarea id="projectInstructions" class="workspace-input" rows="4" maxlength="4000" aria-label="Custom instructions for this project" placeholder="For example: Write for a finance audience. Keep answers under 200 words."></textarea>
+            <div id="projectInstructionsActions" class="workspace-row">
+              <button id="saveInstructionsBtn" class="auth-secondary" type="button">Save</button>
+              <button id="clearInstructionsBtn" class="auth-secondary" type="button">Clear</button>
+            </div>
+            <div id="projectInstructionsStatus" class="project-instructions-status" role="status"></div>
+            <label class="project-setting"><input id="projectSourcesOnly" type="checkbox"> <span><b>Sources only</b>Every chat here answers only from this project's files and memory, with citations. No web.</span></label>
+          </div>
+        </details>
+        <details id="localFolderSection" class="project-section" style="display:none;" open>
+          <summary id="localFolderTitle">Local folder</summary>
+          <div class="project-section-body">
+            <div id="localFolderPath" class="local-folder-path"></div>
+            <input id="localFolderInput" class="workspace-input" type="text" maxlength="1000" spellcheck="false" autocomplete="off" aria-label="Path of a folder on this computer" placeholder="~/code/my-project">
+            <div class="workspace-row">
+              <button id="attachFolderBtn" class="auth-secondary" type="button">Attach</button>
+              <button id="detachFolderBtn" class="auth-secondary" type="button">Detach</button>
+            </div>
+            <div id="localFolderStatus" class="project-instructions-status" role="status"></div>
+            <div id="sandboxSection" class="project-block" style="display:none;">
+              <div id="sandboxText" class="local-folder-path"></div>
+              <ul id="sandboxPackages" class="sandbox-packages"></ul>
+              <div class="workspace-row">
+                <button id="showSandboxBtn" class="auth-secondary" type="button">Set up sandbox</button>
+                <button id="installSandboxBtn" class="auth-secondary" type="button">Download and install</button>
+                <button id="cancelSandboxBtn" class="auth-secondary" type="button">Cancel</button>
+                <button id="removeSandboxBtn" class="auth-secondary" type="button">Remove sandbox</button>
+              </div>
+              <div id="allowedCommandsTitle" class="project-instructions-status">These run without asking, also on changes you have not approved yet:</div>
+              <ul id="allowedCommands" class="sandbox-packages"></ul>
+              <div id="sandboxStatus" class="project-instructions-status" style="white-space:pre-wrap;overflow-wrap:anywhere;" role="status"></div>
+            </div>
+            <div id="githubSection" class="project-block" style="display:none;">
+              <div id="githubText" class="local-folder-path"></div>
+              <div class="workspace-row">
+                <button id="connectGithubBtn" class="auth-secondary" type="button">Connect GitHub</button>
+                <button id="disconnectGithubBtn" class="auth-secondary" type="button">Disconnect GitHub</button>
+              </div>
+              <div id="githubStatus" class="project-instructions-status" style="overflow-wrap:anywhere;" role="status"></div>
+            </div>
+            <div id="autonomySection" class="project-block" style="display:none;">
+              <label class="project-setting"><input id="autonomyToggle" class="switch" type="checkbox" role="switch"> <span><b>Full Autonomy</b><span id="autonomyText"></span></span></label>
+              <div id="autonomyStatus" class="project-instructions-status change-problem" role="alert"></div>
+            </div>
+          </div>
+        </details>
+        <details class="project-section" open>
+          <summary>Files</summary>
+          <div class="project-section-body">
+            <ul id="workspaceFilesList" class="knowledge-list"></ul>
+            <div class="workspace-row"><button id="uploadWorkspaceNoteBtn" class="auth-secondary" type="button">Upload a file</button></div>
+            <input id="workspaceNoteFileInput" type="file" style="display:none" accept=".txt,.md,.pdf,.docx,.pptx">
+          </div>
+        </details>
+        <details class="project-section">
+          <summary id="projectMemoryTitle">Memory</summary>
+          <div class="project-section-body"><ul id="workspaceMemoryList" class="knowledge-list"></ul></div>
+        </details>
+        <details class="project-section">
+          <summary>People</summary>
+          <div class="project-section-body">
+            <div class="workspace-row">
+              <input id="inviteEmail" class="workspace-input" type="email" placeholder="Email" aria-label="Email of the person to invite">
+              <button id="inviteBtn" class="auth-secondary" type="button">Invite</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
   </div>
   <script>
     const chatEl = document.getElementById("chat");
@@ -1130,8 +1070,6 @@
     const notesListEl = document.getElementById("notesList");
     const workspaceSectionEl = document.getElementById("workspaceSection");
     const workspaceToggleBtnEl = document.getElementById("workspaceToggleBtn");
-    const workspaceActiveBarEl = document.getElementById("workspaceActiveBar");
-    const workspaceActiveBadgeEl = document.getElementById("workspaceActiveBadge");
     const leaveWorkspaceBtnEl = document.getElementById("leaveWorkspaceBtn");
     const workspaceListEl = document.getElementById("workspaceList");
     const workspaceCreatorEl = document.getElementById("workspaceCreator");
@@ -1140,7 +1078,6 @@
     const activeWorkspacePanelEl = document.getElementById("activeWorkspacePanel");
     const activeWorkspaceNameEl = document.getElementById("activeWorkspaceName");
     const activeWorkspaceSummaryEl = document.getElementById("activeWorkspaceSummary");
-    const workspaceConversationListEl = document.getElementById("workspaceConversationList");
     const inviteEmailEl = document.getElementById("inviteEmail");
     const inviteBtnEl = document.getElementById("inviteBtn");
     const workspaceFilesListEl = document.getElementById("workspaceFilesList");
@@ -1190,8 +1127,10 @@
 
     function renderWorkspaceIndicators() {
       const active = projects.find(p => p.id === activeProjectId) || null;
-      if (workspaceActiveBarEl) workspaceActiveBarEl.classList.toggle("visible", !!active);
-      if (workspaceActiveBadgeEl) workspaceActiveBadgeEl.textContent = active?.name || "";
+      leaveWorkspaceBtnEl.style.display = active ? "" : "none";
+      document.getElementById("historyTitle").textContent = active ? `Chats in ${active.name}` : "Chats";
+      document.getElementById("autonomyBadge").style.display = authRuntime?.local_only && active?.local_folder?.autonomy && !sourcesOnlyActive() ? "" : "none";
+      applyProjectPanel();
       if (headerWorkspaceBadgeEl) {
         headerWorkspaceBadgeEl.style.display = active ? "" : "none";
         headerWorkspaceBadgeEl.textContent = active ? `Project: ${active.name}` + folderLabel(active) : "";
@@ -1201,6 +1140,26 @@
       if ((active?.id || null) !== shownFolderProjectId) renderLocalFolder(active);
       renderSourcesOnly();
     }
+
+    // The project's own column. Open until the user closes it; on small screens it lies over the chat, so there it starts closed.
+    const PANEL_KEY = "cortex_project_panel_closed";
+    let projectPanelOpen = window.innerWidth > 1180 && localStorage.getItem(PANEL_KEY) !== "true";
+
+    function applyProjectPanel() {
+      const button = document.getElementById("toggleProjectPanelBtn");
+      button.style.display = activeProjectId ? "" : "none";
+      button.setAttribute("aria-expanded", String(!!activeProjectId && projectPanelOpen));
+      appEl.classList.toggle("panel-open", !!activeProjectId && projectPanelOpen);
+    }
+
+    function setProjectPanel(open) {
+      projectPanelOpen = open;
+      if (window.innerWidth > 1180) localStorage.setItem(PANEL_KEY, String(!open));
+      applyProjectPanel();
+    }
+
+    document.getElementById("toggleProjectPanelBtn").addEventListener("click", () => setProjectPanel(!projectPanelOpen));
+    document.getElementById("closeProjectPanelBtn").addEventListener("click", () => setProjectPanel(false));
 
     function folderLabel(project) {
       if (!authRuntime?.local_only || !project.local_folder) return "";
@@ -1247,7 +1206,7 @@
       if (!unsaved) projectInstructionsEl.value = text; // this runs after every answer: keep what is being typed
       if (!sameProject) projectInstructionsStatusEl.textContent = isOwner ? "" : "Only the project owner can change these settings.";
       shownInstructions = { projectId: project.id, text };
-      document.getElementById("projectInstructionsTitle").textContent = text ? "Custom Instructions (on)" : "Custom Instructions";
+      document.getElementById("projectInstructionsTitle").textContent = text ? "Custom instructions (on)" : "Custom instructions";
     }
 
     // The local agent. The server refuses all of it unless it runs on this computer, and then the page doesn't show it either.
@@ -1266,15 +1225,51 @@
         sandboxPlan = null;
         sandboxStatusEl.textContent = "";
         githubStatusEl.textContent = "";
+        document.getElementById("autonomyStatus").textContent = "";
       }
-      document.getElementById("localFolderTitle").textContent = folder ? "Local Folder (attached)" : "Local Folder";
+      document.getElementById("localFolderTitle").textContent = folder ? "Local folder (attached)" : "Local folder";
       document.getElementById("localFolderPath").textContent = folder
         ? folder.path + (folder.problem ? ` \u2014 ${folder.problem}` : "")
         : "Let Cortex read a folder on this computer and suggest changes. Nothing is changed until you approve it.";
       document.getElementById("detachFolderBtn").style.display = folder ? "" : "none";
+      document.getElementById("attachFolderBtn").textContent = folder ? "Change folder" : "Attach";
+      localFolderInputEl.placeholder = folder ? "Path of another folder" : "~/code/my-project";
       renderSandbox(folder);
       renderGithub(folder);
+      renderAutonomy(folder);
     }
+
+    // The server refuses it unless it runs on this computer. It asks before every step whether this is still on.
+    const autonomyToggleEl = document.getElementById("autonomyToggle");
+    let autonomyBusy = false;
+
+    function renderAutonomy(folder) {
+      document.getElementById("autonomySection").style.display = folder ? "" : "none";
+      autonomyToggleEl.checked = !!folder?.autonomy;
+      autonomyToggleEl.disabled = autonomyBusy;
+      document.getElementById("autonomyText").textContent = "Cortex edits files, runs commands in the sandbox, and commits, pushes and opens pull requests when you ask for that, without asking you first."
+        + " It never touches secrets like .env, never leaves this folder, and never pushes to main. Every step is listed in the chat, you can undo edits, and Stop ends it.";
+    }
+
+    autonomyToggleEl.addEventListener("change", async () => {
+      const projectId = activeProjectId;
+      const statusEl = document.getElementById("autonomyStatus");
+      if (autonomyBusy || !projectId || shownFolderProjectId !== projectId) return;
+      let status = "";
+      autonomyBusy = autonomyToggleEl.disabled = true;
+      try {
+        const res = await apiFetch(`/workspaces/${projectId}/autonomy`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: autonomyToggleEl.checked }) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+        projects = projects.map(p => (p.id === projectId ? { ...p, ...data } : p));
+      } catch (err) {
+        status = err.message;
+      }
+      autonomyBusy = false;
+      renderLocalFolder(projects.find(p => p.id === activeProjectId)); // what the server says counts, not where the switch is
+      renderWorkspaceIndicators();
+      if (activeProjectId === projectId) statusEl.textContent = status;
+    });
 
     // Only after this switch may Cortex contact GitHub for the project. Every push still asks.
     const githubStatusEl = document.getElementById("githubStatus");
@@ -1285,8 +1280,8 @@
       const connected = github?.connection;
       document.getElementById("githubSection").style.display = github ? "" : "none";
       document.getElementById("githubText").textContent = !github ? "" : showHidden(connected
-        ? `GitHub: connected to ${connected.repo} (${connected.public ? "PUBLIC" : "private"}) as ${connected.account}. Every branch and push asks first.`
-        : `GitHub: not connected. If you connect ${github.repo}, Cortex may contact GitHub for this repository with your gh sign-in. It pushes only what you approve on a card.`);
+        ? `GitHub: connected to ${connected.repo} (${connected.public ? "PUBLIC" : "private"}) as ${connected.account}. ${folder.autonomy ? "Full Autonomy is on, so it pushes branches and opens pull requests without asking." : "Every branch and push asks first."}`
+        : `GitHub: not connected. If you connect ${github.repo}, Cortex may contact GitHub for this repository with your gh sign-in. ${folder.autonomy ? "With Full Autonomy on, it pushes branches and opens pull requests without asking." : "It pushes only what you approve on a card."}`);
       document.getElementById("connectGithubBtn").style.display = connected ? "none" : "";
       document.getElementById("disconnectGithubBtn").style.display = connected ? "" : "none";
       for (const id of ["connectGithubBtn", "disconnectGithubBtn"]) document.getElementById(id).disabled = githubBusy;
@@ -1431,6 +1426,10 @@
       gh_open_pr: "Asked to open a pull request for", gh_pr_checks: "Checked the pull request", gh_pr_check_logs: "Read why a check failed",
     };
 
+    const AUTO_STEP_LABELS = { // with Full Autonomy it was done, or tried, and not only asked for
+      propose_file_edit: "Edit", propose_new_file: "New file", git_create_branch: "Create the branch", git_commit_and_push: "Commit and push to", gh_open_pr: "Open a pull request for",
+    };
+
     // Everything below comes from the model or from files, so it is only ever set with textContent.
     function renderAgentSteps(steps) {
       const box = document.createElement("details");
@@ -1443,7 +1442,7 @@
         const row = document.createElement("li");
         if (!step.ok) row.className = "failed";
         const target = step.target === "." ? "the project folder" : step.target;
-        row.textContent = showHidden(step.tool === "stop" ? step.summary : `${STEP_LABELS[step.tool] || step.tool} ${target} \u2014 ${step.summary}`);
+        row.textContent = showHidden(step.tool === "stop" ? step.summary : `${(step.auto && AUTO_STEP_LABELS[step.tool]) || STEP_LABELS[step.tool] || step.tool} ${target} \u2014 ${step.summary}`);
         list.appendChild(row);
       }
       box.append(title, list);
@@ -1473,6 +1472,16 @@
       }
     }
 
+    // What was done without asking is listed, but its diff stays folded, or a long turn would fill the page with them.
+    function foldDiff(card, diff, label) {
+      const box = document.createElement("details");
+      box.className = "auto-diff";
+      const title = document.createElement("summary");
+      title.textContent = label;
+      box.append(title, diff);
+      card.appendChild(box);
+    }
+
     function renderChangeCard(change) {
       const card = document.createElement("div");
       card.className = "change-card";
@@ -1485,9 +1494,11 @@
       };
       add("change-head", (change.kind === "new" ? "New file: " : "Edit: ") + showHidden(change.path));
       add("change-reason", showHidden(change.reason));
-      fillDiff(add("change-diff", change.diff ? "" : "  (empty file)"), change.diff, "Changes to " + showHidden(change.path));
+      const diff = add("change-diff", change.diff ? "" : "  (empty file)");
+      fillDiff(diff, change.diff, "Changes to " + showHidden(change.path));
+      if (change.auto) foldDiff(card, diff, "Show the change");
       const actions = add("change-actions", "");
-      const settled = { applied: "\u2713 Approved and applied", rejected: "Rejected. Nothing was written.", undone: "Undone. The file is as it was before.", unclear: "Cortex stopped while applying this, and the file was edited since. Compare it with the diff above. Nothing more was written." };
+      const settled = { applied: change.auto ? "\u2713 Applied automatically" : "\u2713 Approved and applied", rejected: "Rejected. Nothing was written.", undone: "Undone. The file is as it was before.", unclear: "Cortex stopped while applying this, and the file was edited since. Compare it with the diff above. Nothing more was written." };
       if (settled[change.status]) {
         const state = document.createElement("span");
         state.textContent = settled[change.status];
@@ -1571,7 +1582,9 @@
         if (details.workflows) add("git-warning", "This changes files in .github, which can run programs on GitHub with access to the repository.");
         if (details.hooks) add("git-warning", "This repository has git hooks. They are not run for this commit.");
         add("command-line", showHidden(details.message));
-        fillDiff(add("change-diff", details.diff ? "" : "  (only empty files)"), details.diff, "Changes in this commit");
+        const diff = add("change-diff", details.diff ? "" : "  (only empty files)");
+        fillDiff(diff, details.diff, "Changes in this commit");
+        if (action.auto && !waiting) foldDiff(card, diff, "Show what was committed");
         for (const c of details.earlier) {
           add("change-head", `Also pushed: earlier commit ${c.id.slice(0, 9)}`);
           add("change-reason", showHidden(`By ${c.author}. Files (${c.files.length}): ${c.files.join(", ")}`));
@@ -1593,7 +1606,7 @@
       }
       const actions = add("change-actions", "");
       const state = document.createElement("span");
-      state.textContent = action.result ? showHidden((action.status === "done" ? "\u2713 " : "") + action.result.summary)
+      state.textContent = action.result ? showHidden((action.status === "done" ? "\u2713 " : "") + action.result.summary + (action.auto ? " Done automatically." : ""))
         : action.status === "rejected" ? "Rejected. Nothing was done."
         : made ? `Commit ${details.commit.slice(0, 9)} was made on this computer, but is not pushed yet.` : "";
       const link = document.createElement("a");
@@ -1771,29 +1784,6 @@
       if (workspaceToggleBtnEl) workspaceToggleBtnEl.textContent = workspaceCreatorOpen ? "Cancel" : "+ New";
       if (workspaceCreatorOpen) {
         setTimeout(() => newWorkspaceNameEl?.focus(), 50);
-      }
-    }
-
-    function renderWorkspaceConversationList(conversations = []) {
-      if (!workspaceConversationListEl) return;
-      workspaceConversationListEl.innerHTML = "";
-      if (!conversations.length) {
-        workspaceConversationListEl.innerHTML = "<li class='workspace-empty'>No chats in this project yet. Start a new chat above.</li>";
-        return;
-      }
-      for (const convo of conversations) {
-        const li = document.createElement("li");
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "workspace-chat-btn" + (convo.conversation_id === conversationId ? " active" : "");
-        btn.innerHTML = `<span class="workspace-chat-title">${escapeHtml(convo.title || convo.preview || "Workspace chat")}</span><span class="workspace-chat-meta">${fmtDate(convo.last_message_at || convo.created_at)}</span>`;
-        btn.addEventListener("click", async () => {
-          setConversationId(convo.conversation_id);
-          await loadConversation();
-          await refreshConversationList();
-        });
-        li.appendChild(btn);
-        workspaceConversationListEl.appendChild(li);
       }
     }
 
@@ -1997,7 +1987,6 @@
         if (activeWorkspaceSummaryEl) activeWorkspaceSummaryEl.textContent = "";
       renderProjectMemoryList(null, []);
         if (workspaceListEl) workspaceListEl.innerHTML = "";
-        renderWorkspaceConversationList([]);
         renderWorkspaceIndicators();
       }
     }
@@ -2740,7 +2729,7 @@
           const btn = document.createElement("button");
           btn.className = "history-item-btn";
           if (convo.conversation_id === conversationId) btn.classList.add("active");
-          const workspaceTag = convo.workspace_id ? " • project" : "";
+          const workspaceTag = convo.workspace_id && !activeProjectId ? " • project" : "";
           btn.innerHTML = `<span class="history-preview">${escapeHtml(convo.title || convo.preview || "New conversation")}</span><span class="history-time">${fmtDate(convo.last_message_at || convo.created_at)}${workspaceTag}</span>`;
           btn.addEventListener("click", async () => {
             setConversationId(convo.conversation_id);
@@ -3112,18 +3101,22 @@
         const li = document.createElement("li");
         const isActive = p.id === activeProjectId;
         li.className = "workspace-item" + (isActive ? " active" : "");
-        li.style.cursor = "pointer";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "workspace-item-btn";
         const count = Number(p.conversation_count || 0);
-        li.innerHTML = `<span class="workspace-item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span><span class="workspace-item-meta">${count} chat${count !== 1 ? "s" : ""}</span>`;
-        li.addEventListener("click", () => activateProject(p.id));
+        btn.innerHTML = `<span class="workspace-item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span><span class="workspace-item-meta">${count} chat${count !== 1 ? "s" : ""}</span>`;
+        btn.addEventListener("click", () => (p.id === activeProjectId ? setProjectPanel(true) : activateProject(p.id)));
+        li.appendChild(btn);
         workspaceListEl.appendChild(li);
       }
     }
 
     function renderProjectMemoryList(projectId, items) {
       const list = document.getElementById("workspaceMemoryList");
+      document.getElementById("projectMemoryTitle").textContent = items.length ? `Memory (${items.length})` : "Memory";
       if (!items.length) {
-        list.innerHTML = "<li style='font-size:11px;color:var(--muted);padding:4px 0;'>Nothing remembered yet.</li>";
+        list.innerHTML = "<li class='workspace-empty' style='padding-left:0'>Nothing remembered yet.</li>";
         return;
       }
       list.replaceChildren(...items.map(item => {
@@ -3159,7 +3152,7 @@
       if (!workspaceFilesListEl) return;
       workspaceFilesListEl.innerHTML = "";
       if (!files.length) {
-        workspaceFilesListEl.innerHTML = "<li style='font-size:11px;color:var(--muted);padding:4px 0;'>No files yet.</li>";
+        workspaceFilesListEl.innerHTML = "<li class='workspace-empty' style='padding-left:0'>No files yet.</li>";
         return;
       }
       for (const f of files) {
@@ -3194,7 +3187,6 @@
           await loadProjectDetail(activeProjectId);
         } else {
           if (activeWorkspacePanelEl) activeWorkspacePanelEl.style.display = "none";
-          renderWorkspaceConversationList([]);
         }
       } catch (_) {}
     }
@@ -3218,7 +3210,6 @@
         renderWorkspaceIndicators();
         if (activeWorkspaceSummaryEl) activeWorkspaceSummaryEl.textContent = data.summary?.summary_text || "Project memory is active. All chats inside this project share context.";
         renderProjectMemoryList(projectId, data.memory_items || []);
-        renderWorkspaceConversationList(data.conversations || []);
         renderProjectFilesList([...(data.files || []), ...(data.uploaded_files || [])]);
         renderProjectsList();
       } catch (_) {}
@@ -3250,7 +3241,6 @@
       renderProjectMemoryList(null, []);
       if (workspaceFilesListEl) workspaceFilesListEl.innerHTML = "";
       if (inviteEmailEl) inviteEmailEl.value = "";
-      renderWorkspaceConversationList([]);
       renderProjectsList();
       renderWorkspaceIndicators();
       if (resetConversation) setConversationId(null);
@@ -3296,7 +3286,7 @@
       setWorkspaceCreatorOpen(!workspaceCreatorOpen);
     });
     headerWorkspaceBadgeEl?.addEventListener("click", () => {
-      workspaceSectionEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      setProjectPanel(true);
     });
     leaveWorkspaceBtnEl?.addEventListener("click", () => leaveProject());
     newWorkspaceNameEl?.addEventListener("keydown", (e) => {
