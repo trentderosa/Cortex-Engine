@@ -230,7 +230,9 @@ def test_a_command_runs_after_a_click_and_the_agent_goes_on(command_page, tool, 
         assert text in card
     assert page.run("chatEl.querySelector('.change-reason').html") == "See <b>if</b> it works." and tool.runs == []
     tool.does(output="3 passed\u202e <i>x</i>\n")
+    page.run("pendingFiles = [{ name: 'for-later.txt' }]")
     click(page, "run")
+    assert page.run("pendingFiles.length") == 1  # chosen for the user's own next message
     assert len(tool.runs) == 1 and "Finished with exit code 0" in cards(page)[0] and "Run once" not in cards(page)[0]
     assert page.run("chatEl.querySelector('.command-output').html") == "3 passed⟨U+202E⟩ <i>x</i>\n"
     assert "The command has run: pytest -q" in page.chat and "All tests pass." in page.chat

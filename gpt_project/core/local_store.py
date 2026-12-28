@@ -68,7 +68,8 @@ _TABLES = (
         seconds INTEGER NOT NULL,
         with_changes INTEGER NOT NULL,
         status TEXT NOT NULL,
-        result TEXT
+        result TEXT,
+        ran INTEGER -- counts up, in the order in which commands ran
     )
     """,
     # Exactly these commands run in a project without asking.
@@ -88,6 +89,7 @@ _TABLES = (
     """,
 )
 _CHANGES = "SELECT c.*, u.change_id AS undo_id FROM local_changes c LEFT JOIN local_undo u ON u.change_id = c.id"
+_LAST_RUN = "SELECT COALESCE(MAX(ran), 0) FROM local_commands"
 
 
 def _command(row) -> dict:
@@ -153,13 +155,14 @@ class LocalStore:
                 (workspace_id, conversation_id, message_id, root, c.kind, c.path, c.old_text, c.new_text, c.reason, c.diff),
             )
 
-        for c in commands:
+        ran = conn.execute(_LAST_RUN).fetchone()[0]
+        for number, c in enumerate(commands, start=1):
             conn.execute(
-                "INSERT INTO local_commands (workspace_id, conversation_id, message_id, root, argv, reason, seconds, with_changes, status, result)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO local_commands (workspace_id, conversation_id, message_id, root, argv, reason, seconds, with_changes, status, result, ran)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     workspace_id, conversation_id, message_id, root, json.dumps(c.argv), c.reason, c.seconds, int(c.with_changes),
-                    "done" if c.result else "pending", json.dumps(c.result) if c.result else None,
+                    "done" if c.result else "pending", json.dumps(c.result) if c.result else None, ran + number if c.result else None,
                 ),
             )  # fmt: skip
 
@@ -175,9 +178,10 @@ class LocalStore:
 
     def settle_command(self, command_id: int, status: str, result: dict | None = None) -> None:
         with self.db.connect() as conn:
+            ran = conn.execute(_LAST_RUN).fetchone()[0] + 1 if result else None
             conn.execute(
-                "UPDATE local_commands SET status = ?, result = ? WHERE id = ? AND status = 'pending'",
-                (status, json.dumps(result) if result else None, command_id),
+                "UPDATE local_commands SET status = ?, result = ?, ran = ? WHERE id = ? AND status = 'pending'",
+                (status, json.dumps(result) if result else None, ran, command_id),
             )
 
     def list_allowed(self, workspace_id: str) -> list[list[str]]:

@@ -2627,10 +2627,10 @@ def decide_command(workspace_id: str, command_id: int, decision: Literal["run", 
         runner = _command_runner(Workspace(command["root"]), workspace_id, command["conversation_id"])
         if not runner:
             raise WorkspaceError("The sandbox is not set up for this folder. Use Set up sandbox in the project panel first.")
-        if decision == "always":
-            store.allow(workspace_id, command["argv"])
         result = runner.run(Command(command["argv"], command["reason"], command["seconds"], bool(command["with_changes"])))
         store.settle_command(command_id, "done", result)
+        if decision == "always":
+            store.allow(workspace_id, command["argv"])
     except (WorkspaceError, SandboxError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     finally:

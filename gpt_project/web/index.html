@@ -986,7 +986,7 @@
                 <button id="cancelSandboxBtn" class="auth-secondary" type="button">Cancel</button>
                 <button id="removeSandboxBtn" class="auth-secondary" type="button">Remove sandbox</button>
               </div>
-              <div id="allowedCommandsTitle" class="project-instructions-status" style="margin-top:6px;">Commands that run without asking:</div>
+              <div id="allowedCommandsTitle" class="project-instructions-status" style="margin-top:6px;">These run without asking, also on changes you have not approved yet:</div>
               <ul id="allowedCommands" class="sandbox-packages"></ul>
               <div id="sandboxStatus" class="project-instructions-status" style="white-space:pre-wrap;overflow-wrap:anywhere;" role="status"></div>
             </div>
@@ -1474,7 +1474,7 @@
       add("change-head", command.status === "pending" ? "Run this command?" : "Command");
       add("change-reason", showHidden(command.reason));
       add("command-line", showHidden("$ " + command.command));
-      add("change-reason", result ? result.notes.join(" ") : `In a Linux sandbox without internet, on a copy of the folder${command.with_changes ? " that includes any waiting changes" : ""}. At most ${command.seconds} seconds.`);
+      add("change-reason", result ? showHidden(result.notes.join(" ")) : `In a Linux sandbox without internet, on a copy of the folder${command.with_changes ? " that includes any waiting changes" : ""}. At most ${command.seconds} seconds.`);
       if (result) {
         const output = add("change-diff command-output", showHidden(result.output) || "(no output)");
         output.setAttribute("tabindex", "0");
@@ -1528,7 +1528,7 @@
       const message = `The command has run: ${command.command.slice(0, 300)}\nContinue with its result.`;
       lastUserMessage = message;
       addBubble(message, "user");
-      await sendMessage(message);
+      await sendMessage(message, true, false); // files chosen for the user's own next message stay where they are
     }
 
     async function refreshLocalFolder(projectId) {
@@ -2221,7 +2221,7 @@
       });
     }
 
-    async function sendMessage(message, retryOnConversationError = true) {
+    async function sendMessage(message, retryOnConversationError = true, withFiles = true) {
       const signedIn = !!currentUser;
       sendEl.disabled = true;
       attachBtnEl.disabled = true;
@@ -2230,7 +2230,7 @@
       showThinking();
       try {
         // Upload selected files first so they can be used in this turn.
-        if (pendingFiles.length) {
+        if (withFiles && pendingFiles.length) {
           for (const file of pendingFiles) {
             const formData = new FormData();
             formData.append("file", file);

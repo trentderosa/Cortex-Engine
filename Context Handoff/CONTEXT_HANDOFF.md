@@ -505,11 +505,14 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
   as an ordinary message, and the output is part of the next prompt.
 - The allowlist holds exact argument lists per project. It is listed in the project panel with a Remove button
   (`DELETE /workspaces/{id}/allowed-commands`) and cleared when another folder is attached. At most 3 commands per message.
-- Changes that wait for approval are applied to the copy first (newest first; ones that no longer fit are reported), so a fix can be tested
-  before it is approved. What a command writes is thrown away, so running it again after a crash is safe: it just waits again.
+- Changes that wait for approval are applied to the copy first, so a fix can be tested before it is approved. Of two for the same place only
+  the newer counts, and what was not included is reported. So "always allow" approves the command, not the code: an allowed `pytest` also runs
+  proposed code that nobody has approved yet, in the sandbox.
+- The next prompt has the full output of the command that ran last (`ran`), not of the one asked for last, marked line by line as data.
+  What a command writes is thrown away, so running it again after a crash is safe: it just waits again.
 - `scripts/live_agent_commands_check.py [runs]` checks the whole loop with the real model and VM (about 25 s a run): fix, test, approve, test
   again, undo. Rerun it after changing the prompt, the tools or the model, with at least 6 runs: a prompt that made the model wait for
-  approval before testing passed 12 of 14. The current one passed 12 of 12.
+  approval before testing passed 12 of 14. The current one passed 20 of 20.
 - Before a run the volume must still exist, because `container run` would silently make an empty one.
 
 **PR B, sandbox runner and setup (PR #15, merged 2026-12-27):**
@@ -601,7 +604,7 @@ sees only the dependency files. Everything stays behind `LOCAL_ONLY=true`.
 
 ## Changelog (newest first)
 
-- **2026-12-27 (v)**: The agent can run commands in the sandbox, with approval and an allowlist. Phase 2 is complete. Suite **1,249 passed**
+- **2026-12-27 (v)**: The agent can run commands in the sandbox, with approval and an allowlist. Phase 2 is complete. Suite **1,252 passed**
   (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (u)**: Sandbox for commands (Apple `container`) and "Set up sandbox". Suite **1,211 passed** (SQLite and Postgres). See section 0.15.
 - **2026-12-27 (t)**: Undo for approved changes; sandbox trial for Phase 2 passed. Suite **1,173 passed** (SQLite and Postgres). See section 0.15.
