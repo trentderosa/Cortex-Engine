@@ -103,6 +103,24 @@ _TABLES = (
         result TEXT
     )
     """,
+    # Projects where the agent works without asking (Full Autonomy), and the folder this was switched on for.
+    """
+    CREATE TABLE IF NOT EXISTS local_autonomy (
+        workspace_id TEXT PRIMARY KEY,
+        root TEXT NOT NULL
+    )
+    """,
+    # Turns that did something without asking and have no saved answer yet. Until then their changes and git actions have the message id -id.
+    """
+    CREATE TABLE IF NOT EXISTS local_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        root TEXT NOT NULL,
+        question TEXT NOT NULL,
+        steps TEXT NOT NULL
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS local_agent_steps (
         message_id INTEGER PRIMARY KEY,
@@ -130,6 +148,8 @@ class LocalStore:
             db.begin_schema_change(conn)
             for table in _TABLES:
                 db.create(conn, table)
+            for table in ("local_changes", "local_git_actions"):
+                db.add_column(conn, table, "auto", "INTEGER NOT NULL DEFAULT 0")  # 1: done with Full Autonomy, without a click
 
     def get_folder(self, workspace_id: str) -> str | None:
         with self.db.connect() as conn:
@@ -169,19 +189,19 @@ class LocalStore:
     def add_turn(
         conn, workspace_id: str, conversation_id: str, message_id: int, root: str,
         steps: list[dict], changes: list[Change], commands: list[Command] | tuple = (),
-        git_actions: list[GitAction] | tuple = (),
+        git_actions: list[GitAction] | tuple = (), run: int | None = None,
     ) -> None:  # fmt: skip
-        """Runs on the connection that saves the answer, so an answer is never saved without its changes."""
+        """Runs on the connection that saves the answer, so an answer is never saved without its changes. run: see begin_run()."""
+        if run is not None:
+            for table in ("local_changes", "local_git_actions"):
+                conn.execute(f"UPDATE {table} SET message_id = ? WHERE message_id = ?", (message_id, -run))
+            conn.execute("DELETE FROM local_runs WHERE id = ?", (run,))
         conn.execute(
             "INSERT INTO local_agent_steps (message_id, conversation_id, steps) VALUES (?, ?, ?)",
             (message_id, conversation_id, json.dumps(steps)),
         )
         for c in changes:
-            conn.execute(
-                "INSERT INTO local_changes (workspace_id, conversation_id, message_id, root, kind, path, old_text, new_text, reason, diff)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (workspace_id, conversation_id, message_id, root, c.kind, c.path, c.old_text, c.new_text, c.reason, c.diff),
-            )
+            LocalStore._insert_change(conn, workspace_id, conversation_id, message_id, root, c)
 
         ran = conn.execute(_LAST_RUN).fetchone()[0]
         for number, c in enumerate(commands, start=1):
@@ -195,10 +215,68 @@ class LocalStore:
             )  # fmt: skip
 
         for a in git_actions:
-            conn.execute(
-                "INSERT INTO local_git_actions (workspace_id, conversation_id, message_id, root, kind, reason, details) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (workspace_id, conversation_id, message_id, root, a.kind, a.reason, json.dumps(a.details)),
-            )
+            LocalStore._insert_git_action(conn, workspace_id, conversation_id, message_id, root, a)
+
+    @staticmethod
+    def _insert_change(conn, workspace_id: str, conversation_id: str, message_id: int, root: str, c: Change, auto: int = 0) -> int:
+        return conn.execute(
+            "INSERT INTO local_changes (workspace_id, conversation_id, message_id, root, kind, path, old_text, new_text, reason, diff, auto)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (workspace_id, conversation_id, message_id, root, c.kind, c.path, c.old_text, c.new_text, c.reason, c.diff, auto),
+        ).fetchall()[0]["id"]
+
+    @staticmethod
+    def _insert_git_action(conn, workspace_id: str, conversation_id: str, message_id: int, root: str, a: GitAction, auto: int = 0) -> int:
+        return conn.execute(
+            "INSERT INTO local_git_actions (workspace_id, conversation_id, message_id, root, kind, reason, details, auto)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (workspace_id, conversation_id, message_id, root, a.kind, a.reason, json.dumps(a.details), auto),
+        ).fetchall()[0]["id"]
+
+    # -- Full Autonomy (local_actions.py) ------------------------------------------------------
+    def get_autonomy(self, workspace_id: str, root: str) -> bool:
+        with self.db.connect() as conn:
+            return conn.execute("SELECT 1 FROM local_autonomy WHERE workspace_id = ? AND root = ?", (workspace_id, root)).fetchone() is not None
+
+    def set_autonomy(self, workspace_id: str, root: str | None = None) -> None:
+        """root: the folder it is switched on for. None: off."""
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_autonomy WHERE workspace_id = ?", (workspace_id,))
+            if root:
+                conn.execute("INSERT INTO local_autonomy (workspace_id, root) VALUES (?, ?)", (workspace_id, root))
+
+    def begin_run(self, workspace_id: str, conversation_id: str, root: str, question: str) -> int:
+        with self.db.connect() as conn:
+            return conn.execute(
+                "INSERT INTO local_runs (workspace_id, conversation_id, root, question, steps) VALUES (?, ?, ?, ?, '[]') RETURNING id",
+                (workspace_id, conversation_id, root, question),
+            ).fetchall()[0]["id"]
+
+    def save_run_steps(self, run: int, steps: list[dict]) -> None:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE local_runs SET steps = ? WHERE id = ?", (json.dumps(steps), run))
+
+    def list_runs(self, conversation_id: str) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT * FROM local_runs WHERE conversation_id = ? ORDER BY id", (conversation_id,)).fetchall()
+        return [{**dict(row), "steps": json.loads(row["steps"])} for row in rows]
+
+    def add_change(self, workspace_id: str, conversation_id: str, message_id: int, root: str, change: Change) -> int:
+        with self.db.connect() as conn:
+            return self._insert_change(conn, workspace_id, conversation_id, message_id, root, change, auto=1)
+
+    def drop_change(self, change_id: int) -> None:
+        """Only one that was never written."""
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_changes WHERE id = ? AND status = 'pending'", (change_id,))
+
+    def add_git_action(self, workspace_id: str, conversation_id: str, message_id: int, root: str, action: GitAction) -> int:
+        with self.db.connect() as conn:
+            return self._insert_git_action(conn, workspace_id, conversation_id, message_id, root, action, auto=1)
+
+    def drop_git_action(self, action_id: int) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_git_actions WHERE id = ? AND status = 'pending'", (action_id,))
 
     def get_github(self, workspace_id: str, root: str) -> dict | None:
         with self.db.connect() as conn:
@@ -327,5 +405,5 @@ class LocalStore:
     def forget_conversation(self, conversation_id: str) -> None:
         with self.db.connect() as conn:
             conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE conversation_id = ?)", (conversation_id,))
-            for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps"):
+            for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps", "local_runs"):
                 conn.execute(f"DELETE FROM {table} WHERE conversation_id = ?", (conversation_id,))

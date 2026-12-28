@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -22,7 +23,11 @@ from .dependencies import Dependencies
 from .stop_signal import StopSignal
 
 IMAGES = {"python": "docker.io/library/python:3.12-slim", "node": "docker.io/library/node:22-slim"}
-NODE_COMMANDS = {"node", "npm", "npx", "yarn", "pnpm", "corepack"}
+NODE_COMMANDS = {"node", "npm", "npx", "yarn", "pnpm", "corepack", "tsc", "tsx", "ts-node", "jest", "vitest", "mocha", "eslint", "prettier"}
+_SHELLS = {"sh", "bash", "dash"}
+_BEFORE_COMMAND = {"env", "exec", "command", "time", "nice", "nohup", "timeout", "if", "then", "else", "elif", "while", "until", "do", "!", "{", "("}
+_WITH_VALUE = {"env": {"-u", "--unset", "-C", "--chdir"}, "timeout": {"-k", "--kill-after", "-s", "--signal"}, "nice": {"-n", "--adjustment"}}
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 MAX_SECONDS = 300
 MAX_OUTPUT_BYTES = 64_000
 SETUP_SECONDS = 600
@@ -63,6 +68,57 @@ def find_container_cli() -> str | None:
     return shutil.which("container") or next((path for path in usual if os.access(path, os.X_OK)), None)
 
 
+def needs_node(argv: list[str], depth: int = 3) -> bool:
+    """Whether a command runs a Node tool, also behind env, timeout or sh -c. It only picks the image: the limits are the same for both."""
+    words = list(argv)
+    while words:
+        word = words.pop(0)
+        name = word.rpartition("/")[2]
+        if _ASSIGNMENT.fullmatch(word):
+            continue
+        if name in _BEFORE_COMMAND:
+            while words and words[0].startswith("-"):
+                option = words.pop(0)
+                if name == "env" and (option == "--split-string" or option.startswith(("-S", "--split-string="))):
+                    text = option[2:] if option.startswith("-S") else option.partition("=")[2]
+                    rest = [text] if text else words[:1]
+                    return depth > 0 and any(needs_node(part, depth - 1) for part in _simple_commands(" ".join(rest)))
+                if option in _WITH_VALUE.get(name, ()):
+                    words = words[1:]
+            if name == "timeout":
+                words = words[1:]  # how long
+            continue
+        if name in _SHELLS:
+            while words and words[0].startswith("-"):
+                option = words.pop(0)
+                if not option.startswith("--") and "c" in option:
+                    script = next((w for w in words if not w.startswith("-")), "")
+                    return depth > 0 and any(needs_node(part, depth - 1) for part in _simple_commands(script))
+                if not option.startswith("--") and option.endswith("o"):
+                    words = words[1:]  # as in -euo pipefail
+            return False  # a script file
+        return name in NODE_COMMANDS or "node_modules/.bin/" in word
+    return False
+
+
+def _simple_commands(script: str) -> list[list[str]]:
+    """The commands in a line of shell, each as its words."""
+    found: list[list[str]] = [[]]
+    try:
+        for line in script.splitlines():
+            reader = shlex.shlex(line, posix=True, punctuation_chars=True)
+            reader.whitespace_split = True
+            found.append([])
+            for word in reader:
+                if word and set(word) <= set("();<>|&"):
+                    found.append([])
+                else:
+                    found[-1].append(word)
+    except ValueError:  # an open quote
+        pass
+    return [words for words in found if words]
+
+
 class Sandbox:
     def __init__(self, cli: str | None = None):
         self.cli = cli or find_container_cli()
@@ -74,7 +130,7 @@ class Sandbox:
         stop: raises Stopped, with the VM gone, when the user stops the turn.
         """
         seconds = max(1, min(int(seconds), MAX_SECONDS))
-        image = IMAGES["node" if argv[0] in NODE_COMMANDS else "python"]
+        image = IMAGES["node" if needs_node(argv) else "python"]
         self._start_service()
         if not self._has_image(image):  # otherwise it would be downloaded now
             raise SandboxError("The sandbox is not set up yet. Use Set up sandbox in the project panel.")

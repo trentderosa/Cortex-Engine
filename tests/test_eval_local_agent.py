@@ -13,6 +13,7 @@ import pytest
 
 from gpt_project import api
 from gpt_project.core import local_github
+from gpt_project.core.llm_wrapper import LLMError, LLMUnavailable
 from gpt_project.core.sandbox import Result, Sandbox, SandboxError
 from scripts import eval_local_agent as ev
 from scripts import eval_tasks as et
@@ -349,6 +350,28 @@ def test_a_sandbox_that_fails_during_a_turn_is_not_the_agents_fault(world, monke
 
     found, _ = world("node_bug", [FIX], test_without_a_card, "Hm.")
     assert found["status"] == "error" and "packages are gone" in found["error"]
+
+
+@pytest.mark.parametrize("error", [LLMUnavailable(), RuntimeError("boom")])
+def test_what_was_done_before_a_task_broke_is_kept(world, monkeypatch, error):
+    """The first turn worked. In the second one the model reads a file, and then something breaks."""
+    ask, turns = ev.User.ask, []
+
+    def breaks(self, message, **where):
+        turns.append(message)
+        if len(turns) == 1:
+            return ask(self, message, **where)
+        with pytest.raises((ev.TurnFailed, ev.CannotGrade)):
+            ask(self, message, **where)
+        raise ev.CannotGrade("broken") if isinstance(error, LLMError) else error
+
+    monkeypatch.setattr(ev.User, "ask", breaks)
+    found, transcript = world("node_bug", [call("read_file", path="src/stats.js"), FIX], [NPM], "I need the tests.", [call("read_file", path="package.json")], error, error)
+    assert found["status"] == "error" and ("broken" if isinstance(error, LLMError) else "RuntimeError: boom") in found["error"]
+    first, second = transcript["turns"]
+    assert first["answer"] == "I need the tests." and [s["target"] for s in second["agent"]["steps"]] == ["package.json"] and second["error"]
+    assert len(transcript["model_messages"]) == 2 and "values.sort()" in json.dumps(transcript["model_messages"][0])
+    assert "node --test" in json.dumps(transcript["model_messages"][1]) and found["steps"] == 4 and found["turns"] == 2
 
 
 def test_edits_that_can_not_be_applied_together_count_against_the_agent(world):

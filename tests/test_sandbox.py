@@ -87,6 +87,27 @@ def test_the_image_fits_the_command(tool, tmp_path, command, kind):
     assert sb.IMAGES[kind] in tool.runs[0]
 
 
+@pytest.mark.parametrize("argv", [
+    ["env", "CI=1", "npm", "test"], ["env", "-u", "X", "-i", "A=b", "node", "a.js"], ["env", "-S", "A=1 node a.js"], ["/usr/bin/env", "npx", "jest"],
+    ["bash", "-c", "npm test"], ["sh", "-c", "cd web && CI=1 npm test"], ["bash", "-lc", "set -e; npx tsc --noEmit"], ["bash", "-euo", "pipefail", "-c", "node a.js | tail"],
+    ["bash", "-c", "if true; then (npm test); fi"], ["env", "X=1", "bash", "-c", "exec node a.js"], ["timeout", "-k", "5", "30", "npm", "test"], ["bash", "-c", "ls\nnpm test"],
+    ["./node_modules/.bin/vitest", "run"], ["/usr/local/bin/node", "-v"], ["jest"], ["bash", "-c", "env A=1 bash -c 'npm test'"],
+])  # fmt: skip
+def test_a_node_tool_behind_another_command_gets_node(tool, tmp_path, argv):
+    Sandbox().run(tmp_path, argv, 5)
+    assert sb.IMAGES["node"] in tool.runs[0] and tool.runs[0][-len(argv) :] == argv
+    assert values(tool.runs[0], "--network") == ["none"] and "--read-only" in tool.runs[0] and values(tool.runs[0], "--cap-drop") == ["ALL"]
+
+
+@pytest.mark.parametrize("argv", [
+    ["env", "A=node", "pytest"], ["bash", "-c", "pytest -q"], ["bash", "-c", "echo npm test"], ["bash", "-c", "grep node a.txt"], ["bash", "run.sh", "npm"], ["env"], ["bash"],
+    ["python", "-c", "npm"], ["bash", "-c", "echo 'npm"], ["bash", "-c"], ["timeout"], ["env", "-S"], ["ls", "node"], ["bash", "-c", "bash -c \"bash -c 'bash -c \\\"npm\\\"'\""],
+])  # fmt: skip
+def test_the_word_alone_is_not_enough(tool, tmp_path, argv):
+    Sandbox().run(tmp_path, argv, 5)
+    assert sb.IMAGES["python"] in tool.runs[0]
+
+
 def test_nothing_is_downloaded_by_a_run(tool, tmp_path):
     tool.does(fails=["image inspect"])
     with pytest.raises(SandboxError, match="not set up yet"):

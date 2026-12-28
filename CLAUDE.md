@@ -35,6 +35,10 @@ turns on an external API or web search.
 - **Connect GitHub (Trent, 2026-12-28)** is such a setting, per project, in Local Cortex only. While it is on, a card that
   the user approves may send exactly the commits or pull request text it shows to that one repository. Reading that repository's
   state (its settings, main branch, pull request, checks and the logs of failed checks) may contact GitHub without a card. Off by default.
+- **Full Autonomy (Trent, 2026-12-28)** is a second setting per project, in Local Cortex only and off by default. While it is on, the agent does
+  without a card what would otherwise need one: edits, sandbox commands, and with Connect GitHub on also branches, pushes and pull requests to that
+  one repository. It only leaves out the question: folder limits, blocked files, protected branches, no force-push, the search for secrets and the
+  sandbox's isolation stay, and both ways go through `core/local_actions.py`. Every step is shown, and Stop ends it.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is
