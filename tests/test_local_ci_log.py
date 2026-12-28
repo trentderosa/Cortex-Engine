@@ -150,6 +150,10 @@ def test_every_shape_of_log_fits(lines):
     assert 2500 < len(short) <= 4000 and "left out" in short
 
 
+def test_a_tab_before_a_password():
+    assert ci_log.clean(log("password:\tabcdefgh1"))[1] == "password:    [redacted]"
+
+
 def test_a_short_log_is_complete():
     assert ci_log.excerpt("a\nb\n\nc", 100) == "a\nb\n\nc"
 
@@ -167,7 +171,9 @@ def test_tokens_are_taken_out_completely(secret):
 
 @pytest.mark.parametrize("text, wanted", [
     ("DB_PASSWORD=hunter2hunter2", "DB_PASSWORD=[redacted]"), ('"api_key": "abcd-efgh-1234"', '"api_key": "[redacted]"'), ("  MY_TOKEN_2: abcdefgh1", "  MY_TOKEN_2: [redacted]"),
-    ("--token 'abcdefgh1'", "--token '[redacted]'"), ("postgres://me:pa55@db/x", "postgres://[redacted]@db/x"), ("Authorization: Bearer abcdefgh12345", "Authorization: Bearer [redacted]"),
+    ("--token 'abcdefgh1'", "--token '[redacted]'"), ("API_KEY:      abcdefgh1", "API_KEY:      [redacted]"), ("mysql --db-password abcdefgh1 x", "mysql --db-password [redacted] x"),
+    ("url%3Dsk-" + "a1B2" * 8, "url%3D[redacted]"), ('"a\\nsk-' + "a1B2" * 8 + '"', '"a\\n[redacted]"'), ("keysk-proj-" + "a1B2" * 8, "key[redacted]"),
+    ("the password was wrong for administrator", "the password was wrong for administrator"), ("postgres://me:pa55@db/x", "postgres://[redacted]@db/x"), ("Authorization: Bearer abcdefgh12345", "Authorization: Bearer [redacted]"),
     ("KeyError: 'token'", "KeyError: 'token'"), ("npm_config_registry_and_more", "npm_config_registry_and_more"), ("task-with-a-really-long-name", "task-with-a-really-long-name"), ("SyntaxError: unexpected token ')'", "SyntaxError: unexpected token ')'"), ("commit 3618860f1cdcd73802a032cacea91c6a69d9b819", "commit 3618860f1cdcd73802a032cacea91c6a69d9b819"),
     ("tests/test_tokens.py::test_password_reset FAILED", "tests/test_tokens.py::test_password_reset FAILED"), ("https://example.invalid/a@b", "https://example.invalid/a@b"),
 ])  # fmt: skip
@@ -177,16 +183,23 @@ def test_named_secrets_and_ordinary_text(text, wanted):
 
 def test_a_secret_can_not_hide_behind_colors_or_invisible_characters():
     half = len(TOKEN) // 2
-    for between in ("\x1b[31m", "\u200b", "\u202e", "\x1b]8;;x\x07"):
+    for between in ("\x1b[31m", "\u200b", "\u202e", "\x1b]8;;x\x07", "\0", "\x1b(B"):
         assert ci_log.clean(log(TOKEN[:half] + between + TOKEN[half:]))[1] == "[redacted]"
 
 
 def test_a_key_that_is_cut_off_does_not_show_its_start():
-    text = ci_log.clean(log("Run x", *["noise"] * 3000, "-----BEGIN PRIVATE KEY-----", *["MIIabcdef"] * 900))[1]
+    text = ci_log.clean(log("Run x", *["noise"] * 3000, "-----BEGIN PRIVATE KEY-----", *["MIIabcdef" * 7] * 900))[1]
     assert "MII" not in ci_log.excerpt(text, 4000)
 
 
-@pytest.mark.parametrize("line", ["a" * 5_000_000, "eyJ" * 1_500_000, "token=" * 800_000, "-----BEGIN PRIVATE KEY" * 200_000, "\x1b]" * 2_000_000, "://" * 1_500_000, "bearer " * 700_000, "x\n" * 2_000_000])
+def test_a_key_without_an_end_does_not_hide_the_error():
+    text = ci_log.redact("assert '-----BEGIN PRIVATE KEY-----' in text\nE   AssertionError: no key\n")
+    assert text == "assert '[redacted]' in text\nE   AssertionError: no key\n"
+    text = ci_log.redact("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES,12\n\n" + "MIIabcdef/" * 6 + "\nAssertionError: x")
+    assert text == "[redacted]\nAssertionError: x"
+
+
+@pytest.mark.parametrize("line", ["-----BEGIN PRIVATE KEY----- MII " * 100_000 + "-----END PRIVATE KEY-----", "password " * 500_000, "--a-" * 1_000_000, "password" + " " * 3_000_000, "a" * 5_000_000, "eyJ" * 1_500_000, "token=" * 800_000, "-----BEGIN PRIVATE KEY" * 200_000, "\x1b]" * 2_000_000, "://" * 1_500_000, "bearer " * 700_000, "x\n" * 2_000_000])
 def test_strange_logs_take_no_time(line):
     start = time.monotonic()
     ci_log.excerpt(ci_log.clean(log(line))[1], 8000)

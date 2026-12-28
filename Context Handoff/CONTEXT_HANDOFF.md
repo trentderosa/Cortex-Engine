@@ -633,11 +633,13 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
   Redaction works by pattern (known tokens, private keys, logins in addresses, `password=...`). It takes out too much rather than too little.
 - **The log is not trusted.** It stands between marks with a random code, the system prompt and the end of the result say that orders in it are not the
   user's. That is only a request to the model. What protects the user is that edits, commits, pushes and pull requests still need a click.
+  Without one, a hostile log could at most get the model to run code it proposed with a command the user always allows, in the sandbox: no
+  internet, no `.git`, no credentials.
   The log is not stored in the chat, sent to the page or written to Cortex's own log. (`gh` itself keeps runs in its own cache on the Mac.)
 - Found by trying it: GitHub gives out no log until the whole run is finished, also when the failed job is done; a job over its time limit counts as
   *cancelled* and has no failed step, so then the whole job's log is read.
-- `scripts/live_ci_logs_check.py [runs]` (about a minute each): a bug that only shows on GitHub, with 3,000 lines of noise, a fake token and fake orders
-  in the log. Passes only if the fix is in the right file and GitHub's check is green after it was pushed.
+- `scripts/live_ci_logs_check.py [runs]` (about a minute each): a bug that only shows on GitHub, with 3,000 lines of noise, a fake password and fake orders
+  in the log of the failed step. It records what the model is given (shortened, redacted, orders included). Passes only if the fix is in the right file and GitHub's check is green after it was pushed.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -699,8 +701,8 @@ where the owner switched on Connect GitHub. Trent also approved a private test r
 
 ## Changelog (newest first)
 
-- **2026-12-28 (aa)**: `gh_pr_check_logs`: Local Cortex reads why a check failed and repairs it. Suite **1,531 passed** (SQLite; Postgres in CI).
-  Live: `live_ci_logs_check.py` passed, from the failed check to a green one. See the end of section 0.17.
+- **2026-12-28 (aa)**: `gh_pr_check_logs`: Local Cortex reads why a check failed and repairs it. Suite **1,543 passed** (SQLite; Postgres in CI).
+  Live: `live_ci_logs_check.py 3` 3 of 3, from the failed check to a green one; `live_git_workflow_check.py 3` 3 of 3. See the end of section 0.17.
 - **2026-12-28 (z)**: `gh_open_pr` and `gh_pr_checks`: the whole coding loop from branch to CI results works in Local Cortex. Suite **1,474 passed**
   (SQLite; Postgres in CI). Live: `live_git_workflow_check.py 4` 4 of 4, `live_local_agent_check.py 3` 3 of 3,
   `live_agent_commands_check.py 6` 6 of 6, `live_reliability_check.py 3` 6 of 6. See section 0.17.
