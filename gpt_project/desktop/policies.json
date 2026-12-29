@@ -1,0 +1,10 @@
+{
+  "RestoreOnStartup": 1,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "MetricsReportingEnabled": false,
+  "BackgroundModeEnabled": false,
+  "DownloadDirectory": "/data/Downloads",
+  "DefaultGeolocationSetting": 2,
+  "DefaultNotificationsSetting": 2
+}

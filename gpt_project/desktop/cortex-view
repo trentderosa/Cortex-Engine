@@ -1,0 +1,11 @@
+#!/bin/sh
+# One viewer of the screen, over this command's own input and output. A new one takes over from the last.
+if [ "$1" = serve ]; then
+  echo $$ >"$2"
+  exec x11vnc -inetd -q -shared -nopw -noipv6 -no6 -nosel -noprimary -seldir recv -noxrecord -o /tmp/view.log
+fi
+mine=/tmp/view.$$
+pkill -KILL -x x11vnc
+socat STDIO "EXEC:cortex-view serve $mine"
+kill -KILL "$(cat "$mine")" 2>/dev/null # it can hang when its viewer is gone
+rm -f "$mine"
