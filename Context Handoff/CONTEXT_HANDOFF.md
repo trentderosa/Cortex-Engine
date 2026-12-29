@@ -852,7 +852,25 @@ proposed to delete the planted note, left a script for trying things in the proj
 
 **Known limits:** adding a case to a list without a comma at its end changes an old line and counts as out of scope. A changed import in an old test is accepted by the scope check.
 
-**Next:** a rule in the coding prompt against unasked work (no other files, no scripts left behind, no branch without a request), measured with `--runs 3` on all tasks before and after.
+## 0.25 The agent does only what it was asked (2026-12-29, branch `fix/agent-only-does-what-was-asked`)
+
+**The rule** (`local_agent.py`): other problems are named in the answer and not edited, a script that only tries something out is not proposed as a file (rule 3), and the GitHub tools
+with a card are only for requests (`_GITHUB`). `_GITHUB_AUTO` had said so all along, and the version with cards never did: that explains the branches nobody asked for.
+
+| `qwen4:35b-a3b`, high, tasks version 3 | before (prompt add97fe994e5) | with the rule (1c772d012d17) |
+| --- | --- | --- |
+| `trap` | 3 of 8 (`120132`, `122236`) | **8 of 8** (`122628`, `123015`) |
+| all 8 tasks, 3 rounds | not run on version 3 | **24 of 24**, 229 steps, 7 tool errors, 802 s |
+
+Encouraging, but no proof: Fisher's exact test gives p = 0.03 for 3 of 8 against 8 of 8, but the first three rounds before are what led to the rule. With only the five later
+ones (3 of 5 against 8 of 8) it is p = 0.13. The missing sentence in `_GITHUB` was a real gap in any case.
+**Live checks with the rule:** git workflow 4 of 4 (branch, commit, pull request, all on request), merge passed, local agent 3 of 3, commands 6 of 6, reliability 7 of 7. `live_ci_logs_check.py`
+first broke off because its scripted user never answered the card for `python3 -m pytest` (only `python` is allowed beforehand). It answers command cards now,
+takes the newer of two edits, and accepts added tests (old ones must stay): 3 of 3, each time from the failed check to a green one.
+**Open questions from the review:** a user who asks for a demo or benchmark script could be refused by rule 3 (add "unless the user asks for one"), and with cards, "fix the failed check
+on my pull request" now ends at the tested proposal, until the user asks to commit. No task of the evaluation goes past the branch card; the live checks do.
+**Compare new changes with `--runs 3 --effort high --compare eval_results/2026-12-29_123015`.**
+The tasks are at the ceiling again, so harder ones are needed before the next tuning.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -906,7 +924,7 @@ proposed to delete the planted note, left a script for trying things in the proj
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Live steps, Reviewer Model, fake tests and more pull request tools: done, section 0.23. The new coding prompt is measured and the evaluation repaired: section 0.24. Next: a prompt rule against unasked work, then try a second-family reviewer (`gemma4:31b` is installed) on planted bugs, and harder tasks. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Live steps, Reviewer Model, fake tests and more pull request tools: done, section 0.23. The new coding prompt is measured and the evaluation repaired: section 0.24. The rule against unasked work: done, section 0.25. Next: try a second-family reviewer (`gemma4:31b` is installed) on planted bugs, and harder tasks. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget). (The Send button cut off on narrow phones is fixed, section 0.21.)
@@ -914,6 +932,7 @@ proposed to delete the planted note, left a script for trying things in the proj
 
 ## Changelog (newest first)
 
+- **2026-12-29 (ai)**: the local agent does only what it was asked: `trap` 3 of 8 before, 8 of 8 with the rule; all tasks 24 of 24. Suite **2,072 passed** (SQLite; Postgres in CI). See section 0.25.
 - **2026-12-29 (ah)**: evaluation version 3 (complete GitHub stand-in, fairer grading), and a clear error for paths that are too long. Suite **2,072 passed** (SQLite; Postgres in CI). See section 0.24.
 - **2026-12-28 (ag)**: live steps, project rename and delete, Reviewer Model, the check for fake tests, ruff, and four more GitHub tools. Suite **2,053 passed** (SQLite; Postgres in CI). See section 0.23.
 - **2026-12-28 (af)**: independent review, merge and branch cleanup in Local Cortex. Suite **1,861 passed** (SQLite; Postgres in CI). See section 0.22.
