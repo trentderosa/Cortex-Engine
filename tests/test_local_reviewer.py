@@ -234,8 +234,8 @@ def test_the_request_is_the_users_own_words():
 # -- the reviewer hears only about this pull request --------------------------------------------------------------
 
 
-def did(message_id, kind, branch, status="done"):
-    return {"message_id": message_id, "kind": kind, "details": {"branch": branch}, "status": status}
+def did(message_id, kind, branch, status="done", files=()):
+    return {"message_id": message_id, "kind": kind, "details": {"branch": branch, **({"files": list(files)} if files else {})}, "status": status}
 
 
 def edited(message_id, path, status="applied"):
@@ -262,6 +262,30 @@ FILES = ["expense_tracker.py", "tests/test_expense_tracker.py"]
     ([(1, TODO), (3, EXPENSE)], [did(2, "merge", "feat/expense"), did(4, "branch", "feat/expense")], [], [EXPENSE]),
     # Several messages before the branch, one that waits, and only looking at another branch.
     ([(1, EXPENSE), (3, "In euros"), (5, "Now make a branch")], [did(2, "branch", "feat/a", "rejected"), did(4, "checkout", "main"), did(6, "branch", "feat/expense")], [], [EXPENSE, "In euros", "Now make a branch"]),
+    # One message for two pull requests, where the second one began after a click on the first one's card.
+    ([(1, "Merge the todo list, then build an expense tracker"), (3, "Approved. Pull request #1 was merged\nContinue if there is more to do.")],
+     [did(2, "merge", "feat/todo"), did(4, "branch", "feat/expense")], [], ["Merge the todo list, then build an expense tracker"]),
+    # Asked for later and edited, but not in the pull request: that is what the reviewer has to notice.
+    ([(1, EXPENSE), (3, "Also document it in README.md")], [did(2, "branch", "feat/expense"), did(2, "pr", "feat/expense")], [edited(4, "README.md")], [EXPENSE, "Also document it in README.md"]),
+    ([(1, EXPENSE), (3, "Also document it in README.md"), (5, "Now commit it on a new branch")], [did(6, "branch", "feat/expense")],
+     [edited(2, "expense_tracker.py"), edited(4, "README.md")], [EXPENSE, "Also document it in README.md", "Now commit it on a new branch"]),
+    # The other task's commit was never approved.
+    ([(1, TODO), (3, EXPENSE)], [did(2, "commit", "feat/todo", "pending"), did(4, "branch", "feat/expense")], [], [EXPENSE]),
+    ([(1, TODO), (3, EXPENSE)], [did(2, "commit", "feat/todo", "rejected"), did(4, "branch", "feat/expense")], [], [EXPENSE]),
+    # Two tasks in one message, and the branch for the second one comes only after the next message.
+    ([(1, "Merge the todo list, then build an expense tracker"), (3, "Now put it on a branch")], [did(2, "merge", "feat/todo"), did(4, "branch", "feat/expense")],
+     [edited(2, "expense_tracker.py")], ["Merge the todo list, then build an expense tracker", "Now put it on a branch"]),
+    ([(1, "Fix and commit the todo list, then build an expense tracker"), (3, "Now commit that")],
+     [did(2, "commit", "feat/todo", files=["todo_cli.py"]), did(4, "branch", "feat/expense")], [edited(2, "todo_cli.py"), edited(2, "expense_tracker.py")],
+     ["Fix and commit the todo list, then build an expense tracker", "Now commit that"]),
+    ([(1, EXPENSE), (3, "No, use a new branch")], [did(2, "commit", "feat/todo", "rejected", ["expense_tracker.py"]), did(4, "branch", "feat/expense")],
+     [edited(2, "expense_tracker.py")], [EXPENSE, "No, use a new branch"]),
+    # A file that both tasks change does not bring the other task in, also if that was committed only after another message.
+    ([(1, TODO), (3, "Commit it"), (5, EXPENSE)], [did(4, "commit", "feat/todo", files=["todo_cli.py", FILES[1]]), did(6, "branch", "feat/expense")],
+     [edited(2, "todo_cli.py"), edited(2, FILES[1])], [EXPENSE]),
+    # Closed and opened again on the same branch, in one answer.
+    ([(1, TODO), (3, "Close it and open a new one with a total")], [did(2, "pr", "feat/expense"), did(4, "close", "feat/expense"), did(4, "pr", "feat/expense")], [],
+     ["Close it and open a new one with a total"]),
     # What the running turn did (a negative number) does not take earlier messages away.
     ([(1, EXPENSE)], [did(-7, "commit", "feat/todo")], [], [EXPENSE]),
     # The page's own messages are not requests, but the user may well start with "Approved."
@@ -271,7 +295,8 @@ def test_only_messages_about_this_pull_request_count(said, actions, changes, kep
     assert lr.own_messages("feat/expense", FILES, said, "Ship it", actions, changes) == [*kept, "Ship it"]
 
 
-def test_an_earlier_task_and_project_memory_never_reach_the_reviewer(local, owner, project, ready, shop, store, installed, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("stream", [True, False])
+def test_an_earlier_task_and_project_memory_never_reach_the_reviewer(stream, local, owner, project, ready, shop, store, installed, monkeypatch):  # noqa: F811
     """What happened in real use: a pull request was refused because it did not contain the todo list from an earlier one."""
     local.patch(f"/workspaces/{project}", json={"instructions": "Every app needs a TODO-LIST-RULE."}, headers=owner.headers).raise_for_status()
     connect(local, owner, project)
@@ -283,7 +308,8 @@ def test_an_earlier_task_and_project_memory_never_reach_the_reviewer(local, owne
     store.settle_git_action(action, "done", {"summary": "Pull request #1 was merged into main."})
 
     agent = answer_as(monkeypatch, installed.asked, [REVIEW], "It is clean.")
-    payload = chat(local, owner, conversation_id=talk, message="add() should add. Review the pull request.")[-1][1]
+    answer = chat(local, owner, stream=stream, conversation_id=talk, message="add() should add. Review the pull request.")
+    payload = answer[-1][1] if stream else answer.json()
     assert payload["agent"]["steps"][0]["summary"].startswith("#12 clean"), payload["agent"]["steps"]
     ((_, _, question),) = installed.asked
     assert "add() should add. Review the pull request." in question and "calc.py" in question
@@ -295,5 +321,6 @@ def test_an_earlier_task_and_project_memory_never_reach_the_reviewer(local, owne
 
 def test_the_reviewer_is_told_what_is_not_its_business():
     assert "only by its own title, description, changes and request" in lr.REVIEW_PROMPT and "never call it incomplete" in " ".join(lr.REVIEW_PROMPT.split())
+    assert "do report what this change breaks elsewhere" in lr.REVIEW_PROMPT
     material = lr.Material("Add expenses", "", ["todo_cli.py", "expense_tracker.py"], [("expense_tracker.py", "+x = 1")])
     assert "most of them not part of this change" in lr._question(material, material.diffs, 1, 1) and "What the user asked for" not in lr._question(material, material.diffs, 1, 1)

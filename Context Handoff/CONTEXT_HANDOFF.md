@@ -893,6 +893,23 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 
 **Next:** harder pairs (several files, a caller that breaks, bugs in code that qwen4 wrote itself), because only those can show whether a second family is worth it.
 
+## 0.27 The reviewer hears only about its own pull request (2026-12-29, branch `fix/reviewer-scope-and-recap`)
+
+- **The leak:** the reviewer got every message of the chat as "what the user asked for". In real use `gemma4:31b` then refused `expense_tracker.py` because `todo_cli.py`, from an
+  earlier pull request, was missing. Now `own_messages` in `core/local_review.py` picks the messages for the branch: a message leads to everything up to the user's next one, also after clicks,
+  and belongs to the branches that were worked on there, or else next, and to this one if it led to edits of its files that were not committed elsewhere. Left out are those for other branches only, those from before this branch was merged or closed, and those from before the work on it began that led
+  only to edits of files outside this pull request. The message being answered always counts, and in doubt a message stays.
+  Project memory, instructions and answers never went to the reviewer, and a test through the API proves that now. The prompt also says to judge the pull request only by its own title, description, changes and request.
+- **Not reproduced live:** gemma4 passed the good expense tracker 6 of 6 times with the whole chat as the request, with the old code too. The tests prove that the earlier request is gone, not that it was the only reason for that refusal.
+- **Limit:** several tasks in one message still reach the reviewer together, and so do questions and abandoned tasks that led to no edit and no commit before the branch was made,
+  and a new task that was started after this one and is not committed anywhere. The other way round, "merge A, then build B" is lost if the agent only merges A and first asks something about B.
+- **Demo scripts:** a demo, example or benchmark script that the user asks for is the task, so the agent writes it as a file. Scripts to try something out for itself are still not proposed.
+- **Recap:** after building a feature or a merge, the answer ends with 2 or 3 plain-English sentences and one example of how to use it. Not for questions, small fixes or unfinished work.
+- **From the review of PR #30:** `compare_reviewers.py` counts a bug as found only for a finding in `app.py`, with narrower patterns; the 54 saved reviews of each model get the same result as before.
+  `live_ci_logs_check.py` runs only the test that failed on GitHub.
+- **Checked live:** `live_merge_check.py` and `live_ci_logs_check.py` passed. Evaluation (`2026-12-29_142444`): 23 of 24, before 24 of 24. The one failure, in `feature_flag`: the model twice tried to edit a test
+  that it had proposed and that was not in the file yet. Eight more runs of that task passed 8 of 8 (`2026-12-29_144525`).
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -953,6 +970,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 
 ## Changelog (newest first)
 
+- **2026-12-29 (ak)**: the reviewer gets only the request of its own pull request, asked-for demo scripts are allowed, and a plain-English recap. Suite **2,127 passed** (SQLite; Postgres in CI). See section 0.27.
 - **2026-12-29 (aj)**: `scripts/compare_reviewers.py`: qwen4 and gemma4 both find 27 of 27 planted bugs. Suite **2,090 passed** (SQLite; Postgres in CI). See section 0.26.
 - **2026-12-29 (ai)**: the local agent does only what it was asked: `trap` 3 of 8 before, 8 of 8 with the rule; all tasks 24 of 24. Suite **2,072 passed** (SQLite; Postgres in CI). See section 0.25.
 - **2026-12-29 (ah)**: evaluation version 3 (complete GitHub stand-in, fairer grading), and a clear error for paths that are too long. Suite **2,072 passed** (SQLite; Postgres in CI). See section 0.24.
