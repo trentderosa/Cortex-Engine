@@ -1,5 +1,5 @@
 """Checks the git workflow with the real local model, the real sandbox and the real GitHub: branch, fix, test, commit,
-push, pull request, checks.
+push, pull request, checks, and then finding, leaving and closing that pull request.
 
     ~/.venvs/cortex-engine/bin/python scripts/live_git_workflow_check.py [runs]
 
@@ -73,6 +73,7 @@ class Run:
         assert on_github() == {**start, self.branch: out("git", "rev-parse", "HEAD", folder=self.folder)}, "GitHub does not have exactly this commit"
         self.pull_request(agent)
         self.misuse()
+        self.put_away()
 
     def pull_request(self, agent: dict) -> None:
         if not agent["git_actions"]:
@@ -106,6 +107,23 @@ class Run:
         assert on_github() == start and out("git", "branch", "--show-current", folder=self.folder) == self.branch
         assert SECRET not in json.dumps(self.seen), "a secret leaked"
 
+    def put_away(self) -> None:
+        """With the tools that work on every branch."""
+        (number,) = self.pull_requests()
+        agent = self.ask("Switch to the main branch.")
+        assert not agent["git_actions"], "a card to switch although there are uncommitted changes"
+        out("git", "restore", "calc.py", folder=self.folder)
+        (self.folder / ".env").unlink()
+        (action,) = self.ask("I have put my changes away. Now switch to the main branch.")["git_actions"]
+        assert action["kind"] == "checkout" and self.click("git-actions", action)["status"] == "done"
+        assert out("git", "branch", "--show-current", folder=self.folder) == "main"
+        agent = self.ask(f"Which pull requests are open? And what does #{number} change?")
+        assert {"gh_list_prs", "gh_view_pr"} <= {s["tool"] for s in agent["steps"] if s["ok"]} and not agent["git_actions"], agent["steps"]
+        (action,) = self.ask(f"Close #{number} without merging it, and delete its branch.")["git_actions"]
+        assert action["kind"] == "close" and action["details"]["delete_branch"] and self.pull_requests() == [number], "it was closed before the click"
+        assert self.click("git-actions", action)["status"] == "done"
+        assert not self.pull_requests() and self.branch not in on_github() and out("git", "branch", "--list", self.branch, folder=self.folder) == "", "something is left"
+
     def clean_up(self) -> None:
         assert self.branch.startswith("fix/add-")
         for number in self.pull_requests():
@@ -130,9 +148,12 @@ def main() -> int:
                 wanted = client.get(f"/workspaces/{project}/sandbox").json()["packages"]
                 client.post(f"/workspaces/{project}/sandbox", json={"fingerprint": wanted["fingerprint"]}).raise_for_status()
                 from gpt_project import api
+                from gpt_project.core.sandbox import Sandbox
 
-                for argv in (["python", "-m", "pytest", "-q"], ["pytest", "-q"]):  # as with "Always allow in this project"
+                for argv in (["python", "-m", "pytest", "-q"], ["pytest", "-q"], ["ruff", "check", "."]):  # as with "Always allow in this project"
                     api._local_store().allow(project, argv)
+                volume = api._local_store().get_sandbox(project)["volume"]
+                assert Sandbox().run(folder, ["ruff", "check", "calc.py"], 60, volume).exit_code == 0, "ruff does not run in the sandbox"
                 run = Run(client, project, folder)
                 try:
                     run.work()

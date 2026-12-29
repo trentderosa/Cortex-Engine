@@ -36,7 +36,16 @@ if command == "api user":
 elif command == "repo view":
     print(json.dumps({**read("repo"), "squashMergeAllowed": True, "mergeCommitAllowed": True, "rebaseMergeAllowed": True, **does.get("allows", {})}))
 elif command == "pr list":
-    print(json.dumps([pr] if pr else []))
+    print(json.dumps(([pr] if pr and pr["state"] == "OPEN" or pr and not any("--state=open" in a for a in args) else []) + read("others", [])))
+elif command == "pr view" and args[2].isdigit() and int(args[2]) != (pr or {}).get("number"):
+    found = [other for other in read("others", []) if other["number"] == int(args[2])]
+    print(json.dumps(found[0])) if found else sys.exit("GraphQL: Could not resolve to a PullRequest")
+elif command == "pr close":
+    (state / "pr").write_text(json.dumps({**pr, "state": "CLOSED"}))
+elif command == "api --method=DELETE":
+    git("update-ref", "-d", "refs/heads/" + args[2].partition("/git/refs/heads/")[2])
+elif command.startswith("api repos/") and "/pulls/" in args[1]:
+    print(json.dumps(read("files", [])))
 elif command == "pr view":
     states = does.get("states", [])  # one for each time it is asked
     if states:

@@ -196,7 +196,7 @@ def test_the_sandbox_is_set_up_after_its_packages_were_shown(agent_page, folder,
     shown = "[" + ",".join(f"byId('{name}SandboxBtn').style.display" for name in ("show", "install", "cancel", "remove")) + "]"
     assert page.run(shown) == ["", "none", "none", "none"] and "not set up" in page.run("byId('sandboxText').textContent")
     page.run("byId('showSandboxBtn').click()")
-    assert page.run("byId('sandboxPackages').children.map(li => li.textContent)") == ["Python: six", "Python: pytest", "Left out: requirements.txt: -e ."]
+    assert page.run("byId('sandboxPackages').children.map(li => li.textContent)") == ["Python: six", "Python: pytest", "Python: ruff", "Left out: requirements.txt: -e ."]
     assert page.run(shown) == ["none", "", "", "none"] and tool.calls == []
     page.run("byId('cancelSandboxBtn').click()")
     assert page.run(shown) == ["", "none", "none", "none"]

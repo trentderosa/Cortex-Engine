@@ -398,7 +398,7 @@ def test_approving_writes_exactly_the_change_and_only_then(local, owner, project
     model = script(monkeypatch, [call("read_file", path="calc.py")], [call("propose_file_edit", **EDIT)], "Please approve.")
     reply = chat(local, owner, stream, workspace_id=project)
     if stream:
-        assert [kind for kind, _ in reply] == ["meta", "step", "step", "token", "done"]
+        assert [kind for kind, _ in reply if kind != "progress"] == ["meta", "step", "step", "token", "done"]
     payload = reply[-1][1] if stream else reply.json()
     assert payload["answer"] == "Please approve." and len(payload["agent"]["steps"]) == 2
     (change,) = payload["agent"]["changes"]

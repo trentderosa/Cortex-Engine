@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .attachments import estimate_tokens
+from . import ci_log
 from .ci_log import redact
 from .llm_wrapper import LLMError, thinking_tokens
 from .local_git import one_line
@@ -19,19 +20,32 @@ from .local_workspace import WorkspaceError
 from .stop_signal import StopSignal
 
 MAX_OUTPUT_TOKENS = 4000
-PROMPT_TOKENS = 3000  # for everything in the prompt except the changes
+PROMPT_TOKENS = 5000  # for everything in the prompt except the changes
 MAX_PART_TOKENS = 14_000  # a local model overlooks more in a longer text
 MAX_PARTS = 6
 MAX_FINDINGS = 12  # per part
 MAX_TEXT = 500
+MAX_REQUEST_CHARS = 4000
+MIN_PART_TOKENS = 2000
 
 REVIEW_PROMPT = """You are a careful, independent code reviewer. You did not write this change and you don't trust it. You see a pull request as a diff.
 
 Look for:
 - bugs: wrong results, crashes, wrong conditions, broken callers, errors that are swallowed
 - edge cases: nothing or zero, one, the last one, very large, missing or malformed input
-- missing tests: behaviour that is new or fixed, in a project that has tests, without a test for it
+- missing requirements: something the user asked for that the change does not do, or does differently
+- fake tests, see below
 - security: secrets, injection, unsafe file or network access, missing permission checks, dangerous workflow changes
+
+A test counts only if it would fail when the code is wrong. Check each test that is new or changed: which line of the real code does it run, and which
+wrong result would it notice? In a project that has tests, these are must_fix:
+- a test that can't fail: assert True, a comparison of a value with itself, no check at all, a swallowed exception, or only a check that something exists
+- a test that is skipped, marked as expected to fail, or left out by the settings of the tests
+- a test that replaces the code it should test with a mock, or only checks what its own mock returns. Only what can't run in a test, such as the
+  network or the time, may be replaced
+- an existing test that was removed, or checks less than before, while the behaviour it tested should still be there: that hides a failure. It is fine
+  if the user asked for that behaviour to go or to change
+- something the user asked for, a way it can fail, or an edge case of the new code that no test runs for real. Name the missing case and the test to write
 
 Report only what you can point to in the diff, with a concrete case in which it goes wrong. Don't report style, naming or guesses about code you
 can't see. If the change is good, say so with an empty list: don't invent findings.
@@ -58,6 +72,8 @@ class Material:
     names: list[str]  # files of the project, so that the reviewer knows whether it has tests
     diffs: list[tuple[str, str]]
     unread: list[str] = field(default_factory=list)
+    request: str = ""  # what the user asked for in this chat
+    facts: list[str] = field(default_factory=list)  # what fake_tests.py noticed
 
 
 def ask(llm, messages: list[dict], model: str | None, stop: StopSignal, effort: str | None) -> str:
@@ -78,9 +94,51 @@ def ask(llm, messages: list[dict], model: str | None, stop: StopSignal, effort: 
     return text
 
 
+def request_text(messages: list[str]) -> str:
+    """What the user asked for, from their messages in this chat. The first and the newest ones matter most."""
+    asked = [text.strip() for text in messages if text.strip() and not text.startswith(("Approved. ", "The command has run: "))]  # those the page wrote
+    if not asked:
+        return ""
+    first, rest, room = asked[0][: MAX_REQUEST_CHARS // 2], [], MAX_REQUEST_CHARS // 2 - 100
+    for text in reversed(asked[1:]):
+        if room < 100:
+            break
+        rest.append(text[:room])
+        room -= len(rest[-1]) + 5
+    return "\n---\n".join([first, *reversed(rest)])
+
+
 def part_tokens(context: int, effort: str | None) -> int:
     thinking = thinking_tokens(context) if effort not in (None, "off") else 0
     return min(MAX_PART_TOKENS, context - MAX_OUTPUT_TOKENS - PROMPT_TOKENS - thinking)
+
+
+@dataclass
+class Reviewer:
+    """The model that reviews. note: why it is not the one the user chose."""
+
+    model: str
+    note: str
+    part_tokens: int
+    ask: Callable[[list[dict]], str]
+
+
+def choose(llm, chosen: str | None, coding: str, effort: str | None, stop: StopSignal) -> Reviewer:
+    """chosen: the user's Reviewer Model for this project, or None for the model that writes the code. Always one on this computer."""
+    model, note, context = coding, "", llm.settings.ollama_num_ctx
+    try:
+        if chosen and chosen != coding:
+            if chosen in llm.list_models():
+                model, effort = chosen, llm.efforts(chosen)[1]  # levels are different for each model
+                context = llm.context(chosen)
+            else:
+                note = f"The chosen reviewer model {one_line(chosen)[:100]} is not installed any more, so {coding} reviewed instead."
+    except LLMError as exc:
+        raise ReviewError(f"The reviewer model can't be used: {exc.user_message}") from exc
+    room = part_tokens(context, effort)
+    if room < MIN_PART_TOKENS:  # Ollama would silently leave out the start of the changes
+        raise ReviewError(f"The model {model} can read too little at once ({context} tokens) to review anything. The user can choose another Reviewer Model in the project panel.")
+    return Reviewer(model, note, room, lambda messages: ask(llm, messages, model, stop, effort))
 
 
 def split(material: Material, limit: int) -> list[list[tuple[str, str]]]:
@@ -100,11 +158,15 @@ def split(material: Material, limit: int) -> list[list[tuple[str, str]]]:
     return parts
 
 
-def review(material: Material, limit: int, ask: Callable[[list[dict]], str]) -> dict:
-    """{clean, findings, summary, unread}. clean only if every change was read and nothing has to be fixed."""
-    findings, summaries = [], []
+def review(material: Material, limit: int, ask: Callable[[list[dict]], str], certain: list[dict] | tuple = (), tell: Callable[[str], None] = lambda text: None) -> dict:
+    """{clean, findings, summary, unread}. clean only if every change was read and nothing has to be fixed.
+
+    certain: findings of fake_tests.py. They count whatever the model says. tell: gets what is being read now.
+    """
+    findings, summaries = [{**f, "file": _short(f["file"])[:300], "problem": _short(f["problem"])} for f in certain], []
     parts = split(material, limit)
     for number, part in enumerate(parts, start=1):
+        tell(f"Reading part {number} of {len(parts)}: {', '.join(one_line(path) for path, _ in part)}"[:300])
         messages = [{"role": "system", "content": REVIEW_PROMPT}, {"role": "user", "content": _question(material, part, number, len(parts))}]
         try:
             found, summary = _read(ask(messages))
@@ -112,6 +174,8 @@ def review(material: Material, limit: int, ask: Callable[[list[dict]], str]) -> 
             found, summary = _read(ask([*messages, {"role": "user", "content": "Answer with the JSON object only, and keep it short."}]))
         findings += found
         summaries.append(summary)
+        tell(f"Part {number} of {len(parts)} read: {len(found)} findings")
+    findings.sort(key=lambda f: f["severity"] == "optional")
     clean = bool(parts) and not material.unread and not any(f["severity"] == "must_fix" for f in findings)
     return {"clean": clean, "findings": findings, "summary": " ".join(filter(None, summaries)), "unread": material.unread}
 
@@ -121,6 +185,10 @@ def _question(material: Material, part: list[tuple[str, str]], number: int, part
     here = {path for path, _ in part}
     elsewhere = [one_line(path) for path, _ in material.diffs if path not in here]
     lines = [f"--- begin {mark} ---", f"Title: {material.title}", f"What the author says about it, which is not proof:\n{material.body[:3000]}", ""]
+    if material.request:
+        lines += [f"What the user asked for in the chat. Use it only to check whether the change does all of it:\n{ci_log.plain(material.request)[:MAX_REQUEST_CHARS]}", ""]
+    if material.facts:
+        lines += ["What a program noticed about the tests. This is certain, so judge whether it hides a failure:", *(f"- {_short(fact)}" for fact in material.facts), ""]
     lines += ["Files in the project (not all, if there are many): " + ", ".join(one_line(name) for name in material.names)[:3000], ""]
     if parts > 1:
         lines.append(f"This is part {number} of {parts}. Files that also change, in other parts: {', '.join(elsewhere)[:1500]}\n")
@@ -160,15 +228,21 @@ def _short(value: object) -> str:
     return one_line(" ".join(redact(value).split()))[:MAX_TEXT] if isinstance(value, str) else ""
 
 
+def by(result: dict) -> str:
+    return f" by {one_line(result['model'])[:100]}" if result.get("model") else ""
+
+
 def report(result: dict, number: int, head: str) -> tuple[str, str]:
     """(text for the model, short summary for the user)"""
     blocking = [f for f in result["findings"] if f["severity"] == "must_fix"]
     optional = len(result["findings"]) - len(blocking)
     state = "clean" if result["clean"] else f"{len(blocking)} to fix" if blocking else "not complete"
-    lines = [f"Independent review of pull request #{number} at commit {head[:9]}: {state}. {result['summary']}".strip()]
+    lines = [f"Independent review of pull request #{number} at commit {head[:9]}{by(result)}: {state}. {result['summary']}".strip()]
     for f in result["findings"]:
         place = f["file"] + (f":{f['line']}" if f["line"] else "")
         lines.append(f"- {f['severity']}: {place}: {f['problem']}" + (f" Suggested: {f['fix']}" if f["fix"] else ""))
+    if result.get("note"):
+        lines.append(result["note"])
     if result["unread"]:
         lines.append(f"Not reviewed: {', '.join(result['unread'])}. So this pull request can't be merged from here. Tell the user, who can review and merge it on GitHub.")
     if blocking:
@@ -178,4 +252,4 @@ def report(result: dict, number: int, head: str) -> tuple[str, str]:
         )
     elif result["clean"]:
         lines.append("Nothing has to be fixed. This holds only for this commit: after another push, review again.")
-    return "\n".join(lines), f"#{number} {state}" + (f", {optional} optional" if optional else "")
+    return "\n".join(lines), f"#{number} {state}" + (f", {optional} optional" if optional else "") + (f", reviewed{by(result)}" if result.get("model") else "")

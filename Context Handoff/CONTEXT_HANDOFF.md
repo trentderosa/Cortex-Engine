@@ -768,7 +768,7 @@ Buttons and rows had a fixed white background with the theme's light text in dar
 **Fixes** of the bugs in 0.20: in local-only mode only `/image` asks for a picture (hosted as before). `needs_node` in `sandbox.py` looks behind `env`, `timeout`, `bash -c` and the like;
 it only picks the image. The evaluation keeps every turn, also the one that broke, and one broken task no longer ends the whole run.
 
-## 0.22 Review, merge and cleanup as one loop (2026-12-28, branch `feat/review-merge-loop`)
+## 0.22 Review, merge and cleanup as one loop (2026-12-28, PR #26)
 
 "Ship it" now goes: branch, code, sandbox tests, push, pull request, independent review, fixes, checks, merge, back to a clean main. `core/local_merge.py` and `core/local_review.py`.
 
@@ -787,6 +787,46 @@ it only picks the image. The evaluation keeps every turn, also the one that brok
 - **Limits:** the reviewer is the same small model, so it can miss bugs and be wrong. A wrong finding blocks the merge here on purpose: the user can merge on GitHub.
 - The prompt changed only for projects with Connect GitHub, so the numbers in 0.20 still count.
 - Tests: `tests/test_local_merge.py` with `tests/fake_gh.py` (real git, a stand-in that really merges). Live: `scripts/live_merge_check.py`.
+
+## 0.23 Live steps, Reviewer Model, fake tests, more pull request tools (2026-12-28, branch `feat/local-polish-review-gates`)
+
+**Page (Local Cortex):**
+- *"Close cancels the run"*: Close never did. Reproduced in a real browser, the causes were: choosing a project in the sidebar during a run emptied the
+  chat, the finished run then switched the user's chat and project, and on a narrow window the drawer covered Stop. Now `liveTurn` in `index.html` keeps
+  the running chat's part of the page while the user looks elsewhere (a strip above the message box leads back), and every emptying of the chat goes
+  through `clearChat()`. Reloading or closing the page still ends a run, on purpose.
+- *Live steps*: tools run in a thread (`_live` in `local_agent.py`), and the event `progress` carries what starts, a command's output so far, what the
+  reviewer reads, and the diff or report. It is only shown, never saved. When the page is closed, a read or a command is stopped, but an edit, commit or
+  merge ends first (`_ACTS`).
+- *Projects*: a `...` menu with Rename (`PATCH /workspaces/{id}` with `name`) and Delete (`DELETE /workspaces/{id}`), both 403 on the hosted service.
+  Delete is one transaction over all project tables plus `LocalStore.forget_workspace`: **a new table with project data must be added there** (a test looks
+  through every table). 409 while the agent, git or a sandbox setup is at work. The folder on disk and GitHub are not touched. `add_turn` now refuses a chat
+  that was deleted meanwhile, also on SQLite. People / Invite is hidden locally.
+
+**Reviewer Model** (`local_reviewers`, `PUT /workspaces/{id}/reviewer`, selector in the project panel): default is the coding model; a chosen model that is
+no longer installed is replaced by the coding model, and the review says so. It uses its own default effort and its own context limit. The model's name is
+in the review, the step and the merge card. The gate is as before: one review per commit counts, so another model reviews from the next commit on.
+
+**Fake tests** (`core/fake_tests.py`): new or changed tests that can't fail (always true, empty, swallowed) or never count (skipped, xfail, `.only`) are
+found by reading the code, and block whatever the model says. Removed or weaker tests and tests without a check are passed to the reviewer as facts,
+because they can be right. The reviewer also gets the user's own messages (max 4,000 characters, tokens removed) to look for missing requirements, and
+its prompt blocks mocked-out logic, weakened tests, and requirements, errors and edge cases without a real test. The coding prompt asks for such tests.
+`ruff` is installed in the Python sandbox next to pytest; existing sandboxes say "Update" until they are set up again.
+
+**Tools**: `gh_list_prs` and `gh_view_pr` (read only, on every branch, framed as data, tokens and blocked files left out); `git_checkout_branch` (a card,
+or automatic with Full Autonomy; refuses any uncommitted or new file, checked again at the click); `gh_close_pr` (same; pins the head commit, never deletes
+`main`/`master`, a fork's branch, or one that another open pull request uses; keeps own commits). All in `local_github.py`, on the host.
+
+**Evaluation numbers:** the coding prompt has changed, so the numbers in 0.20 are the baseline of the old prompt. Not measured again yet.
+
+**Closing the page** is noticed only when the server sends something, so `_live` sends empty news every second. **Deleting a project** and starting a turn or a
+command in it share `_running_lock`: nothing begins in a deleted project.
+
+**Known limit:** with Full Autonomy, text of a stranger's pull request reaches an agent that may close pull requests. It is framed as data, but a framed text is no guarantee. A closed pull request can be reopened on
+GitHub, and a deleted branch restored there.
+
+**Checked live** with qwen4:35b-a3b, the real sandbox and the private test repository: `live_git_workflow_check.py` (now also list, view, checkout, close, ruff), and
+`live_merge_check.py` (now also a test of only a mock, a weakened test and a missing requirement: all found, and the good change passed).
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -840,7 +880,7 @@ it only picks the image. The evaluation keeps every turn, also the one that brok
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Next: harder tasks. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Live steps, Reviewer Model, fake tests and more pull request tools: done, section 0.23. Next: measure the new coding prompt (`scripts/eval_local_agent.py --runs 3 --effort high --compare eval_results/2026-12-28_161917`), try a second-family reviewer on planted bugs, and harder tasks. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget). (The Send button cut off on narrow phones is fixed, section 0.21.)
@@ -848,6 +888,7 @@ it only picks the image. The evaluation keeps every turn, also the one that brok
 
 ## Changelog (newest first)
 
+- **2026-12-28 (ag)**: live steps, project rename and delete, Reviewer Model, the check for fake tests, ruff, and four more GitHub tools. Suite **2,044 passed** (SQLite; Postgres in CI). See section 0.23.
 - **2026-12-28 (af)**: independent review, merge and branch cleanup in Local Cortex. Suite **1,861 passed** (SQLite; Postgres in CI). See section 0.22.
 - **2026-12-28 (ae)**: Full Autonomy per project, the project panel and a calmer sidebar, and the three bugs from 0.20. Suite **1,782 passed** (SQLite; Postgres in CI). See section 0.21.
 - **2026-12-28 (ad)**: version 2 of the evaluation tasks, the docstring and edge case rule, and high against xhigh. high 23 of 24, with the rule 24 of 24; xhigh 23 of 24 and 3 times

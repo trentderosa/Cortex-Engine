@@ -18,6 +18,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from .dependencies import Dependencies
 from .stop_signal import StopSignal
@@ -30,6 +31,7 @@ _WITH_VALUE = {"env": {"-u", "--unset", "-C", "--chdir"}, "timeout": {"-k", "--k
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 MAX_SECONDS = 300
 MAX_OUTPUT_BYTES = 64_000
+LIVE_BYTES = 4000  # shown while a command runs
 SETUP_SECONDS = 600
 GRACE_SECONDS = 20  # for starting and stopping the VM, on top of a command's own time
 LIMITS = ("--cpus", "4", "--memory", "4g", "--ulimit", "nproc=256:256", "--ulimit", "nofile=4096:4096")
@@ -124,10 +126,10 @@ class Sandbox:
         self.cli = cli or find_container_cli()
 
     # -- commands ------------------------------------------------------------------------------
-    def run(self, source: Path, argv: list[str], seconds: int, volume: str | None = None, stop: StopSignal | None = None) -> Result:
+    def run(self, source: Path, argv: list[str], seconds: int, volume: str | None = None, stop: StopSignal | None = None, on_output: Callable[[str], None] | None = None) -> Result:
         """Run argv on a copy of source. A command that fails is a Result; SandboxError means that it did not run.
 
-        stop: raises Stopped, with the VM gone, when the user stops the turn.
+        stop: raises Stopped, with the VM gone, when the user stops the turn. on_output: gets the end of the output while the command runs.
         """
         seconds = max(1, min(int(seconds), MAX_SECONDS))
         image = IMAGES["node" if needs_node(argv) else "python"]
@@ -147,7 +149,7 @@ class Sandbox:
             *(part for name, value in _ENV.items() for part in ("--env", f"{name}={value}")),
             image, "sh", "-c", _RUN, token, str(seconds), *argv,
         ]  # fmt: skip
-        code, output, cut, took = self._run_container(args, seconds + GRACE_SECONDS, token, stop)
+        code, output, cut, took = self._run_container(args, seconds + GRACE_SECONDS, token, stop, on_output)
         timed_out = code is None or (code in (124, 137) and took >= seconds)
         return Result(137 if code is None else code, timed_out, round(took, 1), output, cut)
 
@@ -231,7 +233,7 @@ class Sandbox:
 
     # -- the container tool --------------------------------------------------------------------
     def _run_container(
-        self, args: list[str], seconds: float, token: str, stop: StopSignal | None = None
+        self, args: list[str], seconds: float, token: str, stop: StopSignal | None = None, on_output: Callable[[str], None] | None = None
     ) -> tuple[int | None, str, bool, float]:
         """(exit code or None if it had to be killed, output after the token, whether that was cut, seconds since the token)"""
         stop = stop or StopSignal()
@@ -273,6 +275,9 @@ class Sandbox:
                     tail += chunk
                     if len(tail) > 4 * MAX_OUTPUT_BYTES:
                         del tail[:-MAX_OUTPUT_BYTES]
+                    if on_output and chunk:
+                        last = bytes(tail[-LIVE_BYTES:])
+                        on_output(_readable(last if len(tail) <= LIVE_BYTES else last.partition(b"\n")[2] or last))  # from the start of a line
                 code = process.wait()
         finally:
             timer.cancel()

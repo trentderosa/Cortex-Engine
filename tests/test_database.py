@@ -221,6 +221,13 @@ def use_everything(s):
     s.delete_user_knowledge_file(note, bob), s.delete_user_knowledge_file(note, ada)
     s.list_conversations(user_id=ada)
 
+    s.update_workspace(team, name="Launch team")
+    s.add_turn(other_chat, "Why?", "Because", [{"label": "b.txt", "ordinal": 1}])
+    s.add_uploaded_file(other_chat, "more.txt", "text/plain", text, len(text)), s.add_user_knowledge_file(ada, "again.txt", text, workspace_id=team, total_chars=len(text))
+    s.upsert_user_profile(other_chat, {"name": "Bob"})
+    s.delete_workspace("nope"), s.delete_workspace(team)
+    s.get_workspace(team), s.list_user_workspaces(ada), s.list_workspace_memory_items(team), s.get_messages(other_chat), s.list_conversations(user_id=bob)
+
 
 def test_every_storage_method_gives_the_same_result_on_both(postgres_url, tmp_path):
     runs = [Recorder(ChatStorage(tmp_path / "a.db")), Recorder(ChatStorage(database_url=postgres_url))]

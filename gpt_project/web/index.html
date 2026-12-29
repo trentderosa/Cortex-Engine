@@ -631,6 +631,7 @@
     @media (max-width: 1180px) {
       .app.panel-open { grid-template-columns: 272px minmax(0, 1fr); }
       .app.sidebar-hidden.panel-open { grid-template-columns: 0 minmax(0, 1fr); }
+      .app.running .project-panel { bottom: var(--composer, 0); } /* Stop stays in reach */
       .project-panel { position: fixed; inset: 0 0 0 auto; width: min(380px, 100vw); z-index: 198; background: var(--input-bg); box-shadow: -4px 0 24px rgba(10, 20, 40, 0.18); }
     }
     .workspace-chip {
@@ -690,10 +691,30 @@
     .agent-steps ul { list-style: none; margin: 6px 0 0 0; padding: 0; display: grid; gap: 3px; }
     .agent-steps li { overflow-wrap: anywhere; }
     .agent-steps li.failed { color: var(--error); }
+    .agent-steps .running { color: var(--ink); }
+    .agent-steps .running::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--brand); animation: step-pulse 1.2s ease-in-out infinite; }
+    @keyframes step-pulse { 50% { opacity: 0.25; } }
+    @media (prefers-reduced-motion: reduce) { .agent-steps .running::before { animation: none; } }
+    .step-note { color: var(--muted); padding-left: 14px; }
+    .step-view .change-diff { margin-top: 6px; max-height: 240px; border: 1px solid var(--line); border-radius: 8px; background: var(--pre-bg); color: var(--ink); }
+    .step-view summary { font-weight: 400; }
+    .live-turn { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 18px; border-top: 1px solid var(--line); background: var(--brand-soft); font-size: 13px; }
+    .live-turn span { min-width: 0; overflow-wrap: anywhere; }
+    .workspace-menu-btn { border: 0; background: transparent; color: var(--muted); border-radius: 6px; padding: 4px 9px; margin-right: 4px; font-size: 16px; line-height: 1; cursor: pointer; flex-shrink: 0; opacity: 0; }
+    .workspace-item:hover .workspace-menu-btn, .workspace-item.active .workspace-menu-btn, .workspace-menu-btn:focus-visible, .workspace-menu-btn[aria-expanded="true"] { opacity: 1; }
+    @media (hover: none) { .workspace-menu-btn { opacity: 1; } }
+    .workspace-menu-btn:hover { color: var(--ink); }
+    .workspace-menu { position: absolute; top: calc(100% - 4px); right: 4px; z-index: 5; display: grid; min-width: 150px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--input-bg); box-shadow: 0 8px 24px rgba(10, 20, 40, 0.2); }
+    .workspace-menu button { border: 0; border-radius: 6px; padding: 8px 10px; background: transparent; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+    .workspace-menu button:hover { background: var(--hover); }
+    .workspace-menu .danger { color: var(--error); }
+    .workspace-menu-btn:focus-visible, .workspace-menu button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+    .workspace-rename { display: grid; gap: 6px; flex: 1; min-width: 0; padding: 6px 8px; }
     .change-card { border: 1px solid var(--line); border-radius: 10px; margin-top: 10px; overflow: hidden; background: var(--pre-bg); }
     .change-head { padding: 8px 10px 0 10px; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
     .change-reason { padding: 2px 10px 8px 10px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
     .change-diff { margin: 0; padding: 8px 0; max-height: 340px; overflow: auto; border-block: 1px solid var(--line); font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+    .dark .change-diff { color-scheme: dark; }
     .change-diff div { white-space: pre; padding: 0 10px; min-width: max-content; }
     .change-diff .added { background: #2da44e26; }
     .change-diff .removed { background: #cf222e22; }
@@ -889,6 +910,10 @@
         </div>
       </header>
       <section id="chat"></section>
+      <div id="liveTurn" class="live-turn" style="display:none;" role="status">
+        <span id="liveTurnText"></span>
+        <button id="showLiveTurnBtn" class="section-toggle-btn" type="button">Show it</button>
+      </div>
       <form id="form">
         <button id="attachBtn" class="attach-btn" type="button">Attach</button>
         <input id="fileInput" type="file" multiple style="display:none" />
@@ -964,6 +989,10 @@
                 <button id="disconnectGithubBtn" class="auth-secondary" type="button">Disconnect GitHub</button>
               </div>
               <div id="githubStatus" class="project-instructions-status" style="overflow-wrap:anywhere;" role="status"></div>
+              <label for="reviewerSelect" class="local-folder-path"><b>Reviewer Model</b></label>
+              <select id="reviewerSelect" class="workspace-input" aria-describedby="reviewerText"></select>
+              <div id="reviewerText" class="project-instructions-status" style="overflow-wrap:anywhere;"></div>
+              <div id="reviewerStatus" class="project-instructions-status change-problem" role="alert"></div>
             </div>
             <div id="autonomySection" class="project-block" style="display:none;">
               <label class="project-setting"><input id="autonomyToggle" class="switch" type="checkbox" role="switch"> <span><b>Full Autonomy</b><span id="autonomyText"></span></span></label>
@@ -983,7 +1012,7 @@
           <summary id="projectMemoryTitle">Memory</summary>
           <div class="project-section-body"><ul id="workspaceMemoryList" class="knowledge-list"></ul></div>
         </details>
-        <details class="project-section">
+        <details id="peopleSection" class="project-section">
           <summary>People</summary>
           <div class="project-section-body">
             <div class="workspace-row">
@@ -1087,8 +1116,6 @@
     let activeProjectId = null;
     let projects = [];
     let workspaceCreatorOpen = false;
-    let lastUserMessage = null;
-    let lastBotBubble = null;
     let authRuntime = null;
 
     function loadRecentConversationIds() {
@@ -1225,6 +1252,7 @@
         sandboxPlan = null;
         sandboxStatusEl.textContent = "";
         githubStatusEl.textContent = "";
+        reviewerStatusEl.textContent = "";
         document.getElementById("autonomyStatus").textContent = "";
       }
       document.getElementById("localFolderTitle").textContent = folder ? "Local folder (attached)" : "Local folder";
@@ -1247,7 +1275,7 @@
       document.getElementById("autonomySection").style.display = folder ? "" : "none";
       autonomyToggleEl.checked = !!folder?.autonomy;
       autonomyToggleEl.disabled = autonomyBusy;
-      document.getElementById("autonomyText").textContent = "Cortex edits files, runs commands in the sandbox, and commits, pushes, opens and merges pull requests, without asking you first. It is told to use GitHub only when you want that."
+      document.getElementById("autonomyText").textContent = "Cortex edits files, runs commands in the sandbox, switches branches, and commits, pushes, opens, merges and closes pull requests, without asking you first. It is told to use GitHub only when you want that."
         + " A push takes along everything in the files it commits, also your own changes, and earlier commits of the branch."
         + " It never touches secrets like .env, never leaves this folder, and never pushes to main. It merges only after a clean review and passed checks. Every step is listed in the chat, you can undo edits, and Stop ends it.";
     }
@@ -1281,12 +1309,52 @@
       const connected = github?.connection;
       document.getElementById("githubSection").style.display = github ? "" : "none";
       document.getElementById("githubText").textContent = !github ? "" : showHidden(connected
-        ? `GitHub: connected to ${connected.repo} (${connected.public ? "PUBLIC" : "private"}) as ${connected.account}. ${folder.autonomy ? "Full Autonomy is on, so it pushes branches and opens and merges pull requests without asking." : "Every branch, push and merge asks first."}`
-        : `GitHub: not connected. If you connect ${github.repo}, Cortex may contact GitHub for this repository with your gh sign-in. ${folder.autonomy ? "With Full Autonomy on, it pushes branches and opens and merges pull requests without asking." : "It pushes only what you approve on a card."}`);
+        ? `GitHub: connected to ${connected.repo} (${connected.public ? "PUBLIC" : "private"}) as ${connected.account}. ${folder.autonomy ? "Full Autonomy is on, so it pushes and switches branches, and opens, merges and closes pull requests without asking." : "Every branch, push, merge and closing asks first."}`
+        : `GitHub: not connected. If you connect ${github.repo}, Cortex may contact GitHub for this repository with your gh sign-in. ${folder.autonomy ? "With Full Autonomy on, it pushes and switches branches, and opens, merges and closes pull requests without asking." : "It pushes only what you approve on a card."}`);
       document.getElementById("connectGithubBtn").style.display = connected ? "none" : "";
       document.getElementById("disconnectGithubBtn").style.display = connected ? "" : "none";
       for (const id of ["connectGithubBtn", "disconnectGithubBtn"]) document.getElementById(id).disabled = githubBusy;
+      renderReviewer(folder);
     }
+
+    // Which model reads a pull request before it can be merged. The default is the one that writes the code, in a conversation of its own.
+    const reviewerSelectEl = document.getElementById("reviewerSelect");
+    const reviewerStatusEl = document.getElementById("reviewerStatus");
+    let reviewerBusy = false;
+
+    function renderReviewer(folder) {
+      const chosen = folder?.reviewer || "";
+      const coding = modelSelectEl.value;
+      const missing = !!chosen && modelsLoaded && !installedModels.includes(chosen);
+      const known = [...new Set([...installedModels, ...(chosen ? [chosen] : [])])];
+      reviewerSelectEl.replaceChildren(new Option("Same as the coding model", ""),
+        ...known.map(m => new Option(m === chosen && missing ? `${m} (not installed)` : m, m)));
+      reviewerSelectEl.value = chosen;
+      reviewerSelectEl.disabled = reviewerBusy;
+      document.getElementById("reviewerText").textContent = missing ? "This model is not installed any more. Until it is, the coding model reviews."
+        : chosen && chosen !== coding ? `${chosen} reads every pull request before it can be merged. Loading it takes a moment.`
+        : chosen ? "This is also the model that writes the code now. A model of another family finds other mistakes."
+        : installedModels.length === 1 ? "Only one model is installed, so it also reviews, in a new conversation that doesn't know its earlier thoughts. Install a second one in Ollama for a real second opinion."
+        : "The model that writes the code also reviews it, in a new conversation. Choose another one for a real second opinion.";
+    }
+
+    reviewerSelectEl.addEventListener("change", async () => {
+      const projectId = activeProjectId;
+      if (reviewerBusy || !projectId || shownFolderProjectId !== projectId) return;
+      let status = "";
+      reviewerBusy = reviewerSelectEl.disabled = true;
+      try {
+        const res = await apiFetch(`/workspaces/${projectId}/reviewer`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: reviewerSelectEl.value || null }) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+        projects = projects.map(p => (p.id === projectId ? { ...p, ...data } : p));
+      } catch (err) {
+        status = err.message;
+      }
+      reviewerBusy = false;
+      renderReviewer(projects.find(p => p.id === activeProjectId)?.local_folder); // what the server says counts
+      if (activeProjectId === projectId) reviewerStatusEl.textContent = status;
+    });
 
     async function useGithub(method) {
       const projectId = activeProjectId;
@@ -1426,10 +1494,19 @@
       git_create_branch: "Asked to create the branch", git_commit_and_push: "Asked to commit and push to",
       gh_open_pr: "Asked to open a pull request for", gh_pr_checks: "Checked the pull request", gh_pr_check_logs: "Read why a check failed",
       review_pr_diff: "Independent review of the pull request", gh_merge_pr: "Asked to merge the pull request of",
+      gh_list_prs: "Listed the pull requests", gh_view_pr: "Read the pull request", git_checkout_branch: "Asked to switch to the branch", gh_close_pr: "Asked to close the pull request",
     };
 
     const AUTO_STEP_LABELS = { // with Full Autonomy it was done, or tried, and not only asked for
       propose_file_edit: "Edit", propose_new_file: "New file", git_create_branch: "Create the branch", git_commit_and_push: "Commit and push to", gh_open_pr: "Open a pull request for", gh_merge_pr: "Merge the pull request of",
+      git_checkout_branch: "Switch to the branch", gh_close_pr: "Close the pull request",
+    };
+
+    const RUNNING_LABELS = {
+      list_files: "Listing", read_file: "Reading", search_files: "Searching for", propose_file_edit: "Working on an edit to", propose_new_file: "Working on a new file", run_command: "Running",
+      git_status: "Checking git", git_diff: "Looking at the changes in", git_create_branch: "Working on a new branch", git_commit_and_push: "Working on the commit",
+      gh_open_pr: "Working on the pull request", gh_pr_checks: "Checking the pull request", gh_pr_check_logs: "Reading why a check failed", review_pr_diff: "Independent review of the pull request",
+      gh_merge_pr: "Working on the merge", gh_list_prs: "Listing the pull requests", gh_view_pr: "Reading the pull request", git_checkout_branch: "Working on switching the branch", gh_close_pr: "Working on closing the pull request",
     };
 
     // Everything below comes from the model or from files, so it is only ever set with textContent.
@@ -1440,15 +1517,87 @@
       const title = document.createElement("summary");
       title.textContent = `Agent steps (${count})`;
       const list = document.createElement("ul");
-      for (const step of steps) {
-        const row = document.createElement("li");
-        if (!step.ok) row.className = "failed";
-        const target = step.target === "." ? "the project folder" : step.target;
-        row.textContent = showHidden(step.tool === "stop" ? step.summary : `${(step.auto && AUTO_STEP_LABELS[step.tool]) || STEP_LABELS[step.tool] || step.tool} ${target} \u2014 ${step.summary}`);
-        list.appendChild(row);
-      }
+      for (const step of steps) list.appendChild(renderStep(step));
       box.append(title, list);
       return box;
+    }
+
+    function renderStep(step) {
+      const row = document.createElement("li");
+      if (!step.ok) row.className = "failed";
+      const target = step.target === "." ? "the project folder" : step.target;
+      row.textContent = showHidden(step.tool === "stop" ? step.summary : `${(step.auto && AUTO_STEP_LABELS[step.tool]) || STEP_LABELS[step.tool] || step.tool} ${target} \u2014 ${step.summary}`);
+      return row;
+    }
+
+    // Scrolls along with what is new, unless the user has scrolled up to read, or is looking at another chat.
+    function followEnd(turn, change) {
+      const atEnd = !turn.kept && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 80;
+      change();
+      if (atEnd) chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    // The steps of the message that is being answered: each one appears when it begins, with what it writes, and stays with what it did.
+    function showLiveSteps(bubble) {
+      let box = null, title, list, count = 0, row = null, note = null, output = null, detail = null, newest = null;
+      const part = (tag, className, parent, text = "") => {
+        const made = document.createElement(tag);
+        made.className = className;
+        made.textContent = text;
+        parent.appendChild(made);
+        return made;
+      };
+      const endRow = () => { row?.remove(); row = note = output = null; };
+      const open = () => {
+        if (box) return;
+        box = renderAgentSteps([]);
+        [title, list] = box.children;
+        box.open = true;
+        bubble.div.insertBefore(box, bubble.content);
+      };
+      const scrolls = (view, label) => {
+        view.setAttribute("tabindex", "0");
+        view.setAttribute("role", "region");
+        view.setAttribute("aria-label", label);
+        return view;
+      };
+      return {
+        progress(news) {
+          open();
+          if (news.begins) {
+            endRow();
+            detail = null;
+            const target = news.target === "." ? "the project folder" : news.target;
+            row = part("li", "step-view", list);
+            part("span", "running", row, showHidden(`${RUNNING_LABELS[news.begins] || news.begins} ${target}`.trim() + "..."));
+          }
+          if (news.note && row) (note ||= part("div", "step-note", row)).textContent = showHidden(news.note);
+          if (news.output && row) {
+            output ||= scrolls(part("div", "change-diff command-output", row), "Output so far");
+            output.textContent = showHidden(news.output);
+            output.scrollTop = output.scrollHeight;
+          }
+          if (news.detail) detail = news; // shown with the step it belongs to
+        },
+        step(step) {
+          open();
+          endRow();
+          const done = list.appendChild(renderStep(step));
+          if (step.tool !== "stop") title.textContent = `Agent steps (${++count})`;
+          if (!detail) return;
+          if (newest) newest.open = false; // one at a time, or a long turn would fill the page
+          newest = part("details", "step-view", done);
+          newest.open = true;
+          part("summary", "", newest, { diff: "The change", output: "The output" }[detail.kind] || "The report");
+          const view = scrolls(part("div", "change-diff" + (detail.kind === "diff" ? "" : " command-output"), newest), "What this step made");
+          if (detail.kind === "diff") fillDiff(view, detail.detail, "The change");
+          else view.textContent = showHidden(detail.detail);
+          if (detail.kind === "output") view.scrollTop = view.scrollHeight; // the result is at the end
+          detail = null;
+        },
+        end: endRow,
+        remove() { box?.remove(); },
+      };
     }
 
     // Invisible characters and ones that reorder text can make a change look harmless, so they are spelled out.
@@ -1563,6 +1712,8 @@
       const made = isCommit && details.commit; // committed, but not pushed yet
       const isPr = action.kind === "pr";
       const isMerge = action.kind === "merge";
+      const isCheckout = action.kind === "checkout";
+      const isClose = action.kind === "close";
       const visibility = details.public ? "PUBLIC: everyone can see this" : "private";
       const addFacts = (rows) => {
         const facts = add("git-facts", "", "ul");
@@ -1572,7 +1723,7 @@
           facts.appendChild(item);
         }
       };
-      add("change-head", isMerge ? (!waiting ? "Merge" : details.merged ? "Tidy up after the merge?" : "Merge this pull request?") : isPr ? (waiting ? "Open this pull request?" : "Pull request") : isCommit ? (waiting ? "Commit and push to GitHub?" : "Commit and push") : (waiting ? "Create this branch?" : "New branch"));
+      add("change-head", isCheckout ? (waiting ? "Switch to this branch?" : "Switch the branch") : isClose ? (waiting ? "Close this pull request?" : "Close a pull request") : isMerge ? (!waiting ? "Merge" : details.merged ? "Tidy up after the merge?" : "Merge this pull request?") : isPr ? (waiting ? "Open this pull request?" : "Pull request") : isCommit ? (waiting ? "Commit and push to GitHub?" : "Commit and push") : (waiting ? "Create this branch?" : "New branch"));
       add("change-reason", showHidden(action.reason));
       if (isCommit) {
         addFacts([
@@ -1601,12 +1752,22 @@
           `Pull request #${details.number}: ${details.title}`,
           ...(details.merged ? ["It is merged on GitHub already."] : [
             `Merges ${details.branch} into ${details.base} (${details.method}), as ${details.account}`,
-            "Independent review: clean",
+            "Independent review: clean" + (details.reviewer ? `, by ${details.reviewer}` : ""),
             details.tests ? `No checks on GitHub. Tests in the sandbox: ${details.tests}` : `Checks passed: ${details.checks.join(", ")}`,
             ...details.remarks.map(r => `Optional remark of the reviewer: ${r}`),
           ]),
           `Then: deletes the branch ${details.branch} on GitHub and here, and goes back to the latest ${details.base}`,
           ...(details.uncommitted ? [`Not included: ${details.uncommitted} files with uncommitted changes, which stay in your folder`] : []),
+        ]);
+      } else if (isCheckout) {
+        add("command-line", showHidden(details.branch));
+        add("change-reason", showHidden(`${details.from ? `From ${details.from}. ` : ""}${details.here ? "The branch is on this computer already." : `It comes from ${details.repo} on GitHub.`} Nothing is switched if there are uncommitted changes.`));
+      } else if (isClose) {
+        addFacts([
+          `Repository: ${details.repo} (${visibility})`,
+          `Pull request #${details.number}: ${details.title}`,
+          `From ${details.branch} into ${details.base}, closed as ${details.account} without merging it`,
+          details.delete_branch ? `Then: deletes the branch ${details.branch} on GitHub, and here if it has no other commits` : `The branch ${details.branch} stays`,
         ]);
       } else if (isPr) {
         addFacts([
@@ -1636,7 +1797,7 @@
       problem.className = "change-problem";
       problem.setAttribute("role", "alert");
       problem.textContent = showHidden(action.problem || "");
-      const choices = !waiting ? [] : [["approve", made ? "Retry push" : isMerge ? (details.merged ? "Tidy up" : "Merge") : isPr ? "Open pull request" : isCommit ? "Commit & Push" : "Create branch"], ["reject", made ? "Don't push" : "Reject"]];
+      const choices = !waiting ? [] : [["approve", isCheckout ? "Switch branch" : isClose ? (details.delete_branch ? "Close and delete the branch" : "Close pull request") : made ? "Retry push" : isMerge ? (details.merged ? "Tidy up" : "Merge") : isPr ? "Open pull request" : isCommit ? "Commit & Push" : "Create branch"], ["reject", made ? "Don't push" : "Reject"]];
       const buttons = choices.map(([decision, label]) => {
         const button = document.createElement("button");
         button.type = "button";
@@ -1737,7 +1898,6 @@
 
     async function continueAfter(decided, message) {
       if (conversationId !== decided.conversation_id || sendEl.disabled) return;
-      lastUserMessage = message;
       addBubble(message, "user");
       await sendMessage(message, true, false); // files chosen for the user's own next message stay where they are
     }
@@ -1826,6 +1986,7 @@
 
     // The model menu lists exactly what the server will accept (see GET /models).
     let modelsLoaded = false;
+    let installedModels = []; // only used in Local Cortex
     let modelEfforts = {}; // only from Local Cortex, and only the models that offer levels
     function showEfforts() {
       const found = modelEfforts[modelSelectEl.value];
@@ -1863,6 +2024,8 @@
         modelEfforts = data.efforts || {};
         showEfforts();
         modelsLoaded = true;
+        installedModels = data.models;
+        renderReviewer(projects.find(p => p.id === activeProjectId)?.local_folder);
       } catch (err) {
         setModelPlaceholder("Models unavailable");
         modelSelectEl.title = err.message;
@@ -1871,6 +2034,7 @@
     modelSelectEl.addEventListener("change", () => {
       localStorage.setItem(MODEL_KEY, modelSelectEl.value);
       showEfforts();
+      renderReviewer(projects.find(p => p.id === activeProjectId)?.local_folder);
     });
 
     function applyWebAvailability(runtime) {
@@ -1972,6 +2136,7 @@
     }
 
     function setAuthState(user) {
+      if (currentUser && !user && liveTurn?.kept) forgetTurn(); // the next person here must not see it
       currentUser = user || null;
       const loggedIn = !!currentUser;
       const isCreator = !!currentUser?.is_creator;
@@ -2056,6 +2221,7 @@
         if (!res.ok) return;
         authRuntime = await res.json();
         applyWebAvailability(authRuntime);
+        document.getElementById("peopleSection").style.display = authRuntime.local_only ? "none" : ""; // Local Cortex has one user
         const directResetEnabled = !!authRuntime.password_reset_dev_mode;
         resetNewPasswordEl.style.display = directResetEnabled && !currentUser ? "" : "none";
         resetPasswordBtnEl.style.display = directResetEnabled && !currentUser ? "" : "none";
@@ -2370,8 +2536,7 @@
       chatEl.appendChild(div);
       pruneChatIfNeeded();
       chatEl.scrollTop = chatEl.scrollHeight;
-      lastBotBubble = { div, content, actions, thinkDiv };
-      return lastBotBubble;
+      return { div, content, actions, thinkDiv };
     }
 
     function revealBubbleContent(bubble, text) {
@@ -2398,6 +2563,7 @@
       if (thinkingEl && thinkingEl.parentNode) {
         thinkingEl.parentNode.removeChild(thinkingEl);
       }
+      if (liveTurn?.kept) liveTurn.kept = liveTurn.kept.filter(node => node !== thinkingEl);
       thinkingEl = null;
     }
 
@@ -2434,6 +2600,70 @@
       });
     }
 
+    // The message that is being answered. The user may look at another chat or project meanwhile: then its part of the page is kept here, still being
+    // filled, until the user comes back. Nothing but Stop, or closing the page, ends it.
+    let liveTurn = null;
+
+    function newTurn() {
+      forgetTurn();
+      return (liveTurn = { conversationId, projectId: activeProjectId, kept: null, done: false });
+    }
+
+    // Everything that empties the chat goes through here.
+    function clearChat() {
+      if (liveTurn && !liveTurn.kept) liveTurn.kept = [...chatEl.children];
+      chatEl.innerHTML = "";
+      renderLiveTurn();
+    }
+
+    function forgetTurn() {
+      if (liveTurn) liveTurn.kept ||= []; // if it is still going on, it goes on out of sight
+      liveTurn = null;
+      renderLiveTurn();
+    }
+
+    // add() puts one thing at the end of the chat. If the turn is out of sight, it belongs to what is kept.
+    function addToTurn(turn, add) {
+      const added = add();
+      if (turn.kept) {
+        const node = chatEl.children[chatEl.children.length - 1];
+        node.remove();
+        turn.kept.push(node);
+      }
+      return added;
+    }
+
+    function endTurn(turn) {
+      turn.done = true;
+      if (liveTurn === turn && !turn.kept) liveTurn = null;
+      renderLiveTurn();
+    }
+
+    function renderLiveTurn() {
+      const away = liveTurn?.kept ? liveTurn : null;
+      document.getElementById("liveTurn").style.display = away ? "" : "none";
+      if (!away) return;
+      const project = projects.find(p => p.id === away.projectId);
+      const place = project ? `in the project "${project.name}"` : "in another chat";
+      document.getElementById("liveTurnText").textContent = away.done ? `Cortex has finished ${place}.` : `Cortex is still working ${place}.`;
+    }
+
+    async function showLiveTurn() {
+      const turn = liveTurn;
+      if (!turn?.kept) return;
+      const nodes = turn.kept;
+      turn.kept = null;
+      if (turn.done) liveTurn = null;
+      renderLiveTurn();
+      setConversationId(turn.conversationId);
+      chatEl.replaceChildren(...nodes);
+      chatEl.scrollTop = chatEl.scrollHeight;
+      followChatProject(turn.projectId);
+      await refreshConversationList();
+    }
+
+    document.getElementById("showLiveTurnBtn").addEventListener("click", showLiveTurn);
+
     // The agent run that Stop would end. Only the server can end it: closing the stream would leave the model and the sandbox at work.
     let agentRun = null;
 
@@ -2443,7 +2673,15 @@
       sendEl.style.display = run ? "none" : "";
       stopEl.disabled = false;
       stopEl.textContent = "Stop";
+      keepStopInReach();
     }
+
+    // On a narrow window the project's column lies over the chat. While the agent works it ends above the message box.
+    function keepStopInReach() {
+      appEl.classList.toggle("running", !!agentRun);
+      appEl.style.setProperty?.("--composer", `${formEl.offsetHeight || 0}px`);
+    }
+    window.addEventListener("resize", keepStopInReach);
 
     stopEl.addEventListener("click", async () => {
       const run = agentRun;
@@ -2463,7 +2701,14 @@
       }
     });
 
-    async function sendMessage(message, retryOnConversationError = true, withFiles = true) {
+    async function sendMessage(message, retryOnConversationError = true, withFiles = true, turn = newTurn()) {
+      // The user may go to another chat meanwhile, so this uses the turn's own chat and project, never the open ones.
+      const useChat = (id) => {
+        turn.conversationId = id;
+        if (!turn.kept) setConversationId(id);
+        else if (id) rememberConversationId(id);
+      };
+      const sourcesOnly = sourcesOnlyActive();
       const signedIn = !!currentUser;
       sendEl.disabled = true;
       attachBtnEl.disabled = true;
@@ -2476,21 +2721,21 @@
           for (const file of pendingFiles) {
             const formData = new FormData();
             formData.append("file", file);
-            if (conversationId) formData.append("conversation_id", conversationId);
-            if (activeProjectId) formData.append("workspace_id", activeProjectId);
+            if (turn.conversationId) formData.append("conversation_id", turn.conversationId);
+            if (turn.projectId) formData.append("workspace_id", turn.projectId);
             const uploadRes = await apiFetch("/upload", { method: "POST", body: formData });
             const uploadData = await uploadRes.json();
             if (!uploadRes.ok) {
-              if (retryOnConversationError && conversationId && isConversationAccessError(uploadRes.status, uploadData.detail)) {
-                resetConversationState();
+              if (retryOnConversationError && turn.conversationId && isConversationAccessError(uploadRes.status, uploadData.detail)) {
+                useChat(null);
                 hideThinking();
-                return await sendMessage(message, false);
+                return await sendMessage(message, false, true, turn);
               }
               throw new Error(uploadData.detail || "Upload failed");
             }
-            setConversationId(uploadData.conversation_id);
+            useChat(uploadData.conversation_id);
             uploadedFileNames.push(uploadData.filename || file.name);
-            addMeta(`Attached ${uploadData.filename}`);
+            addToTurn(turn, () => addMeta(`Attached ${uploadData.filename}`));
           }
           pendingFiles = [];
           fileInputEl.value = "";
@@ -2503,10 +2748,10 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             message,
-            conversation_id: conversationId,
-            workspace_id: activeProjectId || null,
-            use_web_search: webAvailable && webSearchEl.checked && !sourcesOnlyActive(),
-            sources_only: sourcesOnlyActive(),
+            conversation_id: turn.conversationId,
+            workspace_id: turn.projectId || null,
+            use_web_search: webAvailable && webSearchEl.checked && !sourcesOnly,
+            sources_only: sourcesOnly,
             user_timezone: browserTimeZone,
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
@@ -2516,16 +2761,16 @@
         });
         if (!res.ok) {
           const data = await res.json();
-          if (retryOnConversationError && conversationId && isConversationAccessError(res.status, data.detail)) {
-            resetConversationState();
+          if (retryOnConversationError && turn.conversationId && isConversationAccessError(res.status, data.detail)) {
+            useChat(null);
             hideThinking();
-            return await sendMessage(message, false);
+            return await sendMessage(message, false, true, turn);
           }
           throw new Error(data.detail || "Request failed");
         }
 
         hideThinking();
-        const bubble = createBotBubble(""); // shows thinking dots inside the bubble
+        const bubble = turn.bubble = addToTurn(turn, () => createBotBubble("")); // shows thinking dots inside the bubble
         const reader = res.body?.getReader();
         if (!reader) throw new Error("Streaming not supported by browser.");
         const decoder = new TextDecoder("utf-8");
@@ -2533,8 +2778,7 @@
         let builtAnswer = "";
         let finalPayload = null;
         let streamError = null;
-        const liveSteps = [];
-        let liveStepsEl = null;
+        const live = showLiveSteps(bubble);
 
         while (true) {
           const { value, done } = await reader.read();
@@ -2554,28 +2798,22 @@
             let parsed = null;
             try { parsed = JSON.parse(dataStr); } catch (_) { continue; }
             if (eventName === "meta" && parsed?.conversation_id) {
-              setConversationId(parsed.conversation_id);
+              useChat(parsed.conversation_id);
               if (parsed.run_id) setAgentRun(parsed);
             } else if (eventName === "token" && parsed?.token) {
               builtAnswer += parsed.token;
-              revealBubbleContent(bubble, builtAnswer);
-              chatEl.scrollTop = chatEl.scrollHeight;
+              followEnd(turn, () => revealBubbleContent(bubble, builtAnswer));
             } else if (eventName === "step") {
               // What was written before a step was the model thinking aloud, not the answer.
               builtAnswer = "";
               bubble.content.style.display = "none";
               bubble.thinkDiv.style.display = "";
-              liveSteps.push(parsed);
-              const shown = renderAgentSteps(liveSteps);
-              shown.open = liveStepsEl ? liveStepsEl.open : true;
-              if (liveStepsEl) liveStepsEl.remove();
-              liveStepsEl = shown;
-              bubble.div.insertBefore(shown, bubble.content);
-              chatEl.scrollTop = chatEl.scrollHeight;
+              followEnd(turn, () => live.step(parsed));
+            } else if (eventName === "progress") {
+              followEnd(turn, () => live.progress(parsed));
             } else if (eventName === "replace" && parsed?.answer) {
               builtAnswer = parsed.answer;
-              revealBubbleContent(bubble, builtAnswer);
-              chatEl.scrollTop = chatEl.scrollHeight;
+              followEnd(turn, () => revealBubbleContent(bubble, builtAnswer));
             } else if (eventName === "error") {
               // Keep any partial answer visible and show the error under it (textContent: no HTML injection).
               streamError = parsed?.detail || "An error occurred. Please try again.";
@@ -2596,23 +2834,26 @@
           }
         }
 
+        live.end();
         if (streamError) {
           // The failed turn was not saved server-side; leave the partial text + error as shown.
           // A new conversation may still have been created, so keep the sidebar in step.
           await refreshAfterTurn();
-          return;
+          return turn;
         }
         if (finalPayload?.conversation_id) {
-          setConversationId(finalPayload.conversation_id);
-          followChatProject(finalPayload.workspace_id);
+          useChat(finalPayload.conversation_id);
+          turn.projectId = finalPayload.workspace_id || null;
+          if (!turn.kept) followChatProject(turn.projectId);
         }
         const finalAnswer = finalPayload?.answer || builtAnswer || "No response generated.";
         revealBubbleContent(bubble, finalAnswer);
         addCitations(bubble.content, finalPayload?.conversation_id, finalPayload?.message_id, finalPayload?.citations);
         if (finalPayload?.agent) {
-          if (liveStepsEl) liveStepsEl.remove();
-          addAgentWork(bubble.content, finalPayload.agent);
-          chatEl.scrollTop = chatEl.scrollHeight;
+          followEnd(turn, () => {
+            live.remove();
+            addAgentWork(bubble.content, finalPayload.agent);
+          });
         }
         if (finalPayload?.used_web_search) {
           const badge = document.createElement("span");
@@ -2623,7 +2864,7 @@
         if (finalPayload?.sources_only) addSourcesOnlyBadge(bubble.actions, finalPayload.citations);
         if (finalPayload?.generated_images?.length) {
           for (const src of finalPayload.generated_images) {
-            addImage(src, "AI generated image");
+            addToTurn(turn, () => addImage(src, "AI generated image"));
           }
         }
         await refreshAfterTurn();
@@ -2633,7 +2874,7 @@
           // The session ended, and the page has said so. Keep the text so it can be sent again.
           if (!promptEl.value) promptEl.value = message;
         } else {
-          addBubble("Error: " + err.message, "bot", "error");
+          addToTurn(turn, () => addBubble("Error: " + err.message, "bot", "error"));
         }
         await refreshAfterTurn();
       } finally {
@@ -2642,14 +2883,20 @@
         sendEl.disabled = false;
         attachBtnEl.disabled = false;
         chips.forEach(chip => chip.disabled = false);
-        promptEl.focus();
+        endTurn(turn);
+        // Not away from something else the user is typing in or looking at.
+        if (!turn.kept && [document.body, promptEl, sendEl, stopEl].includes(document.activeElement)) promptEl.focus();
       }
+      return turn;
     }
 
     async function loadConversation() {
-      if (!conversationId) return;
+      const opened = conversationId;
+      if (!opened) return;
+      if (liveTurn?.conversationId === opened) return liveTurn.kept ? showLiveTurn() : undefined; // it is on the page already
       try {
-        const res = await apiFetch(`/conversations/${conversationId}`);
+        const res = await apiFetch(`/conversations/${opened}`);
+        if (conversationId !== opened) return; // the user has gone on to another chat
         if (!res.ok) {
           if (isConversationAccessError(res.status, await res.text())) {
             resetConversationState();
@@ -2658,8 +2905,9 @@
           return;
         }
         const data = await res.json();
+        if (conversationId !== opened) return;
+        clearChat();
         followChatProject(data.workspace_id);
-        chatEl.innerHTML = "";
         for (const msg of data.messages.slice(-60)) {
           const content = addBubble(msg.content, msg.role === "user" ? "user" : "bot");
           addCitations(content, conversationId, msg.id, msg.citations);
@@ -2690,9 +2938,10 @@
           addBubble("Could not delete: " + (d.detail || "Unknown error"), "bot", "error");
           return;
         }
+        if (liveTurn?.conversationId === convId) forgetTurn();
         if (conversationId === convId) {
           setConversationId(null);
-          chatEl.innerHTML = "";
+          clearChat();
           addMeta("Conversation deleted. Start a new one.");
         }
         await refreshConversationList();
@@ -2774,21 +3023,19 @@
       e.preventDefault();
       const message = promptEl.value.trim();
       if (!message) return;
-      lastUserMessage = message;
       promptEl.value = "";
       addBubble(message, "user");
-      await sendMessage(message);
-      if (lastBotBubble) {
+      const { bubble } = await sendMessage(message);
+      if (bubble) {
         const retryBtn = document.createElement("button");
         retryBtn.type = "button"; retryBtn.className = "bubble-retry-btn"; retryBtn.textContent = "Retry";
         retryBtn.addEventListener("click", async () => {
-          if (!lastUserMessage) return;
+          if (sendEl.disabled) return; // another message is being answered
           retryBtn.disabled = true;
-          lastUserMessage = lastUserMessage;
-          addBubble(lastUserMessage, "user");
-          await sendMessage(lastUserMessage);
+          addBubble(message, "user");
+          await sendMessage(message);
         });
-        lastBotBubble.actions.appendChild(retryBtn);
+        bubble.actions.appendChild(retryBtn);
       }
     });
 
@@ -2815,7 +3062,7 @@
 
     newChatEl.addEventListener("click", () => {
       setConversationId(null);
-      chatEl.innerHTML = "";
+      clearChat();
       pendingFiles = [];
       uploadedFileNames = [];
       fileInputEl.value = "";
@@ -2909,7 +3156,8 @@
         if (!res.ok) throw new Error(data.detail || "Authentication failed");
         setAuthState(data.user);
         authPasswordEl.value = "";
-        chatEl.innerHTML = "";
+        forgetTurn();
+        clearChat();
         addMeta("Signed in.");
         await refreshMe();
         await claimRememberedConversations();
@@ -2954,7 +3202,8 @@
         setAuthState(data.user);
         authPasswordEl.value = "";
         setConversationId(null);
-        chatEl.innerHTML = "";
+        forgetTurn();
+        clearChat();
         addMeta("Account created and signed in.");
         await refreshMe();
         await refreshConversationList();
@@ -3025,7 +3274,8 @@
       } catch (_) {}
       setAuthState(null);
       setConversationId(null);
-      chatEl.innerHTML = "";
+      forgetTurn();
+      clearChat();
       addMeta("Logged out.");
       refreshConversationList();
     });
@@ -3108,6 +3358,7 @@
 
     function renderProjectsList() {
       if (!workspaceListEl) return;
+      const chosen = ["rename", "danger"].find(name => document.activeElement?.className === name); // the menu keeps the keyboard's place
       workspaceListEl.innerHTML = "";
       if (!projects.length) {
         workspaceListEl.innerHTML = "<li class='workspace-empty'>No projects yet. Press + New to create one.</li>";
@@ -3123,10 +3374,143 @@
         const count = Number(p.conversation_count || 0);
         btn.innerHTML = `<span class="workspace-item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span><span class="workspace-item-meta">${count} chat${count !== 1 ? "s" : ""}</span>`;
         btn.addEventListener("click", () => (p.id === activeProjectId ? setProjectPanel(true) : activateProject(p.id)));
-        li.appendChild(btn);
+        if (authRuntime?.local_only && p.role === "owner") {
+          if (projectMenu.id === p.id && projectMenu.renaming) li.appendChild(renderProjectRename(p));
+          else li.append(btn, ...renderProjectMenu(p));
+        } else {
+          li.appendChild(btn);
+        }
         workspaceListEl.appendChild(li);
       }
+      const { focus } = projectMenu;
+      projectMenu.focus = null;
+      (focus || (chosen && workspaceListEl.querySelector("." + chosen)))?.focus();
     }
+
+    // The menu of one project, only in Local Cortex. The list is built again after every answer, so what is open or half typed is kept here.
+    let projectMenu = { id: null };
+
+    function setProjectMenu(menu) {
+      projectMenu = menu;
+      renderProjectsList();
+    }
+
+    function renderProjectMenu(project) {
+      const isOpen = projectMenu.id === project.id;
+      const button = (className, text, onClick) => {
+        const made = document.createElement("button");
+        made.type = "button";
+        made.className = className;
+        made.textContent = text;
+        made.addEventListener("click", onClick);
+        return made;
+      };
+      const toggle = button("workspace-menu-btn", "\u22ef", () => setProjectMenu(isOpen ? { id: null } : { id: project.id, focusFirst: true }));
+      toggle.setAttribute("aria-label", `Options for ${project.name}`);
+      toggle.setAttribute("aria-expanded", String(isOpen));
+      if (projectMenu.closed === project.id) {
+        projectMenu.closed = null;
+        projectMenu.focus = toggle; // back to where the keyboard was
+      }
+      if (!isOpen) return [toggle];
+      const menu = document.createElement("div");
+      menu.className = "workspace-menu";
+      const rename = button("rename", "Rename", () => {
+        const input = document.createElement("input");
+        input.value = project.name;
+        setProjectMenu({ id: project.id, renaming: true, input, problem: "", focus: input });
+        input.select?.();
+      });
+      menu.append(rename, button("danger", "Delete...", () => deleteProject(project)));
+      if (projectMenu.focusFirst) {
+        projectMenu.focusFirst = false;
+        projectMenu.focus = rename;
+      }
+      return [toggle, menu];
+    }
+
+    function renderProjectRename(project) {
+      const { input } = projectMenu;
+      if (input === document.activeElement) projectMenu.focus = input; // it loses the focus when the list is built again
+      const form = document.createElement("form");
+      form.className = "workspace-rename";
+      input.className = "workspace-input";
+      input.maxLength = 80;
+      input.setAttribute("aria-label", "New name of the project");
+      const row = document.createElement("div");
+      row.className = "workspace-row";
+      const save = document.createElement("button");
+      save.className = "auth-secondary";
+      save.type = "submit";
+      save.textContent = "Save";
+      const cancel = document.createElement("button");
+      cancel.className = "auth-secondary";
+      cancel.type = "button";
+      cancel.textContent = "Cancel";
+      cancel.addEventListener("click", () => setProjectMenu({ id: null, closed: project.id }));
+      const problem = document.createElement("div");
+      problem.className = "project-instructions-status change-problem";
+      problem.setAttribute("role", "alert");
+      problem.textContent = projectMenu.problem;
+      row.append(save, cancel);
+      form.append(input, row, problem);
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await renameProject(project.id, input.value.trim());
+      });
+      return form;
+    }
+
+    async function renameProject(projectId, name) {
+      const menu = projectMenu;
+      if (menu.saving) return;
+      let problem = name ? "" : "Type a name first.";
+      if (name) {
+        menu.saving = true;
+        try {
+          const res = await apiFetch(`/workspaces/${projectId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+          const data = await res.json();
+          if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The name was not saved. It can have up to 80 characters.");
+          projects = projects.map(p => (p.id === projectId ? { ...p, name: data.name } : p));
+          if (activeProjectId === projectId) activeWorkspaceNameEl.textContent = data.name;
+        } catch (err) {
+          problem = err.message;
+        }
+        menu.saving = false;
+      }
+      if (projectMenu === menu) projectMenu = problem ? { ...menu, problem, focus: menu.input } : { id: null, closed: projectId };
+      renderProjectsList();
+      renderWorkspaceIndicators();
+      renderLiveTurn();
+    }
+
+    async function deleteProject(project) {
+      setProjectMenu({ id: null, closed: project.id });
+      const folder = project.local_folder ? " The folder on this computer stays as it is." : "";
+      if (!confirm(`Delete the project "${project.name}" with all its chats, uploaded files and memory? This cannot be undone.${folder}`)) return;
+      try {
+        const res = await apiFetch(`/workspaces/${project.id}`, { method: "DELETE" });
+        if (!res.ok && res.status !== 404) { // 404: it is gone already
+          const data = await res.json().catch(() => ({}));
+          throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+        }
+      } catch (err) {
+        addMeta(`Could not delete the project "${project.name}". ${err.message}`);
+        return;
+      }
+      projects = projects.filter(p => p.id !== project.id);
+      if (liveTurn?.projectId === project.id) forgetTurn();
+      if (activeProjectId === project.id) leaveProject({ announce: false });
+      else renderProjectsList();
+      addMeta(`The project "${project.name}" was deleted.`);
+    }
+
+    document.addEventListener("click", (e) => {
+      if (projectMenu.id && !projectMenu.renaming && !e.target.closest?.(".workspace-menu, .workspace-menu-btn")) setProjectMenu({ id: null });
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && projectMenu.id) setProjectMenu({ id: null, closed: projectMenu.id });
+    });
 
     function renderProjectMemoryList(projectId, items) {
       const list = document.getElementById("workspaceMemoryList");
@@ -3234,11 +3618,12 @@
     async function activateProject(projectId, options = {}) {
       const { announce = true, keepConversation = false, preserveChat = false } = options;
       if (activeProjectId === projectId) return;
+      setWorkspaceCreatorOpen(false);
+      if (!keepConversation && !preserveChat && liveTurn?.kept && liveTurn.projectId === projectId) return showLiveTurn(); // back to where it works
       activeProjectId = projectId;
       localStorage.setItem(PROJECT_KEY, projectId);
-      setWorkspaceCreatorOpen(false);
       if (!keepConversation) setConversationId(null);
-      if (!preserveChat) chatEl.innerHTML = "";
+      if (!preserveChat) clearChat();
       const proj = projects.find(p => p.id === projectId);
       if (announce && proj) addMeta(`Project "${proj.name}" is active. New chats will stay inside this project.`);
       renderProjectsList();
@@ -3248,7 +3633,7 @@
     }
 
     function leaveProject(options = {}) {
-      const { announce = true, resetConversation = true, clearChat = true } = options;
+      const { announce = true, resetConversation = true, clearChat: emptyChat = true } = options;
       activeProjectId = null;
       localStorage.removeItem(PROJECT_KEY);
       if (activeWorkspacePanelEl) activeWorkspacePanelEl.style.display = "none";
@@ -3260,7 +3645,7 @@
       renderProjectsList();
       renderWorkspaceIndicators();
       if (resetConversation) setConversationId(null);
-      if (clearChat) chatEl.innerHTML = "";
+      if (emptyChat) clearChat();
       if (announce) addMeta("Left project. You're back in general chat — account memory still applies.");
       refreshConversationList();
     }
