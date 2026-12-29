@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cortex Engine - Created by Trent DeRosa</title>
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" type="image/png" href="/icon.png" sizes="192x192">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
     :root {
       --bg-a: #eef6ff;
@@ -2462,37 +2465,22 @@
     }
 
     function formatInline(text) {
-      // Split on markdown links [label](url) and bare URLs so we can process
-      // each piece without double-escaping URLs.
-      const urlPattern = /(\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))|(https?:\/\/[^\s<>"]+)/g;
-      let out = "";
-      let last = 0;
-      let m;
-      while ((m = urlPattern.exec(text)) !== null) {
-        // escape and format the plain text before this match
-        const plain = text.slice(last, m.index);
-        let esc = escapeHtml(plain);
-        esc = esc.replace(/`([^`]+)`/g, "<code>$1</code>");
-        esc = esc.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-        out += esc;
-        if (m[1]) {
-          // markdown link: [label](url)
-          out += `<a href="${escapeHtml(m[3])}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(m[3])}">${escapeHtml(m[2])}</a>`;
-        } else {
-          // bare URL — show hostname as the label, full URL on hover
-          const url = m[0];
-          let label = url;
-          try { label = new URL(url).hostname.replace(/^www\./, ""); } catch (_) {}
-          out += `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(url)}">${escapeHtml(label)}</a>`;
+      // Links are taken out first, so that nothing inside an address is formatted, and put back at the end: also into bold text.
+      // An address may have pairs of brackets in it, and the punctuation behind a bare one does not belong to it.
+      const pattern = /\[([^\[\]]+)\]\(\s*<?(https?:\/\/(?:[^\s()<>"]|\([^\s()<>"]*\))+)>?(?:\s+"[^"]*")?\s*\)|https?:\/\/(?:[^\s()<>"]|\([^\s()<>"]*\))*(?:[^\s()<>".,;:!?*'`\]]|\([^\s()<>"]*\))/g;
+      const links = [];
+      const rest = text.replace(/[\uE000\uE001]/g, "").replace(pattern, (whole, label, address) => {
+        const url = address || whole;
+        if (!address) { // a bare one shows only its host
+          try { label = new URL(url).hostname.replace(/^www\./, ""); } catch (_) { label = url; }
         }
-        last = m.index + m[0].length;
-      }
-      // remaining plain text
-      let tail = escapeHtml(text.slice(last));
-      tail = tail.replace(/`([^`]+)`/g, "<code>$1</code>");
-      tail = tail.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-      out += tail;
-      return out;
+        links.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(url)}">${escapeHtml(label)}</a>`);
+        return `\uE000${links.length - 1}\uE001`;
+      });
+      return escapeHtml(rest)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\uE000(\d+)\uE001/g, (_, number) => links[number]);
     }
 
     // Code is taken out before anything else looks at the text, so its lines are never formatted or escaped twice.

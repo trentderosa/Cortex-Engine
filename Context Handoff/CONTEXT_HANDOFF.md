@@ -918,7 +918,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 - **Routing:** `language()` takes the first known tool of a command, also behind `env`, `timeout`, `sh -c`: gcc, cc, g++, make, ar and so on for C; javac, java, jar and so on for Java. `make` always means C.
 - C or Java source files in the folder (headers alone don't count) add their tools to the setup. Projects without them keep their fingerprint, so no other sandbox becomes outdated. A project that gets its first `.c` or `.java` file needs "Update sandbox" once.
 - A built program is gone after its command, so the prompt tells the agent to compile and test in one command, and to use `-Wall -Wextra -g -fsanitize=address,undefined`. Not there: valgrind, gdb, Maven, Gradle.
-- **Limit:** without CI, `gh_merge_pr` still knows only pytest and `npm test`, so a C or Java repository needs GitHub Actions to be merged from Local Cortex. `core/fake_tests.py` doesn't read C or Java tests.
+- `core/fake_tests.py` doesn't read C or Java tests. Merging them without GitHub Actions: section 0.29.
 
 **Create New Repo** (`core/new_repo.py`, in the project panel of a project without a folder):
 - The first click only looks and shows a card: the private repository, the folder `~/code/<name>`, the account. The second click runs `gh repo create OWNER/<name> --private --add-readme --clone` in `~/code`.
@@ -931,6 +931,16 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 
 **Checked:** `live_sandbox_check.py` passed all 20 checks: the sanitizers find an overflow, a leak and undefined behaviour, a failing JUnit test fails, and both new images are locked in like the others.
 `live_c_java_check.py` (new): the real model fixed a bug in C and one in Java and proved both. Evaluation with the new prompt (`2026-12-29_150435`): 24 of 24.
+
+## 0.29 Tab icon, whole links, and C and Java before a merge (2026-12-29, branch `feat/favicon-links-c-java-gate`)
+
+- **Icon:** `web/favicon.ico` (16, 32, 48), `web/icon.png` (192) and `web/apple-touch-icon.png` (180), made from Trent's `cortex-logo.png`. All four pages link to them, local and hosted. The original stays out of git.
+- **Links:** `_normalize_response_punctuation` put spaces and capitals into addresses (`news. google. Com`). It now takes out Markdown links and bare addresses first, and puts them back at the end. This applies to new answers only:
+  answers saved before are still broken. `formatInline` on the page also takes links out first, so an address with brackets (`Python_(language)`) stays whole, a dot behind a bare address isn't part of it, and links in bold text work.
+- **C and Java before a merge without CI** (`core/local_merge.py`): C projects with a `test` rule in the Makefile of the main folder run `make --always-make test`; Java projects whose sources mention `org.junit` are compiled and run with the JUnit launcher.
+  The app picks the command, not the model, and it runs on exactly the reviewed commit. A run that succeeds without proving anything doesn't count: a `test` rule that runs nothing, a step whose failure the Makefile ignores, no JUnit test that passed.
+  The review of exactly that commit is still needed. Limits: Makefiles that include their `test` rule from another file, and Maven or Gradle projects that need other libraries.
+- **Checked:** `scripts/live_premerge_check.py` (new, about 25 s, no model): 12 of 12 cases in real VMs, among them a memory error that asserts miss and a test that calls `System.exit(0)`.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -992,6 +1002,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 
 ## Changelog (newest first)
 
+- **2026-12-29 (am)**: icon in the browser tab, links stay whole, C and Java tests before a merge without CI. Suite **2,248 passed** (SQLite; Postgres in CI). See section 0.29.
 - **2026-12-29 (al)**: sandboxes for C and Java, and Create New Repo. Suite **2,217 passed** (SQLite; Postgres in CI). See section 0.28.
 - **2026-12-29 (ak)**: the reviewer gets only the request of its own pull request, asked-for demo scripts are allowed, and a plain-English recap. Suite **2,127 passed** (SQLite; Postgres in CI). See section 0.27.
 - **2026-12-29 (aj)**: `scripts/compare_reviewers.py`: qwen4 and gemma4 both find 27 of 27 planted bugs. Suite **2,090 passed** (SQLite; Postgres in CI). See section 0.26.

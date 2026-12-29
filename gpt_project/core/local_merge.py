@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from . import fake_tests, local_git, local_review
+from .dependencies import C_FILES, JUNIT_JAR
 from .local_commands import Command, CommandRunner, show, summarize
 from .local_git import GitError, one_line, split_paths
 from .local_github import MAX_CHECKS, GitAction, GitHub, gh, gh_json
@@ -36,6 +37,20 @@ STATE_TRIES, STATE_SECONDS = 6, 2  # GitHub works out in the background whether 
 
 _CI_FILES = re.compile(r"\.github/workflows/[^/]+\.ya?ml|\.circleci/.+|\.travis\.yml|\.gitlab-ci\.yml|azure-pipelines\.ya?ml|Jenkinsfile|\.buildkite/.+", re.IGNORECASE)
 _METHODS = (("squashMergeAllowed", "squash"), ("mergeCommitAllowed", "merge"), ("rebaseMergeAllowed", "rebase"))
+_MAKEFILES = ("GNUmakefile", "makefile", "Makefile")  # in the order in which make looks for them
+_MAKE_TEST = re.compile(r"^(?:[^\s#:=][^#:=\n]*[ \t])?test(?:[ \t][^#:=\n]*)?::?(?!=)", re.MULTILINE)  # a rule for `test`, maybe with others
+# Everything is built again, so that no program that was committed counts, and a folder named test doesn't pass for the result.
+_C_TESTS = ["make", "--always-make", "test"]
+_JAVA_TESTS = [
+    "sh", "-c", "find . -name '*.java' -exec javac -encoding UTF-8 -d /tmp/out {} + && "
+    f"java -jar {JUNIT_JAR} execute --scan-class-path=/tmp/out --class-path=/tmp/out:. --include-classname='.*' --fail-if-no-tests --disable-banner",
+]  # fmt: skip
+
+
+def _called(argv: list[str]) -> str:
+    return "javac and JUnit" if argv == _JAVA_TESTS else show(argv)
+
+
 _NOT_READY = {
     "DIRTY": "It has conflicts with the main branch. The user has to solve them.",
     "BEHIND": "GitHub wants the branch to be up to date with the main branch first. The user can update it on GitHub.",
@@ -240,13 +255,33 @@ class Merger:
                 script = ""
             if isinstance(script, str) and script.strip() and "no test specified" not in script:
                 commands.append(["npm", "test"])
+        makefile = next((name for name in _MAKEFILES if name in names), None)
+        if makefile and any(name.lower().endswith(C_FILES) for name in names) and _MAKE_TEST.search(self.repo.git("cat-file", "blob", f"{head}:{makefile}")):
+            commands.append(_C_TESTS)
+        if any(name.lower().endswith(".java") for name in names):
+            found = self.repo.run(["grep", "-l", "-z", "-F", "-e", "org.junit", head], ok=(0, 1))[1]
+            if any(name.lower().endswith(".java") for name in split_paths(found)):
+                commands.append(_JAVA_TESTS)
         return commands
+
+    @staticmethod
+    def _tested_nothing(argv: list[str], output: str) -> str | None:
+        """Why a command that succeeded still proves nothing."""
+        if argv == _C_TESTS:
+            if re.search(r"^make(?:\[\d+\])?: (?:Nothing to be done for|'test' is up to date)", output, re.MULTILINE):
+                return "its test rule runs nothing"
+            if re.search(r"^make(?:\[\d+\])?: .*\(ignored\)\s*$", output, re.MULTILINE):
+                return "a step failed, and the Makefile ignores that"
+        # Also if every test is switched off, or one of them ended the whole run.
+        if argv == _JAVA_TESTS and not re.search(r"^\[\s*[1-9]\d* tests successful\s*\]", output, re.MULTILINE):
+            return "no JUnit test was run to its end"
+        return None
 
     def _tests(self, head: str) -> str:
         """Runs the project's tests in the sandbox, on exactly this commit."""
         commands = self._test_commands(head)
         if not commands:
-            raise GitError("This repository has no checks on GitHub, and no tests were found that could run here. So it can't be merged from here. The user can merge it on GitHub.")
+            raise GitError("This repository has no checks on GitHub, and no tests were found that could run here (pytest, npm test, a `test` rule in the Makefile of a C project, or JUnit). So it can't be merged from here. The user can merge it on GitHub.")
         if not self.runner:
             raise GitError("This repository has no checks on GitHub, so its tests have to pass in the sandbox first, which is not set up. The user can do that in the project panel.")
         done = []
@@ -259,14 +294,16 @@ class Merger:
             self.repo.run(["-c", "core.symlinks=false", "checkout-index", "--all", "--quiet", f"--prefix={files}/"], extra=index, seconds=60)
             runner = CommandRunner(Workspace(str(files)), self.runner.volume, self.runner.fingerprint, stop=self.repo.stop, on_output=self.runner.on_output)
             for argv in commands:
-                self.tell(f"Running the tests of this commit in the sandbox: {show(argv)}")
+                self.tell(f"Running the tests of this commit in the sandbox: {_called(argv)}")
                 result = runner.run(Command(argv, "", MAX_SECONDS, False))
                 if "pytest" in argv and result["exit_code"] and "No module named pytest" in result["output"]:
                     argv = ["python", "-m", "unittest"]
                     result = runner.run(Command(argv, "", MAX_SECONDS, False))
                 if result["exit_code"] or result["timed_out"]:
-                    raise GitError(f"This repository has no checks on GitHub, and its tests did not pass in the sandbox: {show(argv)}: {summarize(result)}. So it can't be merged. Run them with run_command to see why.")
-                done.append(f"{show(argv)}: {summarize(result)}")
+                    raise GitError(f"This repository has no checks on GitHub, and its tests did not pass in the sandbox: {_called(argv)}: {summarize(result)}. So it can't be merged. Run them with run_command to see why.")
+                if problem := self._tested_nothing(argv, result["output"]):
+                    raise GitError(f"This repository has no checks on GitHub, and its tests prove nothing: {_called(argv)} succeeded, but {problem}. So it can't be merged.")
+                done.append(f"{_called(argv)}: {summarize(result)}")
         return "; ".join(done)
 
     # -- the merge -----------------------------------------------------------------------------

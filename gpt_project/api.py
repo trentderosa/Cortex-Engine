@@ -1478,6 +1478,14 @@ def web_home() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+@app.get("/icon.png", include_in_schema=False)
+@app.get("/apple-touch-icon.png", include_in_schema=False)
+def web_icon(request: Request) -> FileResponse:
+    """The logo for the browser tab. Only these three names reach this."""
+    return FileResponse(WEB_DIR / request.url.path.lstrip("/"))
+
+
 @app.get("/privacy")
 def privacy_page() -> FileResponse:
     return FileResponse(WEB_DIR / "privacy.html")
