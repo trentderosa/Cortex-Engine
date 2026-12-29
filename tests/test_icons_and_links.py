@@ -57,6 +57,7 @@ def test_the_icon_file_is_complete():
     'It is [here](https://a.com/x.y "The title.of it").',
     "Look at https://a.com/q?f=notes.txt.",
     "[Forbes](news.google.com/rss/articles/CBMi?oc=5), or news.google.com/rss?oc=5.",
+    "Open news.google.com/ now, or news.google.com/.",
     "List: https://a.com/?f[0]=a.b&g=c.d.",
     "# Links\n```\nhttps://a.com/b.c\n```\nDone",
 ])
@@ -82,7 +83,7 @@ def test_many_links_and_odd_input():
     text = " ".join(f"[s{i}](https://a{i}.com/x.y?z={i})" for i in range(12)) + "."
     assert tidy(text) == text
     started = time.monotonic()
-    for odd in ("[" * 20_000, "https://" + "(" * 20_000, "[a](" + "https://a" * 5000, "https://a.com/" + "." * 20_000):
+    for odd in ("[" * 20_000, "https://" + "(" * 20_000, "[a](" + "https://a" * 5000, "https://a.com/" + "." * 20_000, "a." * 20_000, "a.com" * 10_000, "a.com/." * 5000):
         tidy(odd)
     assert time.monotonic() - started < 5
 

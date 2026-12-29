@@ -24,9 +24,10 @@ from .search_tool import CompositeWebSearchTool, DisabledWebSearchTool, WebSearc
 _FILE_NAME = r"[\w-]+\.(?:pdf|pptx|docx|md|txt|csv|json|html|py|js)\b"
 # One character of a web address, or a pair of brackets in it, as in .../Python_(language). Not the start of an escaped quote or bracket behind it.
 _ADDRESS = r"(?:(?!&(?:lt|gt|quot|apos|#39|#x27);)[^\s()<>\[\]\"]|\([^\s()<>\[\]\"]*\)|\[[^\s()<>\[\]\"]*\])"
-_DOMAIN = r"\b(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|co|ai|dev|app|uk|us|ca|eu|de)(?::\d+)?/"  # models also leave out https://
+_DOMAIN = r"(?<![a-z0-9.-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|co|ai|dev|app|uk|us|ca|eu|de)(?::\d+)?/"  # models also leave out https://
+_REST = rf"{_ADDRESS}*(?:[^\s()<>\[\]\".,;:!?*'`_&]|\([^\s()<>\[\]\"]*\)|\[[^\s()<>\[\]\"]*\]|/)"
 _LINK = re.compile(  # a Markdown link with its text and title, or else an address without the punctuation behind it
-    rf"\[[^\[\]\n]*\]\(\s*<?{_ADDRESS}+>?(?:\s+\"[^\"\n]*\")?\s*\)|(?:https?://|{_DOMAIN}){_ADDRESS}*(?:[^\s()<>\[\]\".,;:!?*'`_&]|\([^\s()<>\[\]\"]*\)|\[[^\s()<>\[\]\"]*\]|/)",
+    rf"\[[^\[\]\n]*\]\(\s*<?{_ADDRESS}+>?(?:\s+\"[^\"\n]*\")?\s*\)|https?://{_REST}|{_DOMAIN}(?:{_REST})?",
     re.IGNORECASE,
 )
 
