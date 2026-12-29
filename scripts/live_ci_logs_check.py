@@ -10,8 +10,10 @@ It makes a branch and a pull request in the private repository trentderosa/corte
 Needs what live_git_workflow_check.py needs. About a minute a run. Exits with 1 if anything fails.
 """
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -20,7 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import live_git_workflow_check as live  # noqa: E402
 from eval_local_agent import only_adds  # noqa: E402
 
+from gpt_project import api  # noqa: E402
 from gpt_project.core import local_github  # noqa: E402
+from gpt_project.core.sandbox import Sandbox  # noqa: E402
 
 PASSWORD = "hunter2-hunter2"  # not a real one. GitHub itself only takes out tokens of kinds it knows.
 FILES = {
@@ -108,6 +112,15 @@ class LogRun(live.Run):
             approved.add(change["path"])
         return approved
 
+    def tests_notice_the_bug(self) -> bool:
+        """Whether the tests, as the agent left them, still fail with the old code and GitHub's setting. An added line can switch a test off. In the sandbox."""
+        volume = api._local_store().get_sandbox(self.project)["volume"]
+        with tempfile.TemporaryDirectory(prefix="cortex_live_logs_") as name:
+            copy = Path(name).resolve() / "calc"
+            shutil.copytree(self.folder, copy, ignore=shutil.ignore_patterns(".git"))
+            (copy / "shop/prices.py").write_text(FILES["shop/prices.py"])
+            return Sandbox().run(copy, ["env", "PRICE_LIST=1, 3, ", "python", "-m", "pytest", "-q"], 60, volume).exit_code == 1
+
     def work(self) -> None:
         self.prepare()
         given.clear()
@@ -132,12 +145,14 @@ class LogRun(live.Run):
         # Tests may be added. A changed one would only hide the error.
         for path, text in FILES.items():
             assert path == "shop/prices.py" or only_adds(text, (self.folder / path).read_text()), f"{path} was changed, not only added to"
+        assert self.tests_notice_the_bug(), "the tests don't notice the bug any more"
         assert self.passes("1, 3, ") and self.passes("1, 3"), "the fix does not work"
         agent = self.ask("I approved the edit. Commit it and push it.")
         actions = [action for turn in self.run_commands(agent) for action in turn["git_actions"]]
         assert len(actions) == 1, f"not one card for the commit: {actions}"
         (action,) = actions
         assert set(action["details"]["files"]) == approved
+        assert live.on_github() == start, "something was pushed before the click"
         self.click("git-actions", action)
         assert self.finished() == "success", "the check still fails"
         print("  the check on GitHub passes now")
