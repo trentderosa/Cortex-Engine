@@ -62,6 +62,13 @@ def test_malformed_paths_are_refused(ws, path):
 
 
 @posix_only
+def test_a_path_that_is_too_long_is_refused_and_not_a_crash(ws):
+    for use in (lambda path: ws.list_files(path=path), lambda path: ws.search_files("x", path=path), lambda path: ws.read_file(path)):
+        with pytest.raises(WorkspaceError, match="too long"):
+            use("a" * 300)
+
+
+@posix_only
 def test_links_out_of_the_folder_are_refused_and_not_listed(ws, folder, tmp_path):
     (folder / "file_link").symlink_to(tmp_path / "outside.txt")
     (folder / "dir_link").symlink_to(tmp_path)

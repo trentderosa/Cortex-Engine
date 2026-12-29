@@ -6,6 +6,7 @@ writes to disk except write() and restore(), which run only when the user approv
 from __future__ import annotations
 
 import difflib
+import errno
 import fnmatch
 import hashlib
 import os
@@ -191,6 +192,11 @@ class Workspace:
             resolved = requested.resolve()
         except (OSError, RuntimeError, ValueError) as exc:
             raise WorkspaceError(f"'{path}' is not a usable path.") from exc
+        try:
+            resolved.lstat()
+        except OSError as exc:
+            if exc.errno == errno.ENAMETOOLONG:  # resolve() lets it through, and every later use of the path would fail
+                raise WorkspaceError("That path is too long.") from exc
         if not resolved.is_relative_to(self.root):
             raise WorkspaceError(f"'{path}' is outside the project folder. Only paths inside it can be used.")
         # As written, too: a link called .env is refused wherever it points.
