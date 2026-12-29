@@ -17,6 +17,7 @@ from gpt_project.core.local_git import GitError
 from gpt_project.core.local_merge import Merger
 from gpt_project.core.local_store import LocalStore
 from gpt_project.core.local_workspace import Workspace, WorkspaceError
+from gpt_project.core.sandbox import IMAGES
 from gpt_project.core.stop_signal import Stopped, StopSignal
 from tests.test_local_agent import BUGGY, EDIT, call, chat, local, owner, script  # noqa: F401
 from tests.test_local_autonomy import BRANCH, FIX, PR, TESTS, free, go, push, switch  # noqa: F401
@@ -435,6 +436,92 @@ def test_without_checks_failing_or_missing_tests_stop_it(ready, shop, store, bar
 def test_how_a_project_is_tested(ready, store, package, wanted):
     commit(ready, {"package.json": package}, "Node")
     assert merger(ready, store)._test_commands("HEAD") == [["python", "-m", "pytest", "-q"], *wanted]
+
+
+C_FILES = {"src/add.c": "int x;\n", "Makefile": "CC = gcc\ntest: all\n\t./run\n"}
+JAVA_FILES = {"src/A.java": "class A {}\n", "test/ATest.java": "import org.junit.jupiter.api.Test;\nclass ATest {}\n"}
+PYTEST = ["python", "-m", "pytest", "-q"]
+
+
+@pytest.mark.parametrize("files, wanted", [
+    (C_FILES, [lm._C_TESTS]),
+    ({**C_FILES, "Makefile": ".PHONY: all test\nall check test:: x\n"}, [lm._C_TESTS]),
+    ({**C_FILES, "Makefile": ".PHONY: test\ntest_add: add.c\n\techo test: no\n# test: no\ntest := 1\ntest = a:b\nall: test\n"}, []),
+    ({**C_FILES, "makefile": "all: x\n"}, []),  # make uses this one, not the Makefile with a test rule
+    ({"Makefile": C_FILES["Makefile"]}, []),  # not a C project
+    ({"src/add.c": "int x;\n", "sub/Makefile": "test:\n"}, []),
+    (JAVA_FILES, [lm._JAVA_TESTS]),
+    ({"src/A.java": "class A {}\n", "README.md": "It uses org.junit.\n"}, []),
+    ({**C_FILES, **JAVA_FILES}, [lm._C_TESTS, lm._JAVA_TESTS]),
+])
+def test_how_c_and_java_projects_are_tested(ready, store, files, wanted):
+    if "makefile" in files:  # one file with "Makefile" on a Mac's disk, so it goes straight into git
+        blob = git(ready, "hash-object", "-w", "--stdin", input=files["makefile"]).strip()
+        files = {name: text for name, text in files.items() if name != "makefile"}
+        git(ready, "update-index", "--add", "--cacheinfo", f"100644,{blob},makefile")
+    commit(ready, files, "More")
+    assert merger(ready, store)._test_commands("HEAD") == [PYTEST, *wanted]
+
+
+def test_c_tests_with_too_much_output_do_not_count(ready, shop, store, bare, tool):  # noqa: F811
+    git(ready, "rm", "-q", "tests/test_calc.py")
+    commit(ready, C_FILES, "C")
+    git(ready, "push", "-q", str(shop.path), "feat/x")
+    m = merger(ready, store, CLEAN, runner=bare)
+    m.review()
+    tool.does(output="make: [Makefile:3: test] Error 1 (ignored)\n" + "a line\n" * 20_000, code=0)
+    with pytest.raises(GitError, match="printed so much"):
+        m.propose("r")
+
+
+JUNIT_PASSED = "[         2 tests found           ]\n[         2 tests successful      ]\n[         0 tests failed          ]\n"
+
+
+@pytest.mark.parametrize("files, output, problem", [
+    (C_FILES, "cc -o run add.c\n./run\n", None),
+    (C_FILES, "make: Nothing to be done for 'test'.\n", "runs nothing"),
+    (C_FILES, "make: 'test' is up to date.\n", "runs nothing"),
+    (C_FILES, "./run\nmake: [Makefile:3: test] Error 1 (ignored)\n", "ignores that"),
+    (JAVA_FILES, JUNIT_PASSED, None),
+    (JAVA_FILES, JUNIT_PASSED.replace("2 tests successful", "0 tests successful"), "no JUnit test"),
+    (JAVA_FILES, "", "no JUnit test"),  # a test ended the whole run
+])
+def test_c_and_java_tests_have_to_prove_something(ready, shop, store, bare, tool, files, output, problem):  # noqa: F811
+    git(ready, "rm", "-q", "tests/test_calc.py")
+    commit(ready, files, "Another language")
+    git(ready, "push", "-q", str(shop.path), "feat/x")
+    m = merger(ready, store, CLEAN, runner=bare)
+    m.review()
+    tool.does(output=output, code=0)
+    if problem:
+        with pytest.raises(GitError, match=f"prove nothing: .*{problem}"):
+            m.propose("r")
+        assert not merged(shop)
+    else:
+        details = m.propose("r").details
+        (run,) = tool.runs
+        kind, argv = ("c", lm._C_TESTS) if files is C_FILES else ("java", lm._JAVA_TESTS)
+        assert run[-len(argv):] == argv and IMAGES[kind] in run and values(run, "--network") == ["none"]
+        assert details["head"] == head(ready) and "exit code 0" in details["tests"]
+        assert "was merged" in m.merge(details)["summary"]
+
+
+@pytest.mark.parametrize("files", [C_FILES, JAVA_FILES])
+def test_passed_c_and_java_tests_never_replace_the_review_of_that_commit(ready, shop, store, bare, tool, files):  # noqa: F811
+    m = merger(ready, store, CLEAN, runner=bare)
+    m.review()
+    git(ready, "rm", "-q", "tests/test_calc.py")
+    commit(ready, files, "After the review")
+    git(ready, "push", "-q", str(shop.path), "feat/x")
+    tool.does(output=JUNIT_PASSED, code=0)
+    with pytest.raises(GitError, match="has not been reviewed"):
+        m.propose("r")
+    m = merger(ready, store, CLEAN, runner=bare)
+    m.review()
+    tool.does(output="1 failed", code=2)
+    with pytest.raises(GitError, match="did not pass in the sandbox"):
+        m.propose("r")
+    assert not merged(shop)
 
 
 @pytest.mark.parametrize("where", ["branch", "main", "github"])

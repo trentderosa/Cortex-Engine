@@ -51,6 +51,9 @@ def show(argv: list[str]) -> str:
     return shlex.join(argv)
 
 
+CUT = "Only the end of the output is shown."
+
+
 @dataclass
 class CommandRunner:
     """Runs commands for one project. allowed: the exact commands the user always allows there."""
@@ -81,7 +84,7 @@ class CommandRunner:
         elif done.exit_code == 137:
             notes.append("It was killed, probably because it used too much memory.")
         if done.cut:
-            notes.append("Only the end of the output is shown.")
+            notes.append(CUT)
         return {"exit_code": done.exit_code, "timed_out": done.timed_out, "seconds": done.seconds, "output": done.output, "notes": notes}
 
 

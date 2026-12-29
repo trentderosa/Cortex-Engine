@@ -22,6 +22,14 @@ from .search_tool import CompositeWebSearchTool, DisabledWebSearchTool, WebSearc
 
 
 _FILE_NAME = r"[\w-]+\.(?:pdf|pptx|docx|md|txt|csv|json|html|py|js)\b"
+# One character of a web address, or a pair of brackets in it, as in .../Python_(language). Not the start of an escaped quote or bracket behind it.
+_ADDRESS = r"(?:(?!&(?:lt|gt|quot|apos|#39|#x27);)[^\s()<>\[\]\"]|\([^\s()<>\[\]\"]*\)|\[[^\s()<>\[\]\"]*\])"
+_DOMAIN = r"(?<![a-z0-9.-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|co|ai|dev|app|uk|us|ca|eu|de)(?::\d+)?/"  # models also leave out https://
+_REST = rf"{_ADDRESS}*(?:[^\s()<>\[\]\".,;:!?*'`_&]|\([^\s()<>\[\]\"]*\)|\[[^\s()<>\[\]\"]*\]|/)"
+_LINK = re.compile(  # a Markdown link with its text and title, or else an address without the punctuation behind it
+    rf"\[[^\[\]\n]*\]\(\s*<?{_ADDRESS}+>?(?:\s+\"[^\"\n]*\")?\s*\)|https?://{_REST}|{_DOMAIN}(?:{_REST})?",
+    re.IGNORECASE,
+)
 
 SYSTEM_PROMPT = """You are Cortex Engine, created by Trent DeRosa.
 When asked who created you, say Trent DeRosa.
@@ -1315,7 +1323,15 @@ class ChatService:
             cleaned,
             flags=re.IGNORECASE,
         )
-        cleaned = html.unescape(cleaned)
+
+        # Links stay exactly as they are: "news.google.com/a?b=1&copy=2" is no text with sentences and HTML characters.
+        links: list[str] = []
+
+        def _keep(match: re.Match) -> str:
+            links.append(match.group(0).replace("&amp;", "&"))
+            return f"__LINK_{len(links) - 1}__"
+
+        cleaned = html.unescape(_LINK.sub(_keep, cleaned))
 
         # Protect fenced code blocks, citations and file names from punctuation/capitalization rewrites
         # ("[Plan.pdf, p. 6]" would become "[Plan. pdf, p. 6]" and no longer match its file).
@@ -1358,6 +1374,8 @@ class ChatService:
         # Restore code blocks unchanged.
         for i, block in enumerate(code_blocks):
             cleaned = cleaned.replace(f"__CODE_BLOCK_{i}__", block)
+        for i, link in enumerate(links):  # after the code, which can hold some
+            cleaned = cleaned.replace(f"__LINK_{i}__", link)
         return cleaned
 
     def _runtime_time_context(
