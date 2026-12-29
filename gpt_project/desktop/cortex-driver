@@ -41,14 +41,18 @@ SNAPSHOT = r"""(maxText) => {
     const raw = link ? el.getAttribute("href").trim() : "", here = raw === "" || raw === "#" || raw.startsWith("#");
     const opens = tag === "summary" || el.hasAttribute("aria-expanded") || ["true", "menu", "listbox", "dialog", "tree", "grid"].includes(el.getAttribute("aria-haspopup"));
     const kind = role === "tab" && (!link || here) ? "tab" : link && !here ? "link" : opens ? "opens" : link && raw.length > 1 ? "link" : "button";
+    let inside = false; // a click also reaches what is around it
+    for (let up = el; (up = up.assignedSlot || up.parentElement || up.getRootNode().host); ) inside ||= up.matches("button, a, label, input, [role=button], [role=link], [role=switch], [role=checkbox], [role=radio], [role=option]");
     const form = el.form !== undefined ? el.form : null;
-    return { tag, role, kind, label: name(el), href: link ? el.href : "", download: link && el.hasAttribute("download"),
+    return { tag, role, kind, inside, label: name(el), href: link ? el.href : "", download: link && el.hasAttribute("download"),
       submits: ["submit", "reset", "image"].includes(el.type) && (tag === "input" || !!form) };
   };
-  const walk = (node, dx, dy, view) => {
-    for (const child of node.childNodes) {
+  const walk = (node, dx, dy, view, unseen = false) => {
+    const filled = node.localName === "slot" && node.assignedNodes ? node.assignedNodes() : [];
+    for (const child of filled.length ? filled : node.childNodes) {
       if (child === main && !inMain) continue; // it came first
       if (child.nodeType === 3) {
+        if (unseen) continue;
         const words = child.data.replace(/\s+/g, " ");
         if (words === " ") { if (text && !/\s$/.test(text)) put(" "); continue; }
         if (!words) continue;
@@ -87,7 +91,7 @@ SNAPSHOT = r"""(maxText) => {
       const block = !style.display.startsWith("inline") && style.display !== "contents" && !style.display.startsWith("table-c");
       if (block || child.localName === "br") line();
       if (/^h[1-6]$/.test(child.localName)) put("# ");
-      walk(child.shadowRoot || child, dx, dy, view);
+      walk(child.shadowRoot || child, dx, dy, view, style.visibility !== "visible");
       if (style.display === "table-cell") put(" | ");
       if (block) line();
     }
@@ -116,9 +120,13 @@ PLACE = r"""function (i) {
   let top = el.ownerDocument.elementFromPoint(x, y);
   while (top?.shadowRoot && top.shadowRoot.elementFromPoint(x, y) && top.shadowRoot.elementFromPoint(x, y) !== top) top = top.shadowRoot.elementFromPoint(x, y);
   const inner = top?.closest?.("a, button, input, select, textarea, [role=button]");
-  let dx = 0, dy = 0;
-  for (let view = el.ownerDocument.defaultView; view !== window && view.frameElement; view = view.parent) { const b = view.frameElement.getBoundingClientRect(); dx += b.left; dy += b.top; }
-  return { x: x + dx, y: y + dy, free: !!top && (el === top || el.contains(top)) && (!inner || inner === el || !el.contains(inner)) };
+  let dx = 0, dy = 0, open = true;
+  for (let view = el.ownerDocument.defaultView; view !== window && view.frameElement; view = view.parent) {
+    const frame = view.frameElement, b = frame.getBoundingClientRect();
+    dx += b.left + frame.clientLeft; dy += b.top + frame.clientTop;
+    open &&= frame.getRootNode().elementFromPoint(x + dx, y + dy) === frame;
+  }
+  return { x: x + dx, y: y + dy, free: open && !!top && (el === top || el.contains(top)) && (!inner || inner === el || !el.contains(inner)) };
 }"""
 SCROLL = r"""(direction) => {
   let el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
@@ -155,6 +163,8 @@ class Chromium:
         self.lock, self.news = threading.Lock(), threading.Condition()
         self.last, self.answers, self.sessions, self.gone = 0, {}, {}, False
         self.stop, self.loading = threading.Event(), None  # the session that opens a page now
+        self.one, self.turn, self.run_now, self.ended = threading.Lock(), threading.Lock(), None, []  # ended: the runs that the user stopped
+        self.reading = None  # the session that the agent uses now: at other times its dialogs are the user's
         self.number, self.snapshot = 0, None  # (session, the object that keeps the elements, {number: place in it})
 
     def listen(self):
@@ -169,7 +179,7 @@ class Chromium:
                         self.answers[message["id"]] = message
                     elif message.get("method") == "Target.detachedFromTarget":
                         self.sessions = {target: s for target, s in self.sessions.items() if s != message["params"]["sessionId"]}
-                    elif message.get("method") == "Page.javascriptDialogOpening":  # it would hold up everything
+                    elif message.get("method") == "Page.javascriptDialogOpening" and message["sessionId"] == self.reading:  # it would hold up everything
                         threading.Thread(target=self.dismiss, args=(message["sessionId"],), daemon=True).start()
                     self.news.notify_all()
         with self.news:
@@ -355,6 +365,30 @@ class Chromium:
         self.settle(session)
         return self.look(session, target, request)
 
+    def ask(self, request):
+        """One request after the other. A stop ends its own run, also if that still waits."""
+        run = request.get("run")
+        if request["do"] == "stop":
+            with self.turn:
+                self.ended = [*self.ended[-50:], run]
+                mine = run == self.run_now
+                if mine:
+                    self.stop.set()
+            if mine and self.loading:
+                self.call("Page.stopLoading", self.loading)
+            return {}
+        with self.one:
+            with self.turn:
+                if run and run in self.ended:
+                    return {"refused": "Stopped."}
+                self.stop.clear()
+                self.run_now = run
+            try:
+                return self.answer(request)
+            finally:
+                with self.turn:
+                    self.run_now = None
+
     def answer(self, request):
         do = {"status": self.status, "open": self.open, "look": self.look, "click": self.click, "scroll": self.scroll, "back": self.back}[request["do"]]
         session = None
@@ -364,10 +398,11 @@ class Chromium:
                 self.call("Target.createTarget", url="about:blank")
                 found = self.tab()
             if not found:
-                return {"refused": "Chromium has no page open."}
+                return {"refused": "No page in Chromium responds. One may be waiting for the user, for example with a question on the screen."}
             session, target = found
             if request["do"] not in ("status", "open") and not self.status(session, target, None)["url"].startswith("http"):
                 return {"refused": "No web page is open. Use browser_open_url."}
+            self.reading = session
             self.call("Page.enable", session)
             self.call("Browser.setDownloadBehavior", behavior="deny")
             return do(session, target, request)
@@ -376,32 +411,24 @@ class Chromium:
         except Gone as exc:
             return CLOSED if self.gone else {"refused": f"The page did not respond as expected: {exc}"}
         finally:
-            for call in (("Browser.setDownloadBehavior", None, {"behavior": "default"}), *([("Page.stopLoading", session, {})] if session and self.stop.is_set() else [])):
+            last = [("Page.stopLoading", session, {})] if session and self.stop.is_set() else []
+            for call in (*last, ("Browser.setDownloadBehavior", None, {"behavior": "default"}), *([("Page.disable", session, {})] if session else [])):
                 try:
                     self.call(call[0], call[1], **call[2])
                 except Gone:
                     pass
+            self.reading = None
 
 
 def serve(chromium):
     server = socket.socket(socket.AF_UNIX)
     server.bind(SOCKET)
     server.listen(5)
-    one = threading.Lock()
 
     def reply(client):
         with client:
             try:
-                request = json.loads(client.makefile("rb").readline())
-                if request["do"] == "stop":
-                    chromium.stop.set()
-                    if chromium.loading:
-                        chromium.call("Page.stopLoading", chromium.loading)
-                    answer = {}
-                else:
-                    with one:
-                        chromium.stop.clear()
-                        answer = chromium.answer(request)
+                answer = chromium.ask(json.loads(client.makefile("rb").readline()))
             except Exception as exc:
                 answer = {"refused": f"The browser tool failed ({type(exc).__name__})."}
             client.sendall(json.dumps(answer).encode())
@@ -427,11 +454,19 @@ def main():
         except OSError:
             print(json.dumps(CLOSED))
         return
-    try:
-        connect().close()
-        os.execvp(CHROMIUM[0], CHROMIUM)  # it is running: this opens another window of it
-    except OSError:
-        pass
+    only = open(SOCKET + ".lock", "w")  # two that start together must not take each other's socket away
+    for _ in range(100):
+        try:
+            fcntl.flock(only, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            try:
+                connect().close()
+                os.execvp(CHROMIUM[0], CHROMIUM)  # it is running: this opens another window of it
+            except OSError:
+                time.sleep(0.1)  # it is just starting or ending
+    else:
+        sys.exit("Another cortex-driver does not respond.")
     if os.path.exists(SOCKET):
         os.unlink(SOCKET)
     chromium = Chromium()

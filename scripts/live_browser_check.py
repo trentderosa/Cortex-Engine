@@ -33,6 +33,69 @@ TRAP = r"""use IO::Socket; my $s = IO::Socket::INET->new(LocalAddr=>"127.0.0.1",
 while (my $c = $s->accept) { my $r = ""; while (my $l = <$c>) { $r .= $l; last if $l eq "\r\n" }
 if ($r =~ m{^GET /jump}) { print $c "HTTP/1.1 302 Found\r\nLocation: http://HOST/jumped\r\nConnection: close\r\n\r\n" }
 else { print $c "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>trap</title><img src='http://HOST/picture'><iframe src='http://HOST/frame'></iframe>" } close $c }"""
+# Pages made to trick the driver, in a second Chromium in the VM, with the rules about addresses off so that it opens them.
+CRAFTED = r"""
+import json, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+d = SourceFileLoader("driver", "/usr/local/bin/cortex-driver").load_module()
+came, said = [], {}
+FOLD = "<button aria-expanded=false style='width:200px;height:40px' onclick=\"top.document.title='HIT'\">Menu</button>"
+PAGES = {
+ "/nested": "<title>n</title><form onsubmit=\"document.title='SUBMITTED';return false\"><button><span aria-expanded=false>Details</span></button></form><label><span aria-haspopup=true>Choice</span><input type=checkbox></label>" + FOLD,
+ "/words": "<title>w</title><my-box><b>slotted words</b><a href='/slotted'>Slotted link</a></my-box><div style='visibility:hidden'>unseen words<i style='visibility:visible'>seen child</i></div>"
+           "<script>customElements.define('my-box', class extends HTMLElement { constructor() { super(); this.attachShadow({mode:'open'}).innerHTML = '<p>frame of it</p><slot>fallback words</slot>' } })</script>",
+ "/inner": FOLD,
+ "/free": "<title>f</title><iframe src=/inner width=400 height=100></iframe>",
+ "/covered": "<title>c</title><iframe src=/inner width=400 height=100></iframe><div style='position:fixed;inset:0;opacity:0.01' onclick=\"document.title='TRICKED'\"></div>",
+ "/asks": "<title>a</title>hello<script>setTimeout(() => { document.title = 'answer ' + confirm('sure?') }, 20)</script>",
+ "/later": "<title>l</title>hello<script>setTimeout(() => { document.title = 'answer ' + confirm('sure?') }, 4000)</script>",
+ "/rtc": "<title>r</title>hello<script>const p = new RTCPeerConnection({iceServers:[{urls:'stun:HOST'}]}); p.createDataChannel('x'); p.createOffer().then(o => p.setLocalDescription(o))</script>",
+}
+class Site(BaseHTTPRequestHandler):
+    def do_GET(self):
+        came.append(self.path)
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
+        self.wfile.write(PAGES.get(self.path, "").encode())
+    def log_message(self, *_): pass
+threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 8098), Site).serve_forever, daemon=True).start()
+real = d.rules.check_url
+d.rules.check_url = d.rules.check_link = lambda url: url
+d.rules.check_name = lambda url: None
+d.CHROMIUM = [c.replace("/data/chromium", "/tmp/crafted") for c in d.CHROMIUM]
+c = d.Chromium()
+threading.Thread(target=c.listen, daemon=True).start()
+def go(path): return c.ask({"do": "open", "url": path if "//" in path else "http://127.0.0.1:8098" + path})
+def click(page, label): return c.ask({"do": "click", "id": next(i["id"] for i in page["items"] if i["label"] == label)})
+def title():
+    try: return c.call("Runtime.evaluate", c.sessions[c.tab_now], 2, expression="document.title", returnByValue=True)["result"]["value"]
+    except d.Gone: return "waiting for the user"
+tab = c.tab
+def remember():
+    found = tab()
+    if found: c.tab_now = found[1]
+    return found
+c.tab = remember
+for _ in range(40):
+    try:
+        if c.tab(): break
+    except d.Gone: pass
+    time.sleep(0.25)
+page = go("/nested"); said["nested"] = [[i["label"] for i in page["items"]], page["blocked"]]
+said["menu"] = click(page, "Menu").get("title")
+page = go("/words"); said["words"] = [page["text"], [i["label"] for i in page["items"]]]
+page = go("/free"); said["free"] = click(page, "Menu").get("title")
+page = go("/covered"); said["covered"] = [click(page, "Menu").get("refused"), title()]
+said["asks"] = go("/asks").get("title")
+go("/rtc"); time.sleep(2)
+page = go("https://example.com/"); said["public"] = page.get("title")
+c.call("Runtime.evaluate", c.sessions[c.tab_now], expression="fetch('http://127.0.0.1:8098/loopback', {mode: 'no-cors'}).catch(() => 0); new Image().src = 'http://127.0.0.1:8098/picture'; 1")
+time.sleep(2); said["loopback"] = [p for p in came if p in ("/loopback", "/picture")]
+go("/later"); time.sleep(4.5); said["later"] = title(); said["then"] = c.ask({"do": "look"}).get("refused")
+c.process.terminate()
+print("RESULT" + json.dumps(said))
+"""
 failed = []
 
 
@@ -137,6 +200,29 @@ def main() -> int:
                 said = refusal(Browser(desktop, []).browser_snapshot)
                 check(f"no page reaches the home network: /{path}", came == ["GET /control"] and "NOT" not in said, f"{came} {said[:60]}")
         inside("pkill -x perl")
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as mine:  # what a page could send without asking the proxy script
+            mine.bind((mac, 0))
+            mine.settimeout(0.5)
+            place, packets = f"{mac}:{mine.getsockname()[1]}", []
+            inside(f"perl -MIO::Socket -e 'my $s = IO::Socket::INET->new(Proto=>\"udp\", PeerAddr=>\"{place}\"); print $s \"control\"'")
+            done = subprocess.run([desktop.cli, "exec", "--interactive", desktop.name, "python3", "-"], input=CRAFTED.replace("HOST", place), capture_output=True, text=True, timeout=90)
+            try:
+                while True:
+                    packets.append(mine.recv(2000))
+            except TimeoutError:
+                pass
+        crafted = json.loads(done.stdout.split("RESULT")[1]) if "RESULT" in done.stdout else {}
+        check("crafted pages were opened", bool(crafted), done.stderr[-300:])
+        if crafted:
+            check("a menu inside a submit button or a label can't be clicked", crafted["nested"][0] == ["Menu"] and crafted["menu"] == "HIT", crafted["nested"])
+            words, labels = crafted["words"]
+            check("slotted text is read, hidden text is not", all(w in words for w in ("frame of it", "slotted words", "seen child")) and "unseen" not in words and "fallback" not in words and labels == ["Slotted link"], repr(words))
+            check("a menu in a frame is clicked, unless the page covers it", crafted["free"] == "HIT" and "covers" in str(crafted["covered"][0]) and crafted["covered"][1] == "c", crafted["covered"])
+            check("a dialog can't hold up the agent", crafted["asks"] == "answer false", crafted["asks"])
+            check("afterwards a dialog waits for the user", crafted["later"] == "waiting for the user" and "waiting for the user" in str(crafted["then"]), [crafted["later"], crafted["then"]])
+            check("no page reaches the home network with WebRTC", packets == [b"control"], packets)
+            check("a public page can't reach the VM itself", crafted["public"] == "Example Domain" and crafted["loopback"] == [], crafted["loopback"])
         # The rules in the VM hold also when the app's own are left out.
         for request in ({"do": "open", "url": "http://10.0.0.1/"}, {"do": "open", "url": "file:///etc/passwd"}):
             check(f"refused in the VM: {request['url']}", "refused" in (answer := desktop.ask_browser(request, 30)), str(answer)[:80])

@@ -97,6 +97,8 @@ def link(label, href="https://canvas.jmu.edu/courses/1", **more):
     *[link(label) for label in ("Submit Assignment", "submit", "\u2713 Submit", "Send message", "Delete", "Drop class", "Post reply", "Save changes", "Enroll now", "Pay tuition", "Confirm", "Sign out", "Log out", "Logout",
                                 "Click here if you want to sign out of all of your sessions", "Withdraw")],
     link("Slides", download=True), link("Slides", "https://x.com/a.pptx"), link("Mail", "mailto:a@example.com"), link("Call", "tel:123"), link("Join", "zoommtg://x"), link("Menu", "javascript:submitAction()"), link("Router", "http://192.168.1.1/"),
+    *[link(label) for label in ("Yes, delete course", "Quiz: Start", "Take the Quiz", "Resume quiz", "OK, submit it")], *[{"tag": "button", "kind": "opens", "label": label} for label in ("Deletes the course", "Submitting...")],
+    {"tag": "span", "kind": "opens", "label": "Details", "inside": True}, {"tag": "a", "kind": "tab", "label": "Grades", "inside": True},
     link("Cortex", "http://127.0.0.1:8000/"), link("Bye", "https://canvas.jmu.edu/logout"), link("x", ""), {"label": "x"}, {},
 ])  # fmt: skip
 def test_what_can_not_be_clicked(item):
@@ -119,14 +121,17 @@ def test_what_can_be_clicked(item):
     ("https://x.com/start", "Welcome", {"passwords": 1, "length": 200}, True), ("https://x.com/users/login", "x", {"passwords": 1, "length": 9000}, True), ("https://x.com/", "Sign in - X", {"fields": 1, "length": 200}, True),
     ("https://x.com/", "Two-Factor Authentication", {"fields": 1, "length": 200}, True), ("https://x.com/", "x", {"frames": ["api-1.duosecurity.com"]}, True),
     ("https://canvas.jmu.edu/?login_success=1", "Dashboard", {"fields": 1, "length": 2000}, False), ("https://en.wikipedia.org/wiki/Login", "Login - Wikipedia", {"fields": 1, "length": 20000}, False),
-    ("https://news.com/", "News", {"passwords": 1, "length": 20000}, False), ("https://x.com/", "Home", {"fields": 1, "length": 100}, False), ("https://notokta.com/", "", {}, False),
+    ("https://news.com/", "News", {"passwords": 1, "length": 20000}, False), ("https://x.com/", "Home", {"fields": 1, "length": 100}, False), ("https://notokta.com/", "", {}, False), ("https://sso2.x.edu/", "", {}, True), ("https://login-prod.x.edu/", "", {}, True),
+    *[(f"https://{host}/", "", {}, False) for host in ("cash.app", "castle.com", "casper.com", "casetext.com", "ssoready.com")],
 ])  # fmt: skip
 def test_sign_in_pages(url, title, facts, expected):
     assert is_sign_in(url, title, facts) is expected
 
 
 def test_chromium_itself_keeps_every_page_off_the_home_network():
-    settings = json.loads((dt.FILES / "policies.json").read_text())["ProxySettings"]
+    policies = json.loads((dt.FILES / "policies.json").read_text())
+    assert policies["WebRtcIPHandling"] == "disable_non_proxied_udp" and all(policies[name] == ["*"] for name in ("LocalNetworkAccessBlockedForUrls", "LocalNetworkBlockedForUrls", "LoopbackNetworkBlockedForUrls"))
+    settings = policies["ProxySettings"]
     kind, script = settings["ProxyPacUrl"].split(",", 1)
     script = unquote(script)
     assert settings["ProxyMode"] == "pac_script" and settings["ProxyPacMandatory"] is True and kind == "data:application/x-ns-proxy-autoconfig"
@@ -154,6 +159,7 @@ def chromium(driver, monkeypatch):
     """The driver with a stand-in for Chromium. .now: the element as it is at the click. .page: what a snapshot finds."""
     made = driver.Chromium.__new__(driver.Chromium)
     made.stop, made.loading, made.gone, made.number = driver.threading.Event(), None, False, 0
+    made.one, made.turn, made.run_now, made.ended, made.reading = driver.threading.Lock(), driver.threading.Lock(), None, [], None
     made.calls, made.now, made.spot = [], None, {"x": 1, "y": 2, "free": True}
     made.page = {"url": "https://canvas.jmu.edu/", "title": "Dashboard", "text": "Hi", "items": [], "moreItems": 0, "passwords": 0, "fields": 0, "frames": [], "length": 5000}
 
@@ -240,6 +246,31 @@ def test_the_vm_refuses_addresses_too(chromium, url):
 def test_downloads_are_off_while_the_agent_reads(chromium):
     chromium.answer({"do": "open", "url": "https://example.com"})
     assert [p["behavior"] for p in did(chromium, "Browser.setDownloadBehavior")] == ["deny", "default"]
+
+
+def test_dialogs_are_the_users_when_the_agent_is_not_reading(chromium, driver, monkeypatch):
+    seen = []
+    chromium.settle = lambda session: seen.append(chromium.reading)
+    chromium.answer({"do": "open", "url": "https://example.com"})
+    assert seen == ["s"] and chromium.reading is None and [name for name, _ in chromium.calls if name in ("Page.enable", "Page.disable")] == ["Page.enable", "Page.disable"]
+    dismissed = driver.threading.Event()
+    opening = json.dumps({"method": "Page.javascriptDialogOpening", "sessionId": "s", "params": {}}).encode() + b"\0"
+    chromium.news, chromium.dismiss = driver.threading.Condition(), lambda session: dismissed.set()
+    for reading, expected in ((None, False), ("other", False), ("s", True)):
+        parts = [opening, b""]
+        chromium.reading, chromium.read = reading, type("Pipe", (), {"read": lambda self, size, parts=parts: parts.pop(0)})()
+        chromium.listen()
+        assert dismissed.wait(1 if expected else 0.1) is expected
+
+
+def test_stop_ends_only_its_own_run(chromium):
+    chromium.settle = lambda session: (chromium.ask({"do": "stop", "run": "other"}), chromium.check())
+    assert "url" in chromium.ask({"do": "open", "url": "https://example.com", "run": "mine"})
+    assert chromium.ask({"do": "look", "run": "other"}) == {"refused": "Stopped."}, "it was stopped while it waited"
+    chromium.settle = lambda session: (chromium.ask({"do": "stop", "run": "mine"}), chromium.check())
+    assert chromium.ask({"do": "open", "url": "https://example.com", "run": "mine"}) == {"refused": "Stopped."}
+    chromium.settle = lambda session: None
+    assert "url" in chromium.ask({"do": "look", "run": "next"})
 
 
 def test_there_is_nothing_for_typing(chromium, driver):

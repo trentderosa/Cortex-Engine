@@ -16,11 +16,14 @@ _ACTIONS = (
     r"|approve|decline|reject|authorize|allow|join|leave|reply|comment|message|email|upload|attach|download|install|sign ?(?:out|off|up)|log ?(?:out|off)|logoff|unsubscribe|subscribe|follow"
     r"|unfollow|like|share|vote|cancel|reset|clear|archive|mark|mute|block|report|create|add|new|edit|rename|move|swap|turn ?in|hand ?in|start|begin|retake|resume|finish|book|reserve|print"
 )
-_ANY_ACTION = re.compile(rf"\b(?:{_ACTIONS})\b", re.IGNORECASE)
+_FORMS = r"delet(?:es?|ed|ing)|submit(?:s|ting)?|remov(?:es?|ing)|drop(?:s|ping)?|send(?:s|ing)?|pay(?:s|ing)?|withdraw(?:s|ing)?|sav(?:es?|ing)|enroll(?:s|ing)?|unenroll(?:s|ing)?|confirm(?:s|ing)?"
+_ANY_ACTION = re.compile(rf"\b(?:{_ACTIONS}|{_FORMS})\b", re.IGNORECASE)
 # A link is only opened, so short names that begin with one of these are enough: "Post a reply", but not "Discussion: your first post".
 _LINK_ACTION = re.compile(
     r"^\W*(?:submit|send|post|publish|delete|remove|drop|withdraw|unenroll|enroll|register|save|pay|purchase|buy|check ?out|donate|confirm|accept|decline|approve|reject|upload|download|vote|cancel"
-    r"|turn ?in|retake|unfollow|mark (?:as|all))\b", re.IGNORECASE)  # fmt: skip
+    r"|turn ?in|retake|unfollow|mark (?:as|all))\b"
+    rf"|^\W*(?:yes|ok|okay|sure|i|please|really)\b.*\b(?:{_ACTIONS}|{_FORMS})\b"
+    r"|\b(?:start|begin|resume|take|launch)\b.*\b(?:quiz|exam|test|attempt|assessment)\b|\b(?:quiz|exam|test|attempt|assessment)\b\W+(?:start|begin|resume|submit)\b", re.IGNORECASE)  # fmt: skip
 _NEVER = re.compile(r"\b(?:sign|log)[ -]?(?:out|off)\b|\bunsubscribe\b|\bdeactivate\b|\bdelete (?:my|your|this|the)\b", re.IGNORECASE)
 _READS = re.compile(r"^\W*(?:post office|post-|report cards?|new(?:s|est| (?:announcements?|messages?|grades?))|start (?:page|here)|order of|clear skies|move-in|message boards?|like )", re.IGNORECASE)
 # Parts of an address that do something when it is only opened.
@@ -30,7 +33,7 @@ _ACTING_PARTS = {
 }  # fmt: skip
 _FILES = re.compile(r"\.(?:zip|exe|dmg|pkg|msi|deb|rpm|apk|iso|tar|gz|tgz|7z|rar|docx?|xlsx?|pptx?|csv|ics|jar|sh|bat|mp3|mp4|mov)$", re.IGNORECASE)
 
-_SIGN_IN_HOST = re.compile(r"(?:^|\.)(?:okta(?:preview|-emea)?\.com|duosecurity\.com|duo\.com|onelogin\.com|auth0\.com|login\.live\.com|accounts\.google\.com|appleid\.apple\.com)$|^(?:my)?(?:login|signin|logon|sso|idp|adfs|cas|shibboleth)[\w-]*\.")
+_SIGN_IN_HOST = re.compile(r"(?:^|\.)(?:okta(?:preview|-emea)?\.com|duosecurity\.com|duo\.com|onelogin\.com|auth0\.com|login\.live\.com|accounts\.google\.com|appleid\.apple\.com)$|^(?:my)?(?:login|signin|logon|sso|idp|adfs|cas|shibboleth)(?:\d[\w-]*|-[\w-]+)?\.")
 _SIGN_IN_PATH = re.compile(r"/(?:login|log-in|signin|sign-in|signon|logon|sso|saml2?|oauth2?|authorize|adfs|cas|idp|mfa|2fa|two-factor|otp)(?:[/.;?]|$)", re.IGNORECASE)
 _SIGN_IN_TITLE = re.compile(r"\b(?:sign|log)[ -]?(?:in|on)\b|\blogin\b|\btwo-(?:factor|step)\b|\b2fa\b|\bmulti-?factor\b|\bverify (?:your identity|it'?s you)\b|\bduo\b|\bsingle sign-on\b", re.IGNORECASE)
 
@@ -117,6 +120,8 @@ def check_click(item: dict) -> None:
     kind, href = item.get("kind"), str(item.get("href") or "")
     if item.get("submits") or item.get("tag") in ("input", "select", "textarea", "option", "label"):
         raise Refused("This is part of a form. The browser tools can only read, so the user has to do this.")
+    if kind != "link" and item.get("inside"):  # the click would reach that one too
+        raise Refused("This is part of a button, a link or a form field. The browser tools can only read, so the user has to do this.")
     if _NEVER.search(label):
         raise Refused(f"'{label[:60]}' changes something. The browser tools can only read, so the user has to do this.")
     if kind == "link":

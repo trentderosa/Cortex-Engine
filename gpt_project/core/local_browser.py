@@ -29,7 +29,7 @@ OLD = (
     "then **Start**. It is built again once, which takes a few minutes, and your logins are kept. Then reply \"ready\" and I will go on."
 )
 SIGN_IN = (
-    "**{host}** wants you to sign in, so I stopped there. Please do that yourself in the **Desktop** panel, including any code or Duo prompt. "
+    "**{host}** wants you to sign in, so I stopped there. If that is the address you expect, please do that yourself in the **Desktop** panel, including any code or Duo prompt. "
     "I can't type there and I don't read sign-in pages. When you are in, reply \"ready\" and I will go on."
 )
 
@@ -53,15 +53,29 @@ https://canvas.jmu.edu/grades lists the grades of all courses. MyMadison, with e
 
 End with a short, clear answer. Name the website it is from. Use a list for several grades, dates or announcements. It is {now} for the user."""
 
-_SITE = r"(?:https?://\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|edu|gov|io|dev|ai|co|us|uk|de|eu|info|news)\b(?:/\S*)?)"
-_LOOK = r"(?:open|go to|visit|check|read|look (?:at|up|on|in)|browse|navigate|pull up|load|summari[sz]e|see|show|find|tell me|what(?:'s| is| does| are)?|any(?:thing)?|do i have|when|list|search)"
-_WANTS = re.compile(
-    rf"\bmy ?madison\b|\bjmu\b.{{0,40}}\bcanvas\b|\b(?:my|on|in|from|the|check|open) canvas\b(?! (?:element|tag|size|api|context|component|widget))|\bcanvas (?:dashboard|course|grade|assignment|announcement|calendar|page|inbox)"
-    rf"|\b(?:in|on|with|using|through|from) (?:the |my |your )?(?:desktop(?:'s)?(?: browser)?|browser|chromium)\b"
-    rf"|\b{_LOOK}\b.{{0,80}}(?:{_SITE}|\bweb ?(?:site|page)s?\b|\b(?:open|current|this|browser) (?:tab|page)\b)"
-    rf"|^\s*{_SITE}\s*$",
+_LIBRARIES = r"(?!(?:asp|ado|vb|ml|socket|node|next|vue|three|d3|discord|chart|express|nuxt)\.(?:net|io|js)\b)"
+_SITE = rf"(?:https?://\S+|(?<![@\w./-]){_LIBRARIES}[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|edu|gov|io|dev|ai|co|us|uk|de|eu|info|news)\b(?![@\w])(?:/\S*)?)"
+_SCHOOL = r"(?:dashboard|courses?|class(?:es)?|grades?|assignments?|homework|announcements?|inbox|due|quiz(?:zes)?|exams?|syllabus|modules?|professors?)"
+_NO_ELEMENT = r"(?! (?:element|tag|size|api|context|component|widget|painting|print|bag))"
+_BROWSER = r"(?:the |my |your )?(?:desktop(?:'s)? browser|desktop|browser|chromium)\b"
+_GO = r"\b(?:open|go (?:back )?to|visit|browse(?: to)?|navigate to|pull up|load)\b"
+_READ = r"\b(?:check|look (?:at|up|on|in)|read|summari[sz]e|see|find|search|show|list|get|tell me|what(?:'s| is| are| does| do)?|which|who|when|any(?:thing)?|is there)\b"
+_STRONG = re.compile(
+    rf"\bmy ?madison\b|\bjmu\b.{{0,40}}\bcanvas\b|\bcanvas\b.{{0,20}}\bjmu\b|\bcanvas {_SCHOOL}\b"
+    rf"|(?:{_GO}|\b(?:check|look at|look (?:in|on)|see)) (?:my |the )?canvas\b{_NO_ELEMENT}|\bmy canvas\b{_NO_ELEMENT}|\b{_SCHOOL}\b.{{0,40}}\b(?:on|in|from) canvas\b{_NO_ELEMENT}|\b(?:on|in|from) canvas\b.{{0,40}}\b{_SCHOOL}\b"
+    rf"|(?:^|[.,;:!?\n]\s*|\b(?:please|you|and|then|now) )(?:use|open|check|look|read|find|search|show|go|see|get|do|browse)\b[^.?!\n]{{0,80}}\b(?:in|on|with|using|through|from|at)? ?{_BROWSER}"
+    rf"|\b(?:open|current|browser) tab\b|\bpage (?:that is|that's|i have) open\b",
     re.IGNORECASE | re.DOTALL,
 )
+# A website that the user points at. Only naming one is not enough: "When did booking.com start?"
+_POINTS = re.compile(
+    rf"{_GO}(?: \S+){{0,4}}? {_SITE}|\b(?:check|read|summari[sz]e|look at)(?: (?:the|this|that|page|website|site|article|news|front|home ?page|at|on|of|from|what|is|what's)){{0,5}} {_SITE}"
+    rf"|{_READ}[^\n]{{0,80}}\b(?:on|at|from|page of) (?:the (?:website|site|page) )?{_SITE}|{_READ}[^\n]{{0,60}}https?://\S+"
+    rf"|(?:{_GO}|{_READ})[^\n]{{0,30}}\b(?:the|this|that)(?: \w+){{0,2}} (?:website|web ?page|web site)\b|^\s*{_SITE}\s*$",
+    re.IGNORECASE,
+)
+# Then the user's own files and texts are needed, which a turn with the browser does not have.
+_OWN = re.compile(r"\b(?:uploaded|attached|attachments?|my (?:\w+ )?(?:notes?|essay|paper|draft|documents?|files?|pdf|text|sources)|this (?:e-?mail|text|draft|essay|paper))\b", re.IGNORECASE)
 # In a project with a folder these mean the folder, unless the browser is named.
 _CODE = re.compile(
     r"\b(?:code|coding|function|class|method|tests?|pytest|unit|bugs?|fix|refactor|implement|commit|push|branch|merge|pull request|pr|repo(?:sitory)?|folder|files?|script|module|variable|import|lint|run|build"
@@ -75,7 +89,7 @@ def wants_browser(question: str, went_on: bool, has_folder: bool) -> bool:
     """Whether this message is about a website. went_on: the answer before it used the browser. has_folder: without the browser, the coding agent answers."""
     if has_folder and _CODE.search(re.sub(r"https?://\S+", "", question)) and not (_NAMED.search(question) and not re.search(r"\b(?:fix|commit|implement|refactor)\b", question, re.IGNORECASE)):
         return False
-    return went_on or bool(_WANTS.search(question))
+    return bool(_STRONG.search(question)) or ((went_on or bool(_POINTS.search(question))) and not _OWN.search(question))
 
 
 def browser_messages(question: str, history: list[dict], now: datetime, steps: int) -> list[dict]:
@@ -103,11 +117,8 @@ def untrusted(body: str) -> str:
     )
 
 
-def _site(host: str) -> str:
-    """The name of a website without what stands before and after it: 'jmu' for canvas.jmu.edu."""
-    parts = host.split(".")
-    short = len(parts) > 2 and len(parts[-1]) == 2 and parts[-2] in ("co", "com", "org", "ac", "gov", "edu", "net")
-    return parts[-3] if short else parts[-2] if len(parts) > 1 else host
+# Their front pages can always be opened: the user calls them by name, and nobody can hide a message in the address of a front page.
+_KNOWN = {"canvas.jmu.edu", "mymadison.jmu.edu", "jmu.edu", "wikipedia.org", "en.wikipedia.org", "github.com", "google.com", "youtube.com", "reddit.com", "ratemyprofessors.com"}
 
 
 def _host(url: str) -> str:
@@ -127,6 +138,7 @@ class Browser:
         self.found = False  # a page of this turn that the answer can use
         self.label = ""  # what the last step was about, for the page
         self._links: set[str] = set()
+        self._run = secrets.token_hex(8)  # so that Stop ends only this turn's page
 
     # -- the tools -----------------------------------------------------------------------------
     def browser_status(self) -> tuple[str, str]:
@@ -167,7 +179,8 @@ class Browser:
         """Where the model may go by itself.
 
         Before it has read a page: any public website. After that a page may have told it to put what it knows into an address. So it takes the pages'
-        own links as they are, or stays with websites that the user named or that it chose before.
+        own links as they are, or stays with websites whose address the user wrote or that it chose before. A word of the user is not enough: anybody
+        can own grades.xyz.
         """
         try:
             url = rules.check_link(url)
@@ -178,18 +191,18 @@ class Browser:
             self.trusted.add(host)
             return url
         bare = parts.path in ("", "/") and not parts.query and not parts.fragment
-        named = re.search(rf"(?<![\w-]){re.escape(_site(host))}(?![\w-])", self.said) and len(_site(host)) > 2
-        written = re.search(rf"(?<![\w.-]){re.escape(host.removeprefix('www.'))}(?![\w-]|\.\w)", self.said) or url.lower() in self.said
-        near = any(_site(host) == _site(other) and host.split(".")[-1] == other.split(".")[-1] for other in self.trusted)
-        if host in self.trusted or url in self._links or written or (named and not parts.query and not parts.fragment) or (near and bare):
+        name = host.removeprefix("www.")
+        written = re.search(rf"(?<![\w.@-])(?:www\.)?{re.escape(name)}(?![\w@-]|\.\w)", self.said)
+        if name in {other.removeprefix("www.") for other in self.trusted} or url in self._links or written or (bare and name in _KNOWN):
             return url
         raise WorkspaceError(
-            "After reading web pages, only links from those pages and websites that the user named can be opened. Use browser_click for a link on the page. "
+            "After reading web pages, only links from those pages and websites whose address the user wrote can be opened. Use browser_click for a link on the page. "
             "If the user has to decide, name the address in your answer and ask the user to write it."
         )
 
     def _ask(self, request: dict, open_first: bool = False) -> dict:
         self.stop.check()
+        request = {**request, "run": self._run}
         try:
             answer = self.desktop.ask_browser(request, SECONDS, self.stop)
             if answer and answer.get("problem") == "closed" and open_first:
@@ -217,7 +230,7 @@ class Browser:
 
     def _stop_loading(self) -> None:
         try:
-            self.desktop.ask_browser({"do": "stop"}, 10)
+            self.desktop.ask_browser({"do": "stop", "run": self._run}, 10)
         except Exception:
             pass  # it ends by itself soon
 

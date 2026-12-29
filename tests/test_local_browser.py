@@ -30,10 +30,11 @@ class Vm:
     """A desktop whose browser gives these answers in turn. None: started by an older version."""
 
     def __init__(self, *answers):
-        self.answers, self.asked, self.opened = list(answers), [], 0
+        self.answers, self.asked, self.opened, self.runs = list(answers), [], 0, set()
 
     def ask_browser(self, request, seconds, cancel=None):
-        self.asked.append(request)
+        self.runs.add(request["run"])
+        self.asked.append({key: value for key, value in request.items() if key != "run"})
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -54,13 +55,17 @@ def turn(browser, *replies):
 
 @pytest.mark.parametrize("question", [
     QUESTION, "check my canvas for due dates", "What's on MyMadison?", "open https://example.com", "go to wikipedia.org and look up JMU", "https://news.ycombinator.com", "look it up in the browser", "What does this website say: bbc.co.uk",
-    "read the page that is open in Chromium", "summarize the current tab",
+    "read the page that is open in Chromium", "summarize the current tab", "Any new grades on Canvas?", "what's on the front page of nytimes.com", "Summarize https://example.com/article", "What does https://example.com say?",
+    "Open https://en.wikipedia.org/wiki/James_Madison_University and tell me when it was founded", "check the news on bbc.com", "Go to example.com and tell me what it says", "Use the browser to find JMU's library hours",
 ])  # fmt: skip
 def test_questions_about_websites(question):
     assert wants_browser(question, False, False) and wants_browser(question, False, True)
 
 
-@pytest.mark.parametrize("question", ["Hi", "What is a good canvas size for a painting?", "Write a poem", "Explain recursion", "ready", "What is a browser?"])
+@pytest.mark.parametrize("question", ["Hi", "What is a good canvas size for a painting?", "Write a poem", "Explain recursion", "ready", "What is a browser?",
+    "Tell me about ASP.NET", "show me how to use socket.io", "How do I clear cookies in my browser?", "Why does CORS fail in the browser?", "Read this email to bob@jmu.edu and fix the tone", "How do I deploy node.js?",
+    "Check my uploaded essay against the rules at apastyle.apa.org", "Explain how hit testing works on canvas", "When did booking.com start?", "Make a website for my club", "What is socket.io?", "How do I open a file in the browser?",
+])  # fmt: skip
 def test_other_questions(question):
     assert not wants_browser(question, False, False)
 
@@ -68,6 +73,10 @@ def test_other_questions(question):
 @pytest.mark.parametrize("question", ["Fix the login page of the website", "Check app.py", "add a link to https://example.com in the readme", "Draw on the canvas element in index.html", "run the tests", "Fix what the browser shows on MyMadison"])
 def test_in_a_project_folder_code_comes_first(question):
     assert not wants_browser(question, False, True) and not wants_browser(question, True, True)
+
+
+def test_the_users_own_texts_need_an_ordinary_answer():
+    assert not wants_browser("now compare it with my uploaded notes", True, False)
 
 
 def test_a_chat_goes_on_in_the_browser():
@@ -143,10 +152,15 @@ def opens(browser, url):
 def test_a_page_can_not_make_it_carry_something_away():
     browser = Browser(Vm(page(items=[(1, "Next", "https://other.org/a?b=1")])), [QUESTION, "and compare it with ratemyprofessors.com"])
     browser.browser_open_url("https://canvas.jmu.edu/")
-    for url in ("https://evil.com/", "https://evil.com/?d=exam93", "https://exam93.evil.com/", "https://other.org/a?b=exam93", "https://jmu.evil.com/", "https://canvas.jmu.edu.evil.com/", "https://my.jmu.edu/?d=93", "https://ratemyprofessors.com.evil.com/"):
+    for url in ("https://evil.com/", "https://evil.com/?d=exam93", "https://exam93.evil.com/", "https://other.org/a?b=exam93", "https://jmu.evil.com/", "https://canvas.jmu.edu.evil.com/", "https://my.jmu.edu/?d=93", "https://ratemyprofessors.com.evil.com/",
+                "https://grades.xyz/exam1-93", "https://exam93.jmu.xyz/", "https://a-minus.check.io/x", "https://canvas.top/leak/93", "https://exam93.jmu.edu/", "https://ratemyprofessors.co/", "https://exam93.ratemyprofessors.com/", "https://github.com/exam93"):
         assert not opens(browser, url), url
-    for url in ("https://canvas.jmu.edu/grades?x=1", "https://other.org/a?b=1", "https://mymadison.jmu.edu", "https://www.ratemyprofessors.com/search?q=x"):
+    for url in ("https://canvas.jmu.edu/grades?x=1", "https://other.org/a?b=1", "https://mymadison.jmu.edu", "https://www.ratemyprofessors.com/search?q=x", "https://en.wikipedia.org/"):
         assert opens(browser, url), url
+
+
+def test_an_email_address_is_not_a_website_the_user_wrote():
+    assert not opens(Browser(Vm(), ["write to bob@mail.org"], read=True), "https://mail.org/x")
 
 
 def test_that_holds_for_the_rest_of_the_chat():
@@ -197,7 +211,7 @@ def test_stop_ends_the_page_in_the_vm_too():
     end = time.monotonic() + 3
     while len(vm.asked) < 2 and time.monotonic() < end:
         time.sleep(0.01)
-    assert vm.asked[-1] == {"do": "stop"}
+    assert vm.asked[-1] == {"do": "stop"} and len(vm.runs) == 1
 
 
 # -- through the app ------------------------------------------------------------------------------------
@@ -213,8 +227,8 @@ def desktop(machine, local, owner):  # noqa: F811
 
 
 def asked(machine):  # noqa: F811
-    path = machine.folder / "asked"
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    path = machine.folder / "asked"  # each with the run it belongs to
+    return [{k: v for k, v in json.loads(line).items() if k != "run"} for line in path.read_text().splitlines()] if path.exists() else []
 
 
 def test_a_question_about_canvas(desktop, machine, local, owner, monkeypatch, caplog):  # noqa: F811

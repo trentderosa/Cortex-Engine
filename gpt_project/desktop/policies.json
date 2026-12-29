@@ -7,6 +7,10 @@
   "DownloadDirectory": "/data/Downloads",
   "DefaultGeolocationSetting": 2,
   "DefaultNotificationsSetting": 2,
+  "WebRtcIPHandling": "disable_non_proxied_udp",
+  "LocalNetworkAccessBlockedForUrls": ["*"],
+  "LocalNetworkBlockedForUrls": ["*"],
+  "LoopbackNetworkBlockedForUrls": ["*"],
   "ProxySettings": {
     "ProxyMode": "pac_script",
     "ProxyPacUrl": "data:application/x-ns-proxy-autoconfig,function FindProxyForURL(url, host) {%0A  // No page may reach the home network, whether by address, by a name that leads there, or by a redirect. Nothing in the VM itself listens.%0A  var home = [%220.0.0.0/8%22, %2210.0.0.0/8%22, %22100.64.0.0/10%22, %22169.254.0.0/16%22, %22172.16.0.0/12%22, %22192.168.0.0/16%22, %22fc00::/7%22, %22fe80::/10%22];%0A  var found = (dnsResolveEx(host) || %22%22).split(%22;%22);%0A  for (var i = 0; i < found.length; i++) {%0A    if (/^::ffff:/i.test(found[i])) return %22PROXY 127.0.0.1:1%22;%0A    for (var j = 0; j < home.length; j++) if (found[i] && isInNetEx(found[i], home[j])) return %22PROXY 127.0.0.1:1%22;%0A  }%0A  return %22DIRECT%22;%0A}%0A",
