@@ -100,13 +100,13 @@ def test_only_the_files_of_the_image_are_sent_to_the_builder(machine):
     running(machine)
     (build,) = [args for args in machine.calls if args[0] == "build"]
     assert build[-1] == str(dt.FILES) and values(build, "--tag") == [image_name()] and not {"--secret", "--ssh"} & set(build)
-    assert {p.name for p in dt.FILES.iterdir()} - {".DS_Store"} == set(dt.IMAGE_FILES)
+    assert {p.name for p in dt.FILES.iterdir()} - {".DS_Store", "__pycache__"} == set(dt.IMAGE_FILES)
 
 
 def test_nothing_in_the_image_listens_or_weakens_chromium():
     text = {name: "\n".join(line for line in (dt.FILES / name).read_text().splitlines() if not line.startswith("#")) for name in dt.IMAGE_FILES}
     everything = "\n".join(text.values())
-    assert "--no-sandbox" not in everything and "remote-debugging" not in everything and "-LISTEN" not in everything and "rfbport" not in everything and "EXPOSE" not in everything
+    assert "--no-sandbox" not in everything and "remote-debugging-port" not in everything and "AF_INET" not in everything and "-LISTEN" not in everything and "rfbport" not in everything and "EXPOSE" not in everything
     assert "-nosel " in text["cortex-view"]  # what is copied in the VM stays there
     assert "-nolisten tcp" in text["cortex-start"] and "x11vnc -inetd" in text["cortex-view"] and "socat STDIO" in text["cortex-view"]
     policies = json.loads(text["policies.json"])
@@ -404,10 +404,18 @@ def test_novnc_is_complete_and_nothing_else_is_served(local):  # noqa: F811
         assert local.get(f"/novnc/{path}").status_code == 404
 
 
-def test_the_model_has_no_tool_for_the_desktop():
+def test_the_coding_agent_has_no_tool_for_the_desktop():
     from gpt_project.core import local_agent
 
-    assert "desktop" not in json.dumps([value for name, value in vars(local_agent).items() if name.isupper() and isinstance(value, (list, dict, tuple))], default=str).lower()
+    tools = json.dumps([local_agent.TOOLS, local_agent.RUN_COMMAND, local_agent.GIT_TOOLS, local_agent.GITHUB_TOOLS]).lower()
+    assert "desktop" not in tools and "browser_" not in tools
+
+
+def test_no_tool_starts_stops_or_types_into_it():
+    from gpt_project.core.local_agent import BROWSER_TOOLS
+
+    assert {tool["function"]["name"] for tool in BROWSER_TOOLS} == {"browser_status", "browser_open_url", "browser_snapshot", "browser_click", "browser_scroll", "browser_back"}
+    assert [name for tool in BROWSER_TOOLS for name in tool["function"]["parameters"]["properties"]] == ["url", "element_id", "direction"]
 
 
 def test_two_starts_at_once_make_one_desktop(machine):

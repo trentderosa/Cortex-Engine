@@ -232,6 +232,11 @@ class LocalStore:
             LocalStore._insert_git_action(conn, workspace_id, conversation_id, message_id, root, a)
 
     @staticmethod
+    def add_steps(conn, conversation_id: str, message_id: int, steps: list[dict]) -> None:
+        """For a turn without a folder: what the agent did in the browser. Runs on the connection that saves the answer."""
+        conn.execute("INSERT INTO local_agent_steps (message_id, conversation_id, steps) VALUES (?, ?, ?)", (message_id, conversation_id, json.dumps(steps)))
+
+    @staticmethod
     def _insert_change(conn, workspace_id: str, conversation_id: str, message_id: int, root: str, c: Change, auto: int = 0) -> int:
         return conn.execute(
             "INSERT INTO local_changes (workspace_id, conversation_id, message_id, root, kind, path, old_text, new_text, reason, diff, auto)"

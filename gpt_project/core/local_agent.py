@@ -19,6 +19,7 @@ from . import local_review
 from .attachments import estimate_tokens
 from .llm_wrapper import LLMEmptyResponse, LLMError, thinking_tokens
 from .local_actions import Autopilot
+from .local_browser import Browser
 from .local_commands import Command, CommandRunner, limit_seconds, read_argv, report, show, summarize
 from .local_git import GitRepo
 from .local_github import GitAction, GitHub, describe
@@ -275,6 +276,19 @@ for _described in GITHUB_TOOLS:
     if "number" in _described["function"]["parameters"]["properties"]:
         _described["function"]["parameters"]["properties"]["number"]["type"] = "integer"
 GITHUB_TOOLS[1]["function"]["parameters"]["properties"]["files"].update(type="array", items={"type": "string"})
+# For a turn that looks at websites (local_browser.py), which has these and no others. There is none for typing.
+BROWSER_TOOLS = [
+    _tool("browser_status", "Whether the desktop and its Chromium are running, and the address and title of the tab that is open.", {}),
+    _tool("browser_open_url", "Open a public website in the tab that is open, and get the page.", {"url": "The address, with https://."}),
+    _tool("browser_snapshot", "Get the page that is open now: its address, title, text, and a numbered list of what can be clicked.", {}),
+    _tool("browser_click", "Click a link, tab or menu of the latest page, and get the page after that. Not for buttons that send or change something.", {"element_id": "Its number in the latest page."}),
+    _tool("browser_scroll", "Scroll the page, and get the page from there on.", {"direction": "Where to: down, up, top or bottom."}),
+    _tool("browser_back", "Go back to the page before, and get it.", {}),
+]
+BROWSER_TOOLS[3]["function"]["parameters"]["properties"]["element_id"]["type"] = "integer"
+BROWSER_TOOLS[4]["function"]["parameters"]["properties"]["direction"]["enum"] = ["down", "up", "top", "bottom"]
+_BROWSER_NAMES = {tool["function"]["name"] for tool in BROWSER_TOOLS}
+
 _AUTO_DESCRIPTIONS = {
     "propose_file_edit": "Replace one piece of text in an existing file. It is written at once.",
     "propose_new_file": "Create a new file. It is written at once.",
@@ -299,7 +313,7 @@ def _for_autonomy(tools: list[dict]) -> list[dict]:
 
 _GITHUB_NAMES = {tool["function"]["name"] for tool in GITHUB_TOOLS}
 _GIT_NAMES = {tool["function"]["name"] for tool in GIT_TOOLS}
-_PARAMETERS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in [*TOOLS, RUN_COMMAND, *GIT_TOOLS, *GITHUB_TOOLS]}
+_PARAMETERS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in [*TOOLS, RUN_COMMAND, *GIT_TOOLS, *GITHUB_TOOLS, *BROWSER_TOOLS]}
 
 _LOCAL_READS = {"list_files", "read_file", "search_files", *_GIT_NAMES}
 _GITHUB_READS = {"gh_pr_checks", "gh_pr_check_logs", "gh_list_prs", "gh_view_pr"}
@@ -315,6 +329,7 @@ _WAIT_GIT = (
     "[Cortex Engine: that waits on a card for the user's approval and has not happened yet. Tools are off now. Say in one or two sentences "
     "what you did so far and what the card is for. You can go on after the user has approved it.]"
 )
+_WAIT_USER = "[Cortex Engine: only the user can go on from here, and tools are off now. Say in a few sentences what you found so far, and end with this: {text}]"
 _FINISH = "[Cortex Engine: {why} Tools are off now. Answer the user with what you know so far, and say what is missing.]"
 _STOPS = {
     "repeat": ("the same call failed twice.", "Stopped: the same step failed twice"),
@@ -382,10 +397,11 @@ def build_messages(
     return [{"role": "system", "content": system}, *history, {"role": "user", "content": f"{context}{changes}User message:\n{question}"}]
 
 
-def _arguments(name: str, raw: object) -> dict:
-    """The arguments of a call, checked against the tool's own description."""
-    if name not in _PARAMETERS:
-        raise WorkspaceError(f"There is no tool called '{name}'. The tools are: {', '.join(_PARAMETERS)}.")
+def _arguments(name: str, raw: object, browsing: bool = False) -> dict:
+    """The arguments of a call, checked against the tool's own description. browsing: only the browser's tools exist, and else they don't."""
+    known = [tool for tool in _PARAMETERS if (tool in _BROWSER_NAMES) == browsing]
+    if name not in known:
+        raise WorkspaceError(f"There is no tool called '{name}'. The tools are: {', '.join(known)}.")
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -478,7 +494,7 @@ def _command(runner: CommandRunner | None, arguments: dict, proposed: list[Chang
 def _target(name: str, raw: object) -> str:
     given = raw if isinstance(raw, dict) else {}
     number = f"#{given['number']}" if given.get("number") and name in _GITHUB_NAMES else ""
-    return str(given.get("query") or given.get("path") or number or ("." if name in ("list_files", "search_files", "git_diff") else ""))[:200]
+    return str(given.get("query") or given.get("path") or given.get("url") or given.get("direction") or number or ("." if name in ("list_files", "search_files", "git_diff") else ""))[:200]
 
 
 def _begins(name: str, raw: object) -> dict:
@@ -545,16 +561,21 @@ def _live(work: Callable[[Callable[[dict], None]], object], signal: StopSignal, 
 
 
 def _run_tool(
-    workspace: Workspace, name: str, raw: object, proposed: list[Change], runner: CommandRunner | None, commands: list[Command],
+    workspace: Workspace | None, name: str, raw: object, proposed: list[Change], runner: CommandRunner | None, commands: list[Command],
     git: GitRepo | None = None, github: GitHub | None = None, git_actions: list[GitAction] | None = None,
     pilot: Autopilot | None = None, most_commands: int = MAX_COMMANDS, merger: Merger | None = None,
+    browser: Browser | None = None,
 ) -> tuple[str, dict]:
     """(what the model is told, the step as the user sees it)"""
     pilot = pilot if pilot and pilot.on() else None
     step = {"tool": name[:60], "target": _target(name, raw), "ok": True, "summary": ""}
     try:
-        arguments = _arguments(name, raw)
-        if name == "run_command":
+        arguments = _arguments(name, raw, browser is not None)
+        if browser:
+            browser.label = ""
+            text, step["summary"] = getattr(browser, name)(**arguments)
+            step["target"] = browser.label or step["target"]
+        elif name == "run_command":
             step["target"] = show(arguments["argv"])[:200]
             text, step["summary"] = _command(runner, arguments, proposed, commands, pilot, most_commands)
         elif name in _GIT_NAMES:
@@ -685,7 +706,7 @@ def _detail(name: str, text: str, step: dict, changes: list[Change], commands: l
 
 def run_agent(
     llm,
-    workspace: Workspace,
+    workspace: Workspace | None,
     messages: list[dict],
     model: str | None = None,
     runner: CommandRunner | None = None,
@@ -696,6 +717,7 @@ def run_agent(
     carried: list[dict] | None = None,
     pilot: Autopilot | None = None,
     merger: Merger | None = None,
+    browser: Browser | None = None,
 ) -> Generator[tuple[str, object], None, None]:
     """Yields ("token", text), ("step", step), ("progress", news) and at the end ("done", {answer, steps, changes, commands, git_actions, stopped, carry}).
 
@@ -704,6 +726,7 @@ def run_agent(
     Text before a step is the model thinking aloud and not part of the answer. What it writes as thinking (see effort) is only for itself.
     carry: when the turn has to wait for the user, what it had read (else None). Give it to the next turn as carried.
     pilot: with Full Autonomy. It does and saves the changes and git actions itself, so they are not in the result.
+    browser: this turn looks at websites. Then it has no folder and no other tools.
     signal: when the user stops the turn, it still ends with "done", with "stopped" set and everything it did so far.
     """
     signal = signal or StopSignal()
@@ -711,6 +734,9 @@ def run_agent(
         runner.stop = signal
     if git:
         git.stop = signal
+    if browser:
+        browser.stop = signal
+        workspace = runner = git = github = pilot = merger = None
     if merger:
         merger.choose = lambda: local_review.choose(llm, merger.chosen, model or getattr(llm, "model", ""), effort, signal)
     context = llm.settings.ollama_num_ctx
@@ -720,6 +746,8 @@ def run_agent(
     tools = [*TOOLS, *([RUN_COMMAND] if runner else []), *(GIT_TOOLS if git else []), *(GITHUB_TOOLS if github else [])]
     if pilot:
         tools = _for_autonomy(tools)
+    if browser:
+        tools = BROWSER_TOOLS
     most_steps, most_commands = (AUTO_STEPS, AUTO_COMMANDS) if pilot else (MAX_STEPS, MAX_COMMANDS)
     budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
     steps: list[dict] = []
@@ -795,7 +823,7 @@ def run_agent(
                         _listen(tell, runner, merger)
                         try:
                             ran = len(commands)
-                            text, step = _run_tool(workspace, name, raw, proposed, runner, commands, git, github, git_actions, pilot, most_commands, merger)
+                            text, step = _run_tool(workspace, name, raw, proposed, runner, commands, git, github, git_actions, pilot, most_commands, merger, browser)
                             if detail := _detail(name, text, step, pilot.written if step.get("auto") else proposed, commands[ran:]):
                                 tell(detail)
                         finally:
@@ -809,6 +837,8 @@ def run_agent(
                     text, step = yield from _live(work, signal, finish=name in _ACTS)
                     yield "step", step
                     signal.check()
+                    if browser and browser.handoff:
+                        stop = "user"
                     if step["ok"] and name in _CHANGE_THE_MERGE:
                         failed = {key for key in failed if not key.startswith('["gh_merge_pr"')}
                     if not step["ok"]:
@@ -830,6 +860,11 @@ def run_agent(
                 messages.append({"role": "user", "content": _WAIT})
             elif stop == "git":
                 messages.append({"role": "user", "content": _WAIT_GIT})
+            elif stop == "user":
+                if not browser.found:  # nothing to tell yet, so the model is not needed to say this
+                    content = browser.handoff
+                    break
+                messages.append({"role": "user", "content": _WAIT_USER.format(text=browser.handoff)})
             elif stop:
                 why, summary = (text.format(steps=most_steps) for text in _STOPS[stop])
                 messages.append({"role": "user", "content": _FINISH.format(why=why)})

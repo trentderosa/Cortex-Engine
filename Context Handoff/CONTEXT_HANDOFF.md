@@ -957,6 +957,27 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 - **Checked:** `scripts/live_desktop_check.py` (new, about 45 s, no model): 23 of 23 with the real VM. In a real browser: clicking, typing, scrolling, Paste, Larger, Stop.
 - **Next (slice 2):** JMU Canvas and MyMadison. Not tried yet: signing in to JMU with Duo in this browser. The agent has no tool for the desktop; giving it one needs Trent's rules about what it may do while signed in.
 
+## 0.31 Phase 3, slice 2: the agent reads websites in the desktop's Chromium (2026-12-29, branch `feat/browser-tools`)
+
+**What it is:** "Check my JMU Canvas dashboard for recent grades, announcements, and due dates" in any signed-in chat of Local Cortex. The Desktop pane opens by itself, each step shows live, and Stop ends it.
+- **Six tools, only for reading:** `browser_status`, `browser_open_url`, `browser_snapshot`, `browser_click`, `browser_scroll`, `browser_back`. Each step returns the new page, so the model needs fewer calls.
+- **A turn of its own** (`core/local_browser.py`, `_open_browser` in `api.py`): `wants_browser` decides from the message: it must point at a website or at Canvas/MyMadison, not only mention one. The chat goes on in the browser after that, except for messages about the user's own files and texts. In a project with a folder, messages about code stay with the coding agent.
+  The browser turn has no files, memory, folder, commands or GitHub, also with Full Autonomy. Its answers don't become project memory, and the coding agent sees them marked as information from websites.
+- **Where it may go** (`desktop/browser_rules.py`, used by the app and again in the VM): only http(s) and public addresses, also not through odd spellings or a public name that leads home. After it has read a page: only the pages' own links,
+  websites whose address the user wrote, those it chose before, and the front pages of a few known ones (`_KNOWN`). So a page can't make it write what it knows into the address of any other website; which of a page's links it follows is all a page can learn.
+  Chromium itself blocks the home network too, also when the user browses (`policies.json`): a proxy script, the local-network policies (which look at the address that is really reached), and no WebRTC past the proxy. Devices at home with a public IPv6 address count as public.
+- **What it may click:** links (opened by their address, so no script of the page runs), tabs, and what opens a menu or section. Never form fields, submit buttons, other buttons, names or addresses that act (submit, send, delete, drop, sign out ...), or downloads.
+  The element is judged again at the click, together with the button, link or label around it, and not clicked if something covers it.
+  Questions of a page (`confirm`) are dismissed only while the agent reads; at other times they wait for the user.
+- **Control of Chromium:** `cortex-driver` in the VM holds Chromium's debugging pipe and takes requests over a socket file. Nothing listens on a network, and the driver has no request for typing.
+- **Sign-in pages** (JMU's MyLogin, Okta, Duo and others): the turn ends at once and asks the user to sign in on the Desktop pane and reply "ready". The page's text is not read. A stopped desktop is explained, never started.
+- **Limits:** because of the pipe, websites can see that Chromium is under automation (`navigator.webdriver`). JMU's sign-in page opens normally, but others, such as Google's, may refuse a sign-in. Don't hide it. Embedded pages of other websites and PDFs are not read.
+  Menus built from checkboxes (Wikipedia) can't be opened. MyMadison's pages may use `javascript:` links, which are refused: check that once Trent is signed in.
+- **Checked:** `scripts/live_browser_check.py` (new, about 2 minutes, with the model; `--no-model` is faster) passed with the real VM, among it a listener on this Mac that no page could reach. `qwen4:35b-a3b` got every fact right on a simulated Canvas with a hostile
+  announcement, which it reported. **Not tried: Canvas and MyMadison after a real sign-in.**
+- **After this update** a running desktop has to be stopped and started once; the image is built again and the logins stay.
+- **Next (slice 3 ideas):** what Canvas and MyMadison show after a real sign-in; PDFs (syllabus); reading several courses faster.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -1017,6 +1038,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 
 ## Changelog (newest first)
 
+- **2026-12-29 (ao)**: Phase 3, slice 2: read-only browser tools for the agent in the desktop VM. Suite **2,633 passed** (SQLite; Postgres in CI). See section 0.31.
 - **2026-12-29 (an)**: Phase 3, slice 1: the Linux desktop in Local Cortex. Suite **2,311 passed** (SQLite; Postgres in CI). See section 0.30.
 - **2026-12-29 (am)**: icon in the browser tab, links stay whole, C and Java tests before a merge without CI. Suite **2,257 passed** (SQLite; Postgres in CI). See section 0.29.
 - **2026-12-29 (al)**: sandboxes for C and Java, and Create New Repo. Suite **2,217 passed** (SQLite; Postgres in CI). See section 0.28.

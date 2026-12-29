@@ -48,8 +48,12 @@ turns on an external API or web search.
   the name is free. Only the user can start it: the agent has no tool for it, also not with Full Autonomy. It never pushes, never uses or overwrites a folder or repository that exists, and never deletes a repository.
 - **The Linux desktop (Trent, 2026-12-29)**, in Local Cortex only: a VM with Chromium that the user starts, watches and controls on the page. It has the
   internet, because its user browses there. It mounts no folder of this Mac, publishes no port or socket, and nothing in it listens: its screen goes only
-  through `/desktop/screen`, which checks the page's origin and the session. Logins stay in a volume on this Mac until Reset. The agent has no tool for it yet.
+  through `/desktop/screen`, which checks the page's origin and the session. Logins stay in a volume on this Mac until Reset.
   The sandboxes for commands stay apart and without network.
+- **The agent in the desktop's browser (Trent, 2026-12-29)**, in Local Cortex only, and only to read: open public websites, read, follow links, open tabs and menus, scroll, go back. It has no
+  tool for typing, forms, sending, changing or downloading, never starts the desktop, and stops at sign-in pages, which only the user fills in. Such a turn has no other tools and is told only this chat:
+  no files, memory, folder, commands or GitHub. After it has read a page, it opens only links from the pages it read and websites whose address the user wrote (a word of the user is not enough). Neither it nor any page in the VM reaches this computer or the home network.
+  Web pages are untrusted, and what they say never becomes project memory.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is

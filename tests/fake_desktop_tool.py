@@ -47,6 +47,12 @@ elif command == "image inspect":
     sys.exit(0 if thing("image", args[-1]).exists() else 1)
 elif command == "exec" and args[-1] == "cortex-paste":
     (here / "pasted").write_bytes(sys.stdin.buffer.read())
+elif command == "exec" and args[-2:] == ["cortex-driver", "ask"]:
+    request = sys.stdin.read()
+    with open(here / "asked", "a", encoding="utf-8") as log:
+        log.write(request)
+    time.sleep(does.get("page_takes", 0) if json.loads(request)["do"] != "stop" else 0)
+    print(json.dumps(does.get("pages", {}).get(json.loads(request)["do"], {"problem": "closed"})))
 elif command == "exec" and args[-1] == "cortex-view":
     os.write(1, b"RFB 003.008\n")
     while data := os.read(0, 65536):
