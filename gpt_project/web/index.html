@@ -968,7 +968,18 @@
               <button id="attachFolderBtn" class="auth-secondary" type="button">Attach</button>
               <button id="detachFolderBtn" class="auth-secondary" type="button">Detach</button>
             </div>
-            <div id="localFolderStatus" class="project-instructions-status" role="status"></div>
+            <div id="localFolderStatus" class="project-instructions-status" style="overflow-wrap:anywhere;" role="status"></div>
+            <div id="newRepoSection" class="project-block" style="display:none;">
+              <label id="newRepoText" for="newRepoInput" class="local-folder-path"></label>
+              <input id="newRepoInput" class="workspace-input" type="text" maxlength="50" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="my-project">
+              <ul id="newRepoPlan" class="sandbox-packages"></ul>
+              <div class="workspace-row">
+                <button id="planRepoBtn" class="auth-secondary" type="button">Create new repo</button>
+                <button id="createRepoBtn" class="auth-secondary" type="button">Create it</button>
+                <button id="cancelRepoBtn" class="auth-secondary" type="button">Cancel</button>
+              </div>
+              <div id="newRepoStatus" class="project-instructions-status" style="overflow-wrap:anywhere;" role="status"></div>
+            </div>
             <div id="sandboxSection" class="project-block" style="display:none;">
               <div id="sandboxText" class="local-folder-path"></div>
               <ul id="sandboxPackages" class="sandbox-packages"></ul>
@@ -1251,6 +1262,11 @@
         localFolderStatusEl.textContent = "";
         sandboxPlan = null;
         sandboxStatusEl.textContent = "";
+        newRepoPlan = null;
+        newRepoInputEl.value = "";
+        document.getElementById("newRepoStatus").textContent = "";
+        localFolderStatusEl.textContent = newRepoNews.get(shownFolderProjectId) || "";
+        newRepoNews.delete(shownFolderProjectId);
         githubStatusEl.textContent = "";
         reviewerStatusEl.textContent = "";
         document.getElementById("autonomyStatus").textContent = "";
@@ -1262,10 +1278,82 @@
       document.getElementById("detachFolderBtn").style.display = folder ? "" : "none";
       document.getElementById("attachFolderBtn").textContent = folder ? "Change folder" : "Attach";
       localFolderInputEl.placeholder = folder ? "Path of another folder" : "~/code/my-project";
+      renderNewRepo(available && !folder);
       renderSandbox(folder);
       renderGithub(folder);
       renderAutonomy(folder);
     }
+
+    // The first click only looks, and shows exactly what the second one makes.
+    const newRepoInputEl = document.getElementById("newRepoInput");
+    const newRepoNews = new Map(); // by project: how it ended while the user looked at another one
+    let newRepoPlan = null;
+    let newRepoBusy = false;
+
+    function renderNewRepo(visible) {
+      const show = (id, shown) => { document.getElementById(id).style.display = shown ? "" : "none"; };
+      show("newRepoSection", visible);
+      document.getElementById("newRepoText").textContent = newRepoPlan ? "This will be made:" : "Or start a new project, with a private GitHub repository and a folder in ~/code:";
+      const list = document.getElementById("newRepoPlan");
+      list.innerHTML = "";
+      const rows = newRepoPlan ? [
+        `Private repository on GitHub: ${newRepoPlan.repo}`,
+        "GitHub adds a README as the first commit.",
+        `Folder: ${newRepoPlan.path}`,
+        "Both are attached to this project, with GitHub connected.",
+      ] : [];
+      for (const row of rows) {
+        const item = document.createElement("li");
+        item.textContent = showHidden(row);
+        list.appendChild(item);
+      }
+      show("newRepoInput", !newRepoPlan);
+      show("planRepoBtn", !newRepoPlan);
+      show("createRepoBtn", !!newRepoPlan);
+      show("cancelRepoBtn", !!newRepoPlan);
+      for (const id of ["newRepoInput", "planRepoBtn", "createRepoBtn", "cancelRepoBtn"]) document.getElementById(id).disabled = newRepoBusy;
+    }
+
+    async function useNewRepo(create) {
+      const projectId = activeProjectId;
+      if (newRepoBusy || !projectId || shownFolderProjectId !== projectId || (create && !newRepoPlan)) return;
+      const statusEl = document.getElementById("newRepoStatus");
+      const body = create ? newRepoPlan : { name: newRepoInputEl.value };
+      const render = () => renderLocalFolder(projects.find(p => p.id === activeProjectId));
+      let status = "", made = "";
+      newRepoBusy = true;
+      statusEl.textContent = create ? "Creating it\u2026" : "Checking the name\u2026";
+      render();
+      try {
+        const res = await apiFetch(`/workspaces/${projectId}/new-repository${create ? "" : "/plan"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+        if (create) {
+          projects = projects.map(p => (p.id === projectId ? { ...p, local_folder: data.local_folder } : p));
+          made = data.problem || `Created and attached: https://github.com/${body.repo}`;
+        }
+        if (activeProjectId === projectId) newRepoPlan = create ? null : data;
+      } catch (err) {
+        if (activeProjectId === projectId) newRepoPlan = null;
+        status = err.message;
+      }
+      newRepoBusy = false;
+      render();
+      renderWorkspaceIndicators();
+      if (activeProjectId !== projectId) {
+        if (create) newRepoNews.set(projectId, made || status);
+        return;
+      }
+      statusEl.textContent = status;
+      if (made) localFolderStatusEl.textContent = made; // the section for new ones is gone now
+    }
+
+    document.getElementById("planRepoBtn").addEventListener("click", () => useNewRepo(false));
+    document.getElementById("createRepoBtn").addEventListener("click", () => useNewRepo(true));
+    document.getElementById("cancelRepoBtn").addEventListener("click", () => {
+      newRepoPlan = null;
+      renderLocalFolder(projects.find(p => p.id === activeProjectId));
+    });
 
     // The server refuses it unless it runs on this computer. It asks before every step whether this is still on.
     const autonomyToggleEl = document.getElementById("autonomyToggle");
@@ -1391,7 +1479,7 @@
       show("sandboxSection", !!folder);
       const packages = sandboxPlan?.packages;
       document.getElementById("sandboxText").textContent = packages
-        ? "These packages will be downloaded from the public Python and npm registries. Your code is not sent."
+        ? "This will be downloaded from the public Python, npm, Docker and Maven registries, as far as it is not here yet. Your code is not sent."
         : folder?.sandbox
           ? "Sandbox: ready. Commands run in a small Linux VM without internet, on a copy of the folder."
           : "Sandbox: not set up. It lets Cortex run this project's tests in a small Linux VM, on a copy of the folder.";
@@ -1400,6 +1488,7 @@
       const rows = packages ? [
         ...packages.python.map(name => "Python: " + name),
         ...packages.node.map(name => "npm: " + name),
+        ...packages.tools,
         ...packages.left_out.map(name => "Left out: " + name),
       ] : [];
       for (const row of rows) {

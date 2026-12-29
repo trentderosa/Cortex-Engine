@@ -65,6 +65,7 @@ from .core.local_commands import Command, CommandRunner, show
 from .core.local_git import GitError, find_repo
 from .core.local_github import GitHub, look_up, repo_name
 from .core.local_merge import Merger
+from .core import new_repo
 from .core.local_review import own_messages, request_text
 from .core.local_store import LocalStore
 from .core.local_workspace import Workspace, WorkspaceError, resolve_root
@@ -2700,6 +2701,58 @@ def detach_local_folder(workspace_id: str, request: Request) -> dict:
     _local_store().set_autonomy(workspace_id)
     _remove_sandbox(workspace_id)
     return {"local_folder": None}
+
+
+class NewRepoPlanRequest(BaseModel):
+    name: str = Field(max_length=200)
+
+
+class NewRepoRequest(BaseModel):
+    """What the card showed. It has to be the same as what would be done now."""
+
+    name: str = Field(max_length=200)
+    path: str = Field(max_length=1000)
+    repo: str = Field(max_length=200)
+    account: str = Field(max_length=100)
+
+
+def _without_folder(workspace_id: str) -> None:
+    if _local_store().get_folder(workspace_id):
+        raise HTTPException(status_code=409, detail="This project already has a folder. Detach it first, or make a new project.")
+
+
+@app.post("/workspaces/{workspace_id}/new-repository/plan", dependencies=[Depends(_check_local_request)])
+def plan_new_repository(workspace_id: str, body: NewRepoPlanRequest, request: Request) -> dict:
+    """What Create New Repo would make, for its card. Nothing is made by asking."""
+    _own_local_project(workspace_id, request)
+    _without_folder(workspace_id)
+    try:
+        return new_repo.plan(body.name.strip())
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/workspaces/{workspace_id}/new-repository", dependencies=[Depends(_check_local_request)])
+def create_new_repository(workspace_id: str, body: NewRepoRequest, request: Request) -> dict:
+    """After the click on the card: a private repository on GitHub, its folder in ~/code, and both attached to this project."""
+    _own_local_project(workspace_id, request)
+    if not using_git.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail=GIT_BUSY)
+    try:
+        _without_folder(workspace_id)
+        made = new_repo.create(body.model_dump())
+        store = _local_store()
+        with _running_lock:  # so that the project isn't deleted in between
+            if not storage.get_workspace(workspace_id) or store.get_folder(workspace_id):
+                raise WorkspaceError(f"The project changed meanwhile, so {made['path']} was made but not attached.")
+            root = str(resolve_root(made["path"]))
+            store.set_folder(workspace_id, root)
+            store.set_github(workspace_id, root, made["connection"])
+    except WorkspaceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        using_git.release()
+    return {"local_folder": _describe_local_folder(workspace_id), "problem": made["problem"]}
 
 
 class AutonomyRequest(BaseModel):

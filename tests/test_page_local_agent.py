@@ -396,3 +396,11 @@ def test_the_switch_shows_what_the_server_says(agent_page, folder):
     assert page.run(AUTONOMY) == ["", True, ""]
     page.run("byId('detachFolderBtn').click()")
     assert page.run(AUTONOMY) == ["none", False, "none"]
+
+
+def test_the_tools_for_c_and_java_are_shown_before_they_are_downloaded(agent_page, folder, tool):  # noqa: F811
+    (folder / "list.c").write_text("int x;\n")
+    (folder / "Cart.java").write_text("class Cart {}\n")
+    agent_page.run("byId('showSandboxBtn').click()")
+    shown = agent_page.run("byId('sandboxPackages').children.map(li => li.textContent)")
+    assert shown[-2] == "C: gcc and make" and shown[-1].startswith("Java: OpenJDK 21 and JUnit") and tool.calls == []

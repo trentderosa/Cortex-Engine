@@ -971,3 +971,13 @@ def test_a_demo_script_that_was_asked_for_can_be_proposed_and_approved(local, ow
     assert change["path"] == "examples/demo.py" and not (folder / "examples").exists()
     assert local.post(f"/workspaces/{project}/changes/{change['id']}/approve", headers=owner.headers).status_code == 200
     assert (folder / "examples/demo.py").read_text() == "print('hello')\n"
+
+
+@pytest.mark.parametrize("autonomous", [False, True])
+def test_the_agent_knows_how_to_test_c_and_java(autonomous):
+    def system(can_run):
+        return local_agent.build_messages("q", [], "lab", "", [], None, can_run=can_run, autonomous=autonomous)[0]["content"]
+
+    for part in ("-Wall -Wextra -g -fsanitize=address,undefined", "/deps/java/junit.jar execute", "--fail-if-no-tests", "in one command"):
+        assert part in system(True) and part not in system(False)
+    assert "{compiled}" not in system(True)

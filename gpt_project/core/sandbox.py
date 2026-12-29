@@ -20,11 +20,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .dependencies import Dependencies
+from .dependencies import JUNIT_JAR, JUNIT_SHA256, JUNIT_VERSION, Dependencies
 from .stop_signal import StopSignal
 
-IMAGES = {"python": "docker.io/library/python:3.12-slim", "node": "docker.io/library/node:22-slim"}
-NODE_COMMANDS = {"node", "npm", "npx", "yarn", "pnpm", "corepack", "tsc", "tsx", "ts-node", "jest", "vitest", "mocha", "eslint", "prettier"}
+IMAGES = {
+    "python": "docker.io/library/python:3.12-slim",
+    "node": "docker.io/library/node:22-slim",
+    "c": "docker.io/library/gcc:14",  # with make and the address, leak and undefined behaviour sanitizers
+    "java": "docker.io/library/eclipse-temurin:21-jdk",
+}
+# Which image a command needs. Everything else runs in the one for Python.
+COMMANDS = {
+    "node": {"node", "npm", "npx", "yarn", "pnpm", "corepack", "tsc", "tsx", "ts-node", "jest", "vitest", "mocha", "eslint", "prettier"},
+    "c": {"gcc", "cc", "c99", "c89", "cpp", "g++", "c++", "make", "gmake", "ld", "as", "ar", "nm", "objdump", "readelf", "gcov"},
+    "java": {"java", "javac", "jar", "javadoc", "javap", "jdeps", "jshell"},
+}
+_WORKS = {  # what has to succeed after the setup
+    "python": ["python", "--version"], "node": ["node", "--version"], "c": ["gcc", "--version"], "java": ["java", "-jar", JUNIT_JAR, "--version"],
+}  # fmt: skip
+_TITLES = {"python": "Python", "node": "Node", "c": "C", "java": "Java"}
 _SHELLS = {"sh", "bash", "dash"}
 _BEFORE_COMMAND = {"env", "exec", "command", "time", "nice", "nohup", "timeout", "if", "then", "else", "elif", "while", "until", "do", "!", "{", "("}
 _WITH_VALUE = {"env": {"-u", "--unset", "-C", "--chdir"}, "timeout": {"-k", "--kill-after", "-s", "--signal"}, "nice": {"-n", "--adjustment"}}
@@ -45,9 +59,10 @@ _RUN = (
 )
 _ENV = {
     "HOME": "/tmp",
-    "PATH": "/deps/python/bin:/deps/node/node_modules/.bin:/usr/local/bin:/usr/bin:/bin",
+    "PATH": "/deps/python/bin:/deps/node/node_modules/.bin:/opt/java/openjdk/bin:/usr/local/bin:/usr/bin:/bin",
     "PYTHONPATH": "/workspace:/workspace/src:/deps/python",
     "PYTHONDONTWRITEBYTECODE": "1",
+    "CLASSPATH": f".:{JUNIT_JAR}",  # Java's own default, and JUnit
     "CI": "1",  # so that test runners don't wait for keys
 }
 
@@ -70,8 +85,10 @@ def find_container_cli() -> str | None:
     return shutil.which("container") or next((path for path in usual if os.access(path, os.X_OK)), None)
 
 
-def needs_node(argv: list[str], depth: int = 3) -> bool:
-    """Whether a command runs a Node tool, also behind env, timeout or sh -c. It only picks the image: the limits are the same for both."""
+def language(argv: list[str], depth: int = 3) -> str | None:
+    """The kind of image that a command needs, also behind env, timeout or sh -c: the first tool that is in COMMANDS decides. None: any.
+
+    It only picks the image: the limits are the same for all of them."""
     words = list(argv)
     while words:
         word = words.pop(0)
@@ -84,7 +101,7 @@ def needs_node(argv: list[str], depth: int = 3) -> bool:
                 if name == "env" and (option == "--split-string" or option.startswith(("-S", "--split-string="))):
                     text = option[2:] if option.startswith("-S") else option.partition("=")[2]
                     rest = [text] if text else words[:1]
-                    return depth > 0 and any(needs_node(part, depth - 1) for part in _simple_commands(" ".join(rest)))
+                    return _first_language(" ".join(rest), depth)
                 if option in _WITH_VALUE.get(name, ()):
                     words = words[1:]
             if name == "timeout":
@@ -95,12 +112,16 @@ def needs_node(argv: list[str], depth: int = 3) -> bool:
                 option = words.pop(0)
                 if not option.startswith("--") and "c" in option:
                     script = next((w for w in words if not w.startswith("-")), "")
-                    return depth > 0 and any(needs_node(part, depth - 1) for part in _simple_commands(script))
+                    return _first_language(script, depth)
                 if not option.startswith("--") and option.endswith("o"):
                     words = words[1:]  # as in -euo pipefail
-            return False  # a script file
-        return name in NODE_COMMANDS or "node_modules/.bin/" in word
-    return False
+            return None  # a script file
+        return "node" if "node_modules/.bin/" in word else next((kind for kind, names in COMMANDS.items() if name in names), None)
+    return None
+
+
+def _first_language(script: str, depth: int) -> str | None:
+    return next((kind for part in _simple_commands(script) if (kind := language(part, depth - 1))), None) if depth > 0 else None
 
 
 def _simple_commands(script: str) -> list[list[str]]:
@@ -132,9 +153,14 @@ class Sandbox:
         stop: raises Stopped, with the VM gone, when the user stops the turn. on_output: gets the end of the output while the command runs.
         """
         seconds = max(1, min(int(seconds), MAX_SECONDS))
-        image = IMAGES["node" if needs_node(argv) else "python"]
+        kind = language(argv) or "python"
+        image = IMAGES[kind]
         self._start_service()
         if not self._has_image(image):  # otherwise it would be downloaded now
+            if kind in ("c", "java"):  # a project often gets its first such file only after the setup
+                raise SandboxError(
+                    f"The sandbox has no {_TITLES[kind]} tools yet. Once the project's folder has a {_TITLES[kind]} file, the user can add them with Update sandbox in the project panel."
+                )
             raise SandboxError("The sandbox is not set up yet. Use Set up sandbox in the project panel.")
         if volume and self._call(["volume", "inspect", volume]).returncode:  # a run would silently make an empty one
             raise SandboxError("The sandbox's packages are gone. Use Update sandbox in the project panel.")
@@ -160,16 +186,17 @@ class Sandbox:
         for kind in wanted.kinds:
             if not self._has_image(IMAGES[kind]):
                 pull = ["image", "pull", "--progress", "none", IMAGES[kind]]
-                self._must(pull, f"The {kind} image could not be downloaded", SETUP_SECONDS)
+                self._must(pull, f"The {_TITLES[kind]} image could not be downloaded", SETUP_SECONDS)
         volume = NAME + uuid.uuid4().hex[:12]
         create = ["volume", "create", "--label", f"{OWNER_LABEL}={owner}", "-s", "10G", volume]
         self._must(create, "The sandbox's storage could not be created")
         try:
             for kind in wanted.kinds:
-                self._install(kind, wanted, volume)
+                if kind != "c":  # everything is in its image
+                    self._install(kind, wanted, volume)
             with tempfile.TemporaryDirectory(prefix="cortex-check-") as empty:
                 for kind in wanted.kinds:
-                    if self.run(Path(empty).resolve(), [kind, "--version"], 20, volume).exit_code:
+                    if self.run(Path(empty).resolve(), _WORKS[kind], 20, volume).exit_code:
                         raise SandboxError("The sandbox was installed but does not start.")
             return volume
         except BaseException:
@@ -180,13 +207,20 @@ class Sandbox:
             raise
 
     def _install(self, kind: str, wanted: Dependencies, volume: str) -> None:
-        # No code from a package runs here: Python packages must be ready-made wheels, and npm's install scripts are off.
+        # No code from a package runs here: Python packages must be ready-made wheels, npm's install scripts are off, and JUnit is one known file.
         if kind == "python":
             files = {"requirements.txt": "\n".join(wanted.python) + "\n"}
             script = (  # pip unpacks into TMPDIR and empties it itself; on the volume there is room for large packages
                 f"mkdir -p /deps/python /deps/tmp && TMPDIR=/deps/tmp timeout -k 5 {SETUP_SECONDS} pip install --no-input --no-cache-dir"
                 " --disable-pip-version-check --root-user-action ignore --progress-bar off --only-binary=:all:"
                 " --target /deps/python -r /manifest/requirements.txt"
+            )
+        elif kind == "java":
+            files = {"junit.sha256": f"{JUNIT_SHA256}  {JUNIT_JAR}\n"}
+            address = "https://repo1.maven.org/maven2/org/junit/platform/junit-platform-console-standalone"
+            script = (
+                f"mkdir -p {JUNIT_JAR.rpartition('/')[0]} && timeout -k 5 {SETUP_SECONDS} curl --fail --silent --show-error --proto =https"
+                f" --output {JUNIT_JAR} {address}/{JUNIT_VERSION}/junit-platform-console-standalone-{JUNIT_VERSION}.jar && sha256sum --check /manifest/junit.sha256"
             )
         else:
             files = {"package.json": json.dumps(wanted.package_json)}

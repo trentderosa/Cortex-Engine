@@ -1,4 +1,5 @@
 """The sandbox for commands: what is copied and installed, how it is started, and its endpoints. The real VM is checked by scripts/live_sandbox_check.py."""
+import hashlib
 import json
 import os
 import sys
@@ -81,7 +82,9 @@ def test_a_command_runs_with_every_limit(tool, tmp_path, monkeypatch):
     assert not any("OPENAI_API_KEY" in call["env"] for call in tool._lines("calls"))
 
 
-@pytest.mark.parametrize("command, kind", [("npm", "node"), ("node", "node"), ("pytest", "python"), ("ls", "python")])
+@pytest.mark.parametrize("command, kind", [("npm", "node"), ("node", "node"), ("pytest", "python"), ("ls", "python"), ("ruff", "python"),
+    ("gcc", "c"), ("cc", "c"), ("g++", "c"), ("make", "c"), ("/usr/bin/make", "c"), ("ar", "c"), ("java", "java"), ("javac", "java"), ("jar", "java"),
+])  # fmt: skip
 def test_the_image_fits_the_command(tool, tmp_path, command, kind):
     Sandbox().run(tmp_path, [command], 5)
     assert sb.IMAGES[kind] in tool.runs[0]
@@ -99,9 +102,25 @@ def test_a_node_tool_behind_another_command_gets_node(tool, tmp_path, argv):
     assert values(tool.runs[0], "--network") == ["none"] and "--read-only" in tool.runs[0] and values(tool.runs[0], "--cap-drop") == ["ALL"]
 
 
+@pytest.mark.parametrize("kind, argv", [
+    ("c", ["env", "CC=clang", "make", "test"]), ("c", ["bash", "-c", "make && ./list_test"]), ("c", ["sh", "-c", "cd lab1 && gcc -Wall -Wextra -fsanitize=address,undefined *.c && ./a.out"]),
+    ("c", ["timeout", "30", "make"]), ("c", ["env", "X=1", "bash", "-c", "exec make -j4"]), ("c", ["bash", "-c", "if make; then ./t; fi"]), ("c", ["env", "-S", "A=1 gcc a.c"]),
+    ("c", ["sh", "-c", "mkdir -p /tmp/o\ncc -o /tmp/o/t t.c"]), ("c", ["bash", "-c", "bash -c 'make test'"]), ("c", ["nice", "-n", "5", "make"]),
+    ("java", ["sh", "-c", "javac -d /tmp/out $(find . -name '*.java') && java -cp /tmp/out Main"]), ("java", ["env", "JAVA_OPTS=-Xmx1g", "java", "Main.java"]),
+    ("java", ["bash", "-lc", "set -e; javac A.java; java A"]), ("java", ["timeout", "-k", "5", "30", "java", "-jar", "/deps/java/junit.jar", "execute"]), ("java", ["/opt/java/openjdk/bin/javac", "A.java"]),
+])  # fmt: skip
+def test_c_and_java_tools_behind_another_command_get_their_image(tool, tmp_path, kind, argv):
+    """The image is the only difference: every limit stays."""
+    Sandbox().run(tmp_path, argv, 5)
+    Sandbox().run(tmp_path, ["pytest"], 5)
+    ours, usual = ([part for part in run[: run.index("sh")] if not part.startswith(sb.NAME)] for run in tool.runs)
+    assert ours == [*usual[:-1], sb.IMAGES[kind]] and usual[-1] == sb.IMAGES["python"] and tool.runs[0][-len(argv) :] == argv
+    assert values(ours, "--network") == ["none"] and "--read-only" in ours and values(ours, "--cap-drop") == ["ALL"] and values(ours, "--memory") == ["4g"]
+
+
 @pytest.mark.parametrize("argv", [
     ["env", "A=node", "pytest"], ["bash", "-c", "pytest -q"], ["bash", "-c", "echo npm test"], ["bash", "-c", "grep node a.txt"], ["bash", "run.sh", "npm"], ["env"], ["bash"],
-    ["python", "-c", "npm"], ["bash", "-c", "echo 'npm"], ["bash", "-c"], ["timeout"], ["env", "-S"], ["ls", "node"], ["bash", "-c", "bash -c \"bash -c 'bash -c \\\"npm\\\"'\""],
+    ["python", "-c", "npm"], ["bash", "-c", "echo 'npm"], ["bash", "-c"], ["timeout"], ["env", "-S"], ["ls", "node"], ["echo", "make"], ["bash", "-c", "grep -r javac ."], ["env", "CC=gcc", "pytest"], ["cat", "Makefile"], ["bash", "-c", "bash -c \"bash -c 'bash -c \\\"npm\\\"'\""],
 ])  # fmt: skip
 def test_the_word_alone_is_not_enough(tool, tmp_path, argv):
     Sandbox().run(tmp_path, argv, 5)
@@ -329,6 +348,45 @@ def test_setup_installs_without_running_package_code_and_sees_only_the_list(tool
     assert tool.seen[0] == {"requirements.txt": "six\n"} and set(tool.seen[1]) == {"package.json", "package-lock.json"}
     assert len(checks) == 2 and all(values(c, "--network") == ["none"] for c in checks)
     assert volume.startswith(sb.NAME) and not [c for c in tool.calls if c[:2] == ["volume", "delete"]]
+
+
+def test_c_and_java_files_ask_for_their_tools(tmp_path):
+    plain = packages(tmp_path / "a", {"app.py": "x"})
+    assert plain.kinds == ["python"] and plain.describe()["tools"] == []
+    # As it was before there were C and Java, or every sandbox would count as outdated.
+    assert plain.fingerprint == hashlib.sha256(json.dumps([["pytest", "ruff"], {}, None]).encode()).hexdigest()
+    c = packages(tmp_path / "b", {"lab/list.c": "int x;", "Makefile": "all:\n"})
+    assert c.kinds == ["python", "c"] and c.describe()["tools"] == ["C: gcc and make"]
+    java = packages(tmp_path / "c", {"src/shop/Cart.java": "class Cart {}"})
+    assert java.kinds == ["python", "java"] and "JUnit" in java.describe()["tools"][0]
+    both = packages(tmp_path / "d", {"a.C": "", "B.JAVA": ""})
+    assert both.kinds == ["python", "c", "java"] and len({d.fingerprint for d in (plain, c, java, both)}) == 4
+    assert packages(tmp_path / "e", {"Makefile": "all:\n", "node_modules/x/a.c": "", "ios/x.h": ""}).kinds == ["python"]
+
+
+def test_the_setup_for_c_and_java_gets_only_the_images_and_one_known_file(tool):
+    tool.does(fails=["image inspect"])
+    with pytest.raises(SandboxError, match="no C tools yet"):  # because this stand-in never has an image
+        Sandbox().set_up(Dependencies(c=True, java=True), "me")
+    assert [c[-1] for c in tool.calls if c[:2] == ["image", "pull"]] == [sb.IMAGES["c"], sb.IMAGES["java"]]
+    (install,) = tool.runs
+    script = install[install.index("-c") + 1]
+    assert "https://repo1.maven.org/maven2/org/junit/" in script and "&& sha256sum --check /manifest/junit.sha256" in script and "--proto =https" in script
+    assert tool.seen == [{"junit.sha256": f"{sb.JUNIT_SHA256}  {sb.JUNIT_JAR}\n"}], "nothing of the project"
+
+
+def test_each_language_has_to_work_after_the_setup(tool):
+    Sandbox().set_up(Dependencies(python=["six"], c=True, java=True), "me")
+    checks = [run[-len(command) :] for run, command in zip(tool.runs[2:], [["python", "--version"], ["gcc", "--version"], ["java", "-jar", sb.JUNIT_JAR, "--version"]])]
+    assert checks == [["python", "--version"], ["gcc", "--version"], ["java", "-jar", sb.JUNIT_JAR, "--version"]] and len(tool.runs) == 5
+
+
+@pytest.mark.parametrize("argv, said", [(["make"], "no C tools yet.*Update sandbox"), (["javac", "A.java"], "no Java tools yet.*Update sandbox"), (["pytest"], "not set up yet")])
+def test_missing_tools_are_never_downloaded_by_a_command(tool, tmp_path, argv, said):
+    tool.does(fails=["image inspect"])
+    with pytest.raises(SandboxError, match=said):
+        Sandbox().run(tmp_path, argv, 5)
+    assert tool.runs == [] and not [c for c in tool.calls if c[:2] == ["image", "pull"]]
 
 
 def test_a_failed_setup_explains_and_leaves_no_volume(tool):
