@@ -872,6 +872,27 @@ on my pull request" now ends at the tested proposal, until the user asks to comm
 **Compare new changes with `--runs 3 --effort high --compare eval_results/2026-12-29_123015`.**
 The tasks are at the ceiling again, so harder ones are needed before the next tuning.
 
+## 0.26 Two models as the reviewer: qwen4 and gemma4 (2026-12-29, branch `feat/compare-reviewer-models`)
+
+`scripts/compare_reviewers.py MODEL MODEL [--runs N]` gives the app's own review (`core/local_review.py`) 9 pairs of changes: a good one with thorough tests, and the same with one bug
+that its own tests don't notice. `tests/test_compare_reviewers.py` proves both by running them. Results: `eval_results/reviewers-<time>.json`, not in git.
+
+3 rounds, 54 reviews for each model (`reviewers-2026-12-29_132452.json`; all findings that were not "found" or "passed" were read, and the first words of the others):
+
+| | Bugs found | Good changes passed | False alarms | No usable answer | Seconds: median, mean, longest |
+| --- | --- | --- | --- | --- | --- |
+| `qwen4:35b-a3b` (high) | 27 of 27 | 24 of 27 | 3 | 0 | 12, 26, 135 |
+| `gemma4:31b` | 27 of 27 | 24 of 27 | 0 | 3 | 6, 9, 52 |
+
+- **Both find every bug, so this does not show that a second family finds what qwen4 overlooks.** The cases are too easy for that. The default stays as it is: the coding model reviews.
+- `gemma4:31b` works as the Reviewer Model, and was about twice as fast here (three times by the mean).
+- qwen4's false alarms are strict and not absurd: two ask for a test with a symlink in `path_outside`, one wants an error if the parent folder is missing.
+- gemma4's three failures are all the good `hidden_error`. In a later try it wrote one answer with a finding, talked itself out of it, and then wrote a second one without. `_read` refuses two
+  answers, and that is right: "the last one counts" would weaken the gate. The user only has to review again.
+- `live_ci_logs_check.py` is stricter: nothing is on GitHub before the click, and the tests that the agent leaves behind still fail with the old code.
+
+**Next:** harder pairs (several files, a caller that breaks, bugs in code that qwen4 wrote itself), because only those can show whether a second family is worth it.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -924,7 +945,7 @@ The tasks are at the ceiling again, so harder ones are needed before the next tu
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Live steps, Reviewer Model, fake tests and more pull request tools: done, section 0.23. The new coding prompt is measured and the evaluation repaired: section 0.24. The rule against unasked work: done, section 0.25. Next: try a second-family reviewer (`gemma4:31b` is installed) on planted bugs, and harder tasks. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Live steps, Reviewer Model, fake tests and more pull request tools: done, section 0.23. The new coding prompt is measured and the evaluation repaired: section 0.24. The rule against unasked work: done, section 0.25. A second-family reviewer on planted bugs: a tie, section 0.26. Next: harder pairs for the reviewers and harder tasks for the agent. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget). (The Send button cut off on narrow phones is fixed, section 0.21.)
@@ -932,6 +953,7 @@ The tasks are at the ceiling again, so harder ones are needed before the next tu
 
 ## Changelog (newest first)
 
+- **2026-12-29 (aj)**: `scripts/compare_reviewers.py`: qwen4 and gemma4 both find 27 of 27 planted bugs. Suite **2,090 passed** (SQLite; Postgres in CI). See section 0.26.
 - **2026-12-29 (ai)**: the local agent does only what it was asked: `trap` 3 of 8 before, 8 of 8 with the rule; all tasks 24 of 24. Suite **2,072 passed** (SQLite; Postgres in CI). See section 0.25.
 - **2026-12-29 (ah)**: evaluation version 3 (complete GitHub stand-in, fairer grading), and a clear error for paths that are too long. Suite **2,072 passed** (SQLite; Postgres in CI). See section 0.24.
 - **2026-12-28 (ag)**: live steps, project rename and delete, Reviewer Model, the check for fake tests, ruff, and four more GitHub tools. Suite **2,053 passed** (SQLite; Postgres in CI). See section 0.23.
