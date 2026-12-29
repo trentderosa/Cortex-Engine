@@ -1391,7 +1391,7 @@
       show("sandboxSection", !!folder);
       const packages = sandboxPlan?.packages;
       document.getElementById("sandboxText").textContent = packages
-        ? "These packages will be downloaded from the public Python and npm registries. Your code is not sent."
+        ? "This will be downloaded from the public Python, npm, Docker and Maven registries, as far as it is not here yet. Your code is not sent."
         : folder?.sandbox
           ? "Sandbox: ready. Commands run in a small Linux VM without internet, on a copy of the folder."
           : "Sandbox: not set up. It lets Cortex run this project's tests in a small Linux VM, on a copy of the folder.";
@@ -1400,6 +1400,7 @@
       const rows = packages ? [
         ...packages.python.map(name => "Python: " + name),
         ...packages.node.map(name => "npm: " + name),
+        ...packages.tools,
         ...packages.left_out.map(name => "Left out: " + name),
       ] : [];
       for (const row of rows) {

@@ -87,15 +87,20 @@ _NO_COMMANDS = """You can't run code, tests or commands, and never say that you 
 _COMMANDS = """run_command runs one program in a Linux sandbox without internet, on a copy
    of the folder that already includes your proposed changes. So test a fix right after proposing it, in the same message: don't
    wait until the user has approved the change. When the user asks you to run or check something, always call run_command.
-   {lint}What it writes is thrown away. Most commands wait for the user's approval first. Never claim a result you did not see."""
+   {lint}{compiled}What it writes is thrown away. Most commands wait for the user's approval first. Never claim a result you did not see."""
 
 _COMMANDS_AUTO = """run_command runs one program at once in a Linux sandbox without internet, on a copy
-   of the folder. Test every change right after you made it, and again after you corrected something. {lint}What a command writes is thrown
+   of the folder. Test every change right after you made it, and again after you corrected something. {lint}{compiled}What a command writes is thrown
    away. Never claim a result you did not see."""
 
 _LINT = """Once the tests pass after a change to Python code, run ["ruff", "check", "."] as your next command,
    and fix what it finds in the lines you changed. Never hold up a commit only for that, and say nothing about ruff unless
    you saw its output in this chat. """
+
+_COMPILED = """C and Java: compile and test in one command, because the built program is gone after it, for example
+   ["sh", "-c", "make test"], ["sh", "-c", "gcc -Wall -Wextra -g -fsanitize=address,undefined -o /tmp/t *.c && /tmp/t"], or with JUnit
+   ["sh", "-c", "javac -d /tmp/out $(find . -name '*.java') && java -jar /deps/java/junit.jar execute --scan-class-path --class-path /tmp/out --fail-if-no-tests"].
+   Compile C always with these warnings and sanitizers. valgrind, gdb, Maven and Gradle are not there. """
 
 _GIT = """
    The folder is a git repository. git_status and git_diff show its state on the user's computer. run_command can't use git:
@@ -342,6 +347,7 @@ def build_messages(
         "applied": _APPLIED_AUTO if autonomous else _APPLIED,
         "commands": (_COMMANDS_AUTO if autonomous else _COMMANDS) if can_run else _NO_COMMANDS,
         "lint": _LINT if has_github or autonomous else "",  # inside commands. Elsewhere it would only be one more card to click
+        "compiled": _COMPILED,  # inside commands
         "git": _GIT if has_git else "",
         "write": (_GITHUB_AUTO if autonomous else _GITHUB) if has_github else _NO_GITHUB,  # inside git
         "ship": f"{_SHIP}\n   {_OTHERS}",

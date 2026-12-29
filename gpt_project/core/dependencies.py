@@ -13,6 +13,10 @@ from dataclasses import dataclass, field
 from .local_workspace import Workspace, WorkspaceError
 
 PYTHON_FILES = ("requirements.txt", "requirements-dev.txt", "requirements-test.txt", "dev-requirements.txt", "test-requirements.txt")
+C_FILES = (".c", ".h", ".cc", ".cpp", ".cxx", ".hpp")
+JUNIT_VERSION = "6.1.3"  # one file with everything, also for tests in the style of JUnit 4
+JUNIT_SHA256 = "e62b96ac475dbcde8599ea905d088f65d90778f86e259b856a49fa5c4ea256ec"
+JUNIT_JAR = "/deps/java/junit.jar"
 MAX_PACKAGES = 500
 MAX_LINE_CHARS = 300  # checked before any pattern: some of them take very long on a long line
 MAX_LEFT_OUT = 50  # shown
@@ -29,11 +33,13 @@ class Dependencies:
     python: list[str] = field(default_factory=list)
     node: dict[str, dict[str, str]] = field(default_factory=dict)  # as in package.json
     lock: str | None = None
+    c: bool = False
+    java: bool = False
     left_out: list[str] = field(default_factory=list)
 
     @property
     def kinds(self) -> list[str]:
-        return [kind for kind in ("python", "node") if getattr(self, kind)]
+        return [kind for kind in ("python", "node", "c", "java") if getattr(self, kind)]
 
     @property
     def package_json(self) -> dict:
@@ -42,19 +48,24 @@ class Dependencies:
     @property
     def fingerprint(self) -> str:
         """Identifies exactly what would be installed."""
-        return hashlib.sha256(json.dumps([self.python, self.node, self.lock]).encode()).hexdigest()
+        # Projects without C and Java keep the fingerprint they had before there were these two.
+        more = [*(["c"] if self.c else []), *([f"junit {JUNIT_VERSION}"] if self.java else [])]
+        return hashlib.sha256(json.dumps([self.python, self.node, self.lock, *more]).encode()).hexdigest()
 
     def describe(self) -> dict:
         node = [f"{name} {version}".strip() for group in self.node.values() for name, version in group.items()]
         more = len(self.left_out) - MAX_LEFT_OUT
         left_out = self.left_out[:MAX_LEFT_OUT] + ([f"and {more} more"] if more > 0 else [])
-        return {"python": self.python, "node": node, "left_out": left_out, "fingerprint": self.fingerprint}
+        tools = [*(["C: gcc and make"] if self.c else []), *([f"Java: OpenJDK 21 and JUnit {JUNIT_VERSION}"] if self.java else [])]
+        return {"python": self.python, "node": node, "tools": tools, "left_out": left_out, "fingerprint": self.fingerprint}
 
 
 def read_dependencies(folder: Workspace) -> Dependencies:
     found = Dependencies()
     is_python = any([_read_requirements(folder, found), _read_pyproject(folder, found)])
     is_node = _read_package_json(folder, found)
+    endings = folder.endings()
+    found.c, found.java = not endings.isdisjoint(C_FILES), ".java" in endings
     if is_python or not is_node:  # a folder without any such file can still hold Python scripts and tests
         for tool in ("pytest", "ruff"):  # to test and to lint. A version that the project asks for counts
             if not any(re.match(rf"{tool}(?![\w.-])", line, re.I) for line in found.python):

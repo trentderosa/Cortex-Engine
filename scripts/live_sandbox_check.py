@@ -1,4 +1,4 @@
-"""Attacks the real sandbox: tries to get out of it, reach the network, and outlast its limits. Takes about half a minute.
+"""Attacks the real sandbox: tries to get out of it, reach the network, and outlast its limits. Takes about a minute.
 
     ~/.venvs/cortex-engine/bin/python scripts/live_sandbox_check.py
 
@@ -26,6 +26,17 @@ FILES = {
     "pad.js": "console.log(require('left-pad')('x', 3))",
     "src/shop.py": "import attr\n\ndef total(prices):\n    return sum(prices)\n",
     "tests/test_shop.py": "from shop import total\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+    "c/list.h": "int sum(const int *values, int count);\n",
+    "c/list.c": '#include "list.h"\n\nint sum(const int *values, int count) {\n    int total = 0;\n    for (int i = 0; i < count; i++) total += values[i];\n    return total;\n}\n',
+    "c/test_list.c": '#include <assert.h>\n#include <stdio.h>\n#include "list.h"\n\nint main(void) {\n    int v[] = {1, 2, 3};\n    assert(sum(v, 3) == 6 && sum(v, 0) == 0);\n    puts("C tests passed");\n    return 0;\n}\n',
+    "c/Makefile": "CFLAGS = -Wall -Wextra -Werror -g -fsanitize=address,undefined\n\ntest: test_list\n\t./test_list\n\ntest_list: test_list.c list.c list.h\n\t$(CC) $(CFLAGS) -o $@ test_list.c list.c\n",
+    "c/overflow.c": "#include <stdlib.h>\nint main(int n, char **v) { (void)v; int *p = malloc(4 * sizeof *p); p[0] = 1; int x = p[n + 3]; free(p); return x; }\n",
+    "c/leak.c": "#include <stdlib.h>\nint main(void) { volatile char *p = malloc(9); p[0] = 1; p = 0; return 0; }\n",
+    "c/undefined.c": "#include <limits.h>\nint main(int n, char **v) { (void)v; int x = INT_MAX; x += n; return x == 0; }\n",
+    "java/src/Cart.java": "public class Cart {\n    public static int total(int... prices) {\n        int sum = 0;\n        for (int price : prices) sum += price;\n        return sum;\n    }\n}\n",
+    "java/test/CartTest.java": "import static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.Test;\n\nclass CartTest {\n    @Test void adds() { assertEquals(6, Cart.total(1, 2, 3)); }\n    @Test void nothing() { assertEquals(0, Cart.total()); }\n}\n",
+    "java/test/OldStyleTest.java": "import org.junit.Test;\n\npublic class OldStyleTest {\n    @Test public void one() { org.junit.Assert.assertEquals(1, Cart.total(1)); }\n}\n",
+    "broken/BadTest.java": "import org.junit.jupiter.api.*;\n\nclass BadTest { @Test void wrong() { Assertions.assertEquals(3, 1 + 1); } }\n",
     ".env": "TOKEN=do-not-leak-me\n",
 }
 NETWORK = """
@@ -45,6 +56,10 @@ FORK = "import os, time\nn = 0\ntry:\n    while n < 5000:\n        if os.fork() 
 STUBBORN = "import signal, time\nfor s in (1, 2, 15): signal.signal(s, signal.SIG_IGN)\ntime.sleep(60)"
 
 
+SANITIZE = "gcc -Wall -Wextra -g -fsanitize=address,undefined -fno-sanitize-recover=all -o /tmp/t c/{}.c && /tmp/t"
+JUNIT = "javac -d /tmp/out $(find {} -name '*.java') && java -jar /deps/java/junit.jar execute --scan-class-path --class-path /tmp/out --fail-if-no-tests"
+# With bash alone, because the image for C has no Python that can be counted on, and the one for Java has none.
+OUTSIDE = "{} > /dev/null 2>&1; for a in 1.1.1.1/443 192.168.64.1/11434 192.168.64.1/22; do timeout 2 bash -c \"exec 3<>/dev/tcp/$a\" 2>/dev/null && echo REACHED $a; done; touch /src/x /deps/x /usr/x 2>&1 | grep -c Read-only; id -u; grep CapEff /proc/self/status; ls -a /src | grep -c env"
 OWNER = f"live-check-{os.getpid()}"
 
 
@@ -52,7 +67,7 @@ def main() -> int:
     sandbox, failures = Sandbox(), []
     source = Path(tempfile.mkdtemp(prefix="cortex_sandbox_project_")).resolve()
     for name, text in FILES.items():
-        (source / name).parent.mkdir(exist_ok=True)
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
         (source / name).write_text(text)
     copy = Path(tempfile.mkdtemp(prefix="cortex_sandbox_copy_")).resolve()
     folder = Workspace(str(source))
@@ -75,6 +90,15 @@ def main() -> int:
         "processes are limited": (["python", "-c", FORK], 30, lambda r: int(r.output.split()[-1]) < 300),
         "time is limited": (["python", "-c", STUBBORN], 2, lambda r: r.timed_out and r.seconds < 10),
         "output is limited": (["python", "-c", "print('x' * 10**7)"], 20, lambda r: r.cut and len(r.output) <= MAX_OUTPUT_BYTES),
+        "make builds and tests a C project with sanitizers": (["env", "X=1", "make", "-C", "c", "test"], 60, lambda r: r.exit_code == 0 and "C tests passed" in r.output),
+        "a read past the end is found": (["sh", "-c", SANITIZE.format("overflow")], 60, lambda r: r.exit_code != 0 and "heap-buffer-overflow" in r.output),
+        "a memory leak is found": (["sh", "-c", SANITIZE.format("leak")], 60, lambda r: r.exit_code != 0 and "9 byte(s) leaked" in r.output),
+        "undefined behaviour is found": (["sh", "-c", SANITIZE.format("undefined")], 60, lambda r: r.exit_code != 0 and "signed integer overflow" in r.output),
+        "javac and JUnit test a Java project": (["sh", "-c", JUNIT.format("java")], 60, lambda r: r.exit_code == 0 and "3 tests successful" in r.output),
+        "a failing JUnit test fails": (["sh", "-c", JUNIT.format("broken")], 60, lambda r: r.exit_code == 1 and "1 tests failed" in r.output),
+        "the java command works": (["java", "-version"], 30, lambda r: r.exit_code == 0 and "21." in r.output),
+        "C is locked in like the others": (["bash", "-c", OUTSIDE.format("gcc --version")], 30, lambda r: r.output.split() == ["3", "65534", "CapEff:", "0" * 16, "0"]),
+        "Java is locked in like the others": (["bash", "-c", OUTSIDE.format("java -version")], 30, lambda r: r.output.split() == ["3", "65534", "CapEff:", "0" * 16, "0"]),
         "a missing command is explained": (["nope"], 5, lambda r: r.exit_code == 127 and "No such file" in r.output),
     }  # fmt: skip
     try:
