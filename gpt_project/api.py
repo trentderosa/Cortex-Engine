@@ -2993,18 +2993,22 @@ def delete_workspace(workspace_id: str, request: Request) -> dict:
     if _workspace_access_check(workspace_id, _current_user(request))["role"] != "owner":
         raise HTTPException(status_code=403, detail="Only the project owner can delete it.")
     with _running_lock:  # nothing begins in it until it is gone
-        return _delete_project(workspace_id)
+        sandbox = _delete_project(workspace_id)
+    if sandbox:
+        _free_sandbox(sandbox)  # this may take a while, and nothing else has to wait for it
+    return {"deleted": True, "workspace_id": workspace_id}
 
 
-def _delete_project(workspace_id: str) -> dict:
+def _delete_project(workspace_id: str) -> dict | None:
+    """Returns the sandbox it had. Its volume is still there."""
     if any(project == workspace_id for project, _ in list(_agent_runs.values())):
         raise HTTPException(status_code=409, detail="Cortex is working in this project. Stop it or wait until it is done, then delete the project.")
     if any(_local_store().get_command(workspace_id, command_id) for command_id in list(_running_commands)):
         raise HTTPException(status_code=409, detail="A command is running in this project. Wait until it is done, then delete the project.")
-    sandbox = _local_store().get_sandbox(workspace_id)
     if not _installing.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="A sandbox is being set up. Wait until it is done.")
     try:
+        sandbox = _local_store().get_sandbox(workspace_id)
         if not using_git.acquire(blocking=False):
             raise HTTPException(status_code=409, detail=GIT_BUSY)
         try:
@@ -3014,11 +3018,9 @@ def _delete_project(workspace_id: str) -> dict:
             using_git.release()
         for chat_id in chats:
             _carried.pop(chat_id, None)
-        if sandbox:
-            _free_sandbox(sandbox)
+        return sandbox
     finally:
         _installing.release()
-    return {"deleted": True, "workspace_id": workspace_id}
 
 
 def _can_change_memory(workspace: dict, user: dict, item: dict) -> bool:

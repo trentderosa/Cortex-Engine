@@ -811,10 +811,11 @@ in the review, the step and the merge card. The gate is as before: one review pe
 found by reading the code, and block whatever the model says. Removed or weaker tests and tests without a check are passed to the reviewer as facts,
 because they can be right. The reviewer also gets the user's own messages (max 4,000 characters, tokens removed) to look for missing requirements, and
 its prompt blocks mocked-out logic, weakened tests, and requirements, errors and edge cases without a real test. The coding prompt asks for such tests.
-`ruff` is installed in the Python sandbox next to pytest; existing sandboxes say "Update" until they are set up again.
+`ruff` is installed in the Python sandbox next to pytest; existing sandboxes say "Update" until they are set up again. The prompt asks for it only with
+Connect GitHub or Full Autonomy: in ordinary chats it was one more card, and made the model propose edits twice or tell of a check that never ran.
 
 **Tools**: `gh_list_prs` and `gh_view_pr` (read only, on every branch, framed as data, tokens and blocked files left out); `git_checkout_branch` (a card,
-or automatic with Full Autonomy; refuses any uncommitted or new file, checked again at the click); `gh_close_pr` (same; pins the head commit, never deletes
+or automatic with Full Autonomy; refuses any uncommitted or new file, checked again at the click; like `git_create_branch`, it also refuses to leave commits that are on no branch); `gh_close_pr` (same; pins the head commit, never deletes
 `main`/`master`, a fork's branch, or one that another open pull request uses; keeps own commits). All in `local_github.py`, on the host.
 
 **Evaluation numbers:** the coding prompt has changed, so the numbers in 0.20 are the baseline of the old prompt. Not measured again yet.
@@ -826,7 +827,8 @@ command in it share `_running_lock`: nothing begins in a deleted project.
 GitHub, and a deleted branch restored there.
 
 **Checked live** with qwen4:35b-a3b, the real sandbox and the private test repository: `live_git_workflow_check.py` (now also list, view, checkout, close, ruff), and
-`live_merge_check.py` (now also a test of only a mock, a weakened test and a missing requirement: all found, and the good change passed).
+`live_merge_check.py` (now also a test of only a mock, a weakened test and a missing requirement: all found, and the good change passed). `live_agent_commands_check.py` 4 of 4 and
+`live_reliability_check.py` 6 of 6. **Known gap:** in JavaScript, a skipped test inside a multi-line template string is taken for a real one.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -888,7 +890,7 @@ GitHub, and a deleted branch restored there.
 
 ## Changelog (newest first)
 
-- **2026-12-28 (ag)**: live steps, project rename and delete, Reviewer Model, the check for fake tests, ruff, and four more GitHub tools. Suite **2,044 passed** (SQLite; Postgres in CI). See section 0.23.
+- **2026-12-28 (ag)**: live steps, project rename and delete, Reviewer Model, the check for fake tests, ruff, and four more GitHub tools. Suite **2,053 passed** (SQLite; Postgres in CI). See section 0.23.
 - **2026-12-28 (af)**: independent review, merge and branch cleanup in Local Cortex. Suite **1,861 passed** (SQLite; Postgres in CI). See section 0.22.
 - **2026-12-28 (ae)**: Full Autonomy per project, the project panel and a calmer sidebar, and the three bugs from 0.20. Suite **1,782 passed** (SQLite; Postgres in CI). See section 0.21.
 - **2026-12-28 (ad)**: version 2 of the evaluation tasks, the docstring and edge case rule, and high against xhigh. high 23 of 24, with the rule 24 of 24; xhigh 23 of 24 and 3 times

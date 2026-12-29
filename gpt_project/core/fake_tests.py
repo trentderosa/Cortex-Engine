@@ -13,9 +13,10 @@ from dataclasses import dataclass, field
 PYTHON_TEST = re.compile(r"(?:.*/)?(?:test_[^/]+|[^/]+_test)\.py")
 _SCRIPT_TEST = re.compile(r"(?:.*/)?(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|__tests__/.+\.[cm]?[jt]sx?)")
 # With a title, or without anything: test.skip(browserName === "webkit", "why") has a real condition, and fit(points) may be a function of the project.
-_TITLE = r"""\s*\(\s*(?:["'`]|\)|$)"""
-_SCRIPT_SKIP = re.compile(rf"(?<![\w.$])(?:(?:it|test|describe)\.(?:skip|todo)|xit|xtest|xdescribe){_TITLE}|(?<![\w.$])(?:it|test|describe)\.skip\(\s*true\s*[,)]")
-_SCRIPT_ONLY = re.compile(rf"(?<![\w.$])(?:(?:it|test|describe)\.only|fit|fdescribe){_TITLE}")
+_TITLE = r"""\s*\(\s*(?:["'`]|\)|$|[\w.$]+\s*,\s*(?:async\b|function\b|\(|\w+\s*=>))"""  # or a variable, and then the test itself
+_BLOCK = r"(?<![\w.$])(?:it|test|describe)(?:\.concurrent)?"
+_SCRIPT_SKIP = re.compile(rf"{_BLOCK}\.(?:skip|todo){_TITLE}|{_BLOCK}\.skip(?:\.each\b|\(\s*true\s*[,)])|(?<![\w.$])(?:xit|xtest|xdescribe){_TITLE}")
+_SCRIPT_ONLY = re.compile(rf"{_BLOCK}\.only(?:\.each\b|{_TITLE})|(?<![\w.$])(?:fit|fdescribe){_TITLE}")
 _SCRIPT_STRING = re.compile(r"""(["'`])((?:\\.|(?!\1)[^\\])*)\1""")
 _VALUE = r"(?:true|false|null|undefined|-?\d+(?:\.\d+)?|'[^'\n]*'|\"[^\"\n]*\")"
 _SCRIPT_TRIVIAL = re.compile(rf"\bexpect\(\s*({_VALUE})\s*\)\s*\.(?:toBeTruthy\(\)|(?:toBe|toEqual|toStrictEqual)\(\s*\1\s*\))|\bassert(?:\.ok)?\(\s*true\s*[,)]")
@@ -48,7 +49,7 @@ def look(files: dict[str, tuple[str | None, str | None]]) -> Found:
     found = Found()
     before: dict[str, dict[str, _Test]] = {}
     after: dict[str, dict[str, _Test]] = {}
-    gone = {line.strip() for path, (old, new) in files.items() if new is None and _SCRIPT_TEST.fullmatch(path) for line in (old or "").split("\n")}
+    gone = Counter(line.strip() for path, (old, new) in files.items() if new is None and _SCRIPT_TEST.fullmatch(path) for line in (old or "").split("\n"))
     for path, (old, new) in files.items():
         if _SCRIPT_TEST.fullmatch(path):
             _look_at_script(path, old or "", new or "", gone, found)
@@ -224,12 +225,15 @@ def _hides(handler: ast.ExceptHandler) -> bool:
 
 
 # -- JavaScript and TypeScript --------------------------------------------------------------------------
-def _look_at_script(path: str, old: str, new: str, gone: set[str], found: Found) -> None:
+def _look_at_script(path: str, old: str, new: str, gone: Counter[str], found: Found) -> None:
     """gone: the lines of tests that were deleted, because they may only have moved here."""
-    before = gone | {line.strip() for line in old.split("\n")}
+    before = {line.strip() for line in old.split("\n")}
     for number, line in enumerate(new.split("\n"), start=1):
         line = line.strip()
         if line in before or line.startswith(("//", "*", "/*")):
+            continue
+        if gone[line]:  # each one excuses one
+            gone[line] -= 1
             continue
         code = _SCRIPT_STRING.sub(lambda text: text[1] + " " * len(text[2]) + text[1], line)  # what is written in a string does nothing
         if _SCRIPT_SKIP.search(code):

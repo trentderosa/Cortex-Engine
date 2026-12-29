@@ -86,6 +86,7 @@ def test_an_old_test_in_a_new_place_is_not_new():
     assert len(look({"tests/test_old.py": (skipped, None), "tests/test_new.py": (None, twice)}).problems) == 1, "one old test excuses one"
     script = "it.skip('adds', () => {\n"
     assert look({"src/a.test.ts": (script, None), "src/b.test.ts": (None, script)}).problems == []
+    assert len(look({"src/a.test.ts": (script, None), "src/b.test.ts": (None, script * 3)}).problems) == 2
     assert len(look({"src/a.test.ts": (script, script), "src/b.test.ts": (None, script)}).problems) == 1
 
 
@@ -103,7 +104,8 @@ def test_code_that_cannot_be_read_is_a_fact_and_no_crash():
 
 
 @pytest.mark.parametrize("line, said", [
-    ("it.skip('adds', () => {})", "skipped"), ("xit('adds', () => {})", "skipped"), ("test.todo('adds')", "skipped"), ("test.skip();", "skipped"), ("test.skip(true, 'later');", "skipped"), ("it.skip(", "skipped"), ("fit('adds', () => {})", "only"), ("describe.only('x', () => {", "only"),
+    ("it.skip('adds', () => {})", "skipped"), ("xit('adds', () => {})", "skipped"), ("test.todo('adds')", "skipped"), ("test.skip();", "skipped"), ("test.skip(true, 'later');", "skipped"), ("it.skip(", "skipped"), ("describe.skip(Foo.name, () => {", "skipped"), ("it.skip.each([1])('x', f)", "skipped"), ("test.concurrent.skip('x', f)", "skipped"),
+    ("it.only(title, async () => {", "only"), ("it.only.each([1])('x', f)", "only"), ("fit('adds', () => {})", "only"), ("describe.only('x', () => {", "only"),
     ("expect(true).toBe(true);", "always true"), ("expect(true).toBeTruthy();", "always true"), ("expect(1).toEqual(1);", "always true"), ("assert(true);", "always true"),
 ])  # fmt: skip
 def test_javascript(line, said):

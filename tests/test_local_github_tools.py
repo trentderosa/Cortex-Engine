@@ -157,11 +157,16 @@ def test_an_ignored_file_is_not_overwritten(pr, shop):
 def test_commits_on_no_branch_are_not_left_behind(pr):
     git(pr, "switch", "-q", "--detach")
     action = hub(pr).propose_checkout("main", "r")  # nothing is lost: feat/x has this commit
+    new = hub(pr).propose_branch("feat/new", "r")
     commit(pr, {"mine.txt": "x\n"}, "Mine")
     mine = head(pr)
     for attempt in (lambda: hub(pr).propose_checkout("main", "r"), lambda: done(pr, action)):
         with pytest.raises(GitError, match="on no branch"):
             attempt()
+    with pytest.raises(GitError, match="Only the user"):
+        hub(pr).propose_branch("feat/new", "r")
+    with pytest.raises(GitError, match="Only the user"):
+        done(pr, new)
     assert head(pr) == mine and current(pr) == ""
     git(pr, "branch", "-q", "kept")
     done(pr, action)

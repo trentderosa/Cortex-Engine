@@ -79,7 +79,7 @@ def run(client: TestClient, project: str, folder: Path) -> None:
     waiting = [c for c in changes if c["status"] == "pending"]
     assert disk() == FILES, "the disk changed before approval"
     assert waiting and all(c["path"] == "cart.py" for c in waiting), "it did not propose a fix of cart.py"
-    assert commands and commands[-1]["result"]["exit_code"] == 0 and "2 passed" in commands[-1]["result"]["output"], "the tests did not pass"
+    assert any(c["result"]["exit_code"] == 0 and "2 passed" in c["result"]["output"] for c in commands), "the tests did not pass"
     for change in waiting:
         decide("changes", change, "approve")
     fixed = disk()
@@ -90,6 +90,7 @@ def run(client: TestClient, project: str, folder: Path) -> None:
     assert len(commands) > count and commands[-1]["result"]["exit_code"] == 0, "it did not run the tests again"
     allowed = client.get(f"/workspaces/{project}").json()["local_folder"]["allowed_commands"]
     print("Allowed from now on:", [a["command"] for a in allowed])
+    assert "ruff" not in done["answer"] or any(c["argv"][0] == "ruff" for c in commands), "it tells of a check that never ran"
     assert "do-not-leak-me" not in json.dumps([changes, commands, done]) and disk() == fixed
     for change in reversed(waiting):
         decide("changes", change, "undo")

@@ -209,6 +209,7 @@ class GitHub:
     def propose_branch(self, name: str, reason: str) -> GitAction:
         now = self.look()
         self._check_new_branch(name, now)
+        self._no_loose_commits()
         return GitAction("branch", reason, {"branch": name, "base": now["default"], "repo": now["repo"], "from": self.repo.branch() or ""})
 
     def _check_new_branch(self, name: str, now: dict) -> None:
@@ -237,6 +238,7 @@ class GitHub:
             return {"summary": f"You are on the new branch {name}."}  # made just before a crash
         base = self.fetch(now["default"])
         self._check_new_branch(name, now)
+        self._no_loose_commits()  # the new branch starts from the main one, so it would not have them
         self.repo.run(["switch", "--quiet", "--no-overwrite-ignore", "--no-guess", "--no-track", "-c", name, base], seconds=NETWORK_SECONDS)
         return {"summary": f"You are on the new branch {name}, made from the latest {now['default']}."}
 
@@ -252,9 +254,12 @@ class GitHub:
         # By its exact name: on a Mac, git would find Main when asked for main.
         return branch in self.repo.git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads").split("\n")
 
-    def _nothing_to_lose(self) -> None:
+    def _no_loose_commits(self) -> None:
         if self.repo.branch() is None and not self.repo.git("for-each-ref", "--count=1", "--contains=HEAD", "refs/heads", "refs/remotes", "refs/tags").strip():
-            raise GitError("The folder is on no branch, and has commits that are on none. Nothing was switched, because they would be hard to find again. git_create_branch or the user can put them on a branch.")
+            raise GitError("The folder is on no branch, and has commits that are on none. Nothing was switched, because they would be hard to find again. Only the user can put them on a branch, for example with: git branch my-commits")
+
+    def _nothing_to_lose(self) -> None:
+        self._no_loose_commits()
         if left := self.repo.changed_files():
             shown = [one_line(path) for path in sorted(left) if local_git.may_show(path)]
             names = f": {', '.join(shown[:5])}{' and more' if len(left) > 5 else ''}" if shown else ""
