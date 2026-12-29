@@ -1,7 +1,7 @@
 """What the local agent may do with git and GitHub after a click: make a branch, commit and push files, and open a pull request.
 
 propose_...() checks a request and returns what the card shows. perform() runs after the click, checks everything again, and does exactly
-what was shown. Only pr_checks() and pr_check_logs() need no click: they read. Pushing uses the user's own sign-in in `gh`, which Cortex never reads. There is no way to push to the main branch, to
+what was shown. Only pr_checks() and pr_check_logs() need no click: they read. The review and the merge are in local_merge.py. Pushing uses the user's own sign-in in `gh`, which Cortex never reads. There is no way here to push to the main branch, to
 overwrite commits on GitHub, or to throw work away: no function here does that, and the model can't add options.
 """
 from __future__ import annotations
@@ -160,6 +160,8 @@ class GitHub:
         """After the click."""
         if kind == "branch":
             return self.make_branch(details)
+        if kind not in ("pr", "commit"):  # a merge has its own way, in local_merge.py
+            raise GitError("This can't be done here.")
         return self.open_pr(details) if kind == "pr" else self.commit_and_push(details, save)
 
     def look(self) -> dict:
@@ -667,6 +669,8 @@ def _global_setting(key: str) -> str | None:
 
 def describe(kind: str, details: dict) -> str:
     """One line for the model and for the steps."""
+    if kind == "merge":
+        return f"merge pull request #{details['number']} into {details['base']} and delete the branch {details['branch']}"
     if kind == "pr":
         return f"open a pull request for {details['branch']}"
     return f"create the branch {details['branch']}" if kind == "branch" else f"commit {len(details['files'])} files and push them to {details['branch']}"

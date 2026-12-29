@@ -36,9 +36,12 @@ turns on an external API or web search.
   the user approves may send exactly the commits or pull request text it shows to that one repository. Reading that repository's
   state (its settings, main branch, pull request, checks and the logs of failed checks) may contact GitHub without a card. Off by default.
 - **Full Autonomy (Trent, 2026-12-28)** is a second setting per project, in Local Cortex only and off by default. While it is on, the agent does
-  without a card what would otherwise need one: edits, sandbox commands, and with Connect GitHub on also branches, pushes and pull requests to that
+  without a card what would otherwise need one: edits, sandbox commands, and with Connect GitHub on also branches, pushes, pull requests and merges in that
   one repository. It only leaves out the question: folder limits, blocked files, protected branches, no force-push, the search for secrets and the
   sandbox's isolation stay, and both ways go through `core/local_actions.py`. Every step is shown, and Stop ends it.
+- **Merging from Local Cortex (Trent, 2026-12-28)**, with a card or with Full Autonomy, needs for exactly that commit a clean review by a fresh
+  local reviewer and passed GitHub checks (without any CI: the project's tests in the sandbox). `core/local_merge.py` checks both itself. It never
+  bypasses a rule on GitHub, never force-deletes a branch, and never overwrites uncommitted work.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is

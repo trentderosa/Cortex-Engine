@@ -1247,9 +1247,9 @@
       document.getElementById("autonomySection").style.display = folder ? "" : "none";
       autonomyToggleEl.checked = !!folder?.autonomy;
       autonomyToggleEl.disabled = autonomyBusy;
-      document.getElementById("autonomyText").textContent = "Cortex edits files, runs commands in the sandbox, and commits, pushes and opens pull requests, without asking you first. It is told to use GitHub only when you want that."
+      document.getElementById("autonomyText").textContent = "Cortex edits files, runs commands in the sandbox, and commits, pushes, opens and merges pull requests, without asking you first. It is told to use GitHub only when you want that."
         + " A push takes along everything in the files it commits, also your own changes, and earlier commits of the branch."
-        + " It never touches secrets like .env, never leaves this folder, and never pushes to main. Every step is listed in the chat, you can undo edits, and Stop ends it.";
+        + " It never touches secrets like .env, never leaves this folder, and never pushes to main. It merges only after a clean review and passed checks. Every step is listed in the chat, you can undo edits, and Stop ends it.";
     }
 
     autonomyToggleEl.addEventListener("change", async () => {
@@ -1281,8 +1281,8 @@
       const connected = github?.connection;
       document.getElementById("githubSection").style.display = github ? "" : "none";
       document.getElementById("githubText").textContent = !github ? "" : showHidden(connected
-        ? `GitHub: connected to ${connected.repo} (${connected.public ? "PUBLIC" : "private"}) as ${connected.account}. ${folder.autonomy ? "Full Autonomy is on, so it pushes branches and opens pull requests without asking." : "Every branch and push asks first."}`
-        : `GitHub: not connected. If you connect ${github.repo}, Cortex may contact GitHub for this repository with your gh sign-in. ${folder.autonomy ? "With Full Autonomy on, it pushes branches and opens pull requests without asking." : "It pushes only what you approve on a card."}`);
+        ? `GitHub: connected to ${connected.repo} (${connected.public ? "PUBLIC" : "private"}) as ${connected.account}. ${folder.autonomy ? "Full Autonomy is on, so it pushes branches and opens and merges pull requests without asking." : "Every branch, push and merge asks first."}`
+        : `GitHub: not connected. If you connect ${github.repo}, Cortex may contact GitHub for this repository with your gh sign-in. ${folder.autonomy ? "With Full Autonomy on, it pushes branches and opens and merges pull requests without asking." : "It pushes only what you approve on a card."}`);
       document.getElementById("connectGithubBtn").style.display = connected ? "none" : "";
       document.getElementById("disconnectGithubBtn").style.display = connected ? "" : "none";
       for (const id of ["connectGithubBtn", "disconnectGithubBtn"]) document.getElementById(id).disabled = githubBusy;
@@ -1425,10 +1425,11 @@
       git_status: "Checked git", git_diff: "Looked at the changes in",
       git_create_branch: "Asked to create the branch", git_commit_and_push: "Asked to commit and push to",
       gh_open_pr: "Asked to open a pull request for", gh_pr_checks: "Checked the pull request", gh_pr_check_logs: "Read why a check failed",
+      review_pr_diff: "Independent review of the pull request", gh_merge_pr: "Asked to merge the pull request of",
     };
 
     const AUTO_STEP_LABELS = { // with Full Autonomy it was done, or tried, and not only asked for
-      propose_file_edit: "Edit", propose_new_file: "New file", git_create_branch: "Create the branch", git_commit_and_push: "Commit and push to", gh_open_pr: "Open a pull request for",
+      propose_file_edit: "Edit", propose_new_file: "New file", git_create_branch: "Create the branch", git_commit_and_push: "Commit and push to", gh_open_pr: "Open a pull request for", gh_merge_pr: "Merge the pull request of",
     };
 
     // Everything below comes from the model or from files, so it is only ever set with textContent.
@@ -1561,6 +1562,7 @@
       const waiting = action.status === "pending";
       const made = isCommit && details.commit; // committed, but not pushed yet
       const isPr = action.kind === "pr";
+      const isMerge = action.kind === "merge";
       const visibility = details.public ? "PUBLIC: everyone can see this" : "private";
       const addFacts = (rows) => {
         const facts = add("git-facts", "", "ul");
@@ -1570,7 +1572,7 @@
           facts.appendChild(item);
         }
       };
-      add("change-head", isPr ? (waiting ? "Open this pull request?" : "Pull request") : isCommit ? (waiting ? "Commit and push to GitHub?" : "Commit and push") : (waiting ? "Create this branch?" : "New branch"));
+      add("change-head", isMerge ? (!waiting ? "Merge" : details.merged ? "Tidy up after the merge?" : "Merge this pull request?") : isPr ? (waiting ? "Open this pull request?" : "Pull request") : isCommit ? (waiting ? "Commit and push to GitHub?" : "Commit and push") : (waiting ? "Create this branch?" : "New branch"));
       add("change-reason", showHidden(action.reason));
       if (isCommit) {
         addFacts([
@@ -1593,6 +1595,19 @@
           if (c.not_shown.length) add("git-warning", showHidden(`The content of these files can't be shown here: ${c.not_shown.join(", ")}`));
           if (c.diff) fillDiff(add("change-diff", ""), c.diff, "Changes in the earlier commit " + c.id.slice(0, 9));
         }
+      } else if (isMerge) {
+        addFacts([
+          `Repository: ${details.repo} (${visibility})`,
+          `Pull request #${details.number}: ${details.title}`,
+          ...(details.merged ? ["It is merged on GitHub already."] : [
+            `Merges ${details.branch} into ${details.base} (${details.method}), as ${details.account}`,
+            "Independent review: clean",
+            details.tests ? `No checks on GitHub. Tests in the sandbox: ${details.tests}` : `Checks passed: ${details.checks.join(", ")}`,
+            ...details.remarks.map(r => `Optional remark of the reviewer: ${r}`),
+          ]),
+          `Then: deletes the branch ${details.branch} on GitHub and here, and goes back to the latest ${details.base}`,
+          ...(details.uncommitted ? [`Not included: ${details.uncommitted} files with uncommitted changes, which stay in your folder`] : []),
+        ]);
       } else if (isPr) {
         addFacts([
           `Repository: ${details.repo} (${visibility})`,
@@ -1621,7 +1636,7 @@
       problem.className = "change-problem";
       problem.setAttribute("role", "alert");
       problem.textContent = showHidden(action.problem || "");
-      const choices = !waiting ? [] : [["approve", made ? "Retry push" : isPr ? "Open pull request" : isCommit ? "Commit & Push" : "Create branch"], ["reject", made ? "Don't push" : "Reject"]];
+      const choices = !waiting ? [] : [["approve", made ? "Retry push" : isMerge ? (details.merged ? "Tidy up" : "Merge") : isPr ? "Open pull request" : isCommit ? "Commit & Push" : "Create branch"], ["reject", made ? "Don't push" : "Reject"]];
       const buttons = choices.map(([decision, label]) => {
         const button = document.createElement("button");
         button.type = "button";

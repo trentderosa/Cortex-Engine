@@ -894,6 +894,9 @@ class Connected:
     def pr_checks(self):
         return "1 failed", "1 fail"
 
+    def checks(self):  # it also stands in for the Merger
+        return self.pr_checks()
+
     def propose(self, name, arguments, waiting):
         return local_agent.GitAction("branch", "r", {"branch": "fix/x"})
 
@@ -902,7 +905,7 @@ def test_what_github_said_is_kept_for_the_same_repository_until_a_push(folder):
     ask_checks, wait = call("gh_pr_checks"), {"function": {"name": "git_create_branch", "arguments": {"name": "fix/x", "reason": "r"}}}
     runner = type("Runner", (), {"allowed": []})()
     command = call("run_command", argv=["pytest"], reason="r")
-    _, events = turn(folder, [ask_checks, call("list_files"), command], "Ok?", github=Connected("a/b"), runner=runner)
+    _, events = turn(folder, [ask_checks, call("list_files"), command], "Ok?", github=Connected("a/b"), merger=Connected("a/b"), runner=runner)
     carry = events[-1][1]["carry"]
     assert [read["name"] for read in carry] == ["gh_pr_checks", "list_files"]
 
@@ -913,7 +916,7 @@ def test_what_github_said_is_kept_for_the_same_repository_until_a_push(folder):
     assert known(Connected("a/b"))[0] == "1 failed" and len(known(Connected("a/b"))) == 2
     assert len(known(Connected("a/other"))) == len(known(None)) == 1
 
-    _, events = turn(folder, [ask_checks, call("list_files"), wait], "Ok?", github=Connected("a/b"))
+    _, events = turn(folder, [ask_checks, call("list_files"), wait], "Ok?", github=Connected("a/b"), merger=Connected("a/b"))
     assert [read["name"] for read in events[-1][1]["carry"]] == ["list_files"]
     assert turn(folder, [call("list_files")], "Done.")[1][-1][1]["carry"] is None
 

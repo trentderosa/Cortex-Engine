@@ -743,7 +743,7 @@ All with `qwen4:35b-a3b`, 3 rounds of 8 tasks, read in the transcripts:
 3. When a task can't be graded (`CannotGrade` inside `work`), all its turns are lost: the transcript is saved empty, with 0 steps and seconds. So for bug 1 it is concluded, not seen,
    that words in the model's command were the reason.
 
-## 0.21 Full Autonomy, the project panel, and three fixes (2026-12-28, branch `feat/full-autonomy`)
+## 0.21 Full Autonomy, the project panel, and three fixes (2026-12-28, PR #25)
 
 **Full Autonomy** (asked for by Trent; a switch per project under Local folder, only with `LOCAL_ONLY=true`, off by default):
 - While it is on, edits, new files, sandbox commands, `git_create_branch`, `git_commit_and_push` and `gh_open_pr` happen at once. The rule in `CLAUDE.md` section 2 says what it allows.
@@ -767,6 +767,26 @@ Buttons and rows had a fixed white background with the theme's light text in dar
 
 **Fixes** of the bugs in 0.20: in local-only mode only `/image` asks for a picture (hosted as before). `needs_node` in `sandbox.py` looks behind `env`, `timeout`, `bash -c` and the like;
 it only picks the image. The evaluation keeps every turn, also the one that broke, and one broken task no longer ends the whole run.
+
+## 0.22 Review, merge and cleanup as one loop (2026-12-28, branch `feat/review-merge-loop`)
+
+"Ship it" now goes: branch, code, sandbox tests, push, pull request, independent review, fixes, checks, merge, back to a clean main. `core/local_merge.py` and `core/local_review.py`.
+
+- **`review_pr_diff`** (no card, sends nothing out): the same local model in a fresh conversation without tools reads the whole pull request (diff since it left main, 12 lines of
+  context, in up to 6 parts). The app stores the result in `local_pr_reviews`, for that commit and the place where its branch left main. The same pair is reviewed once, so asking again can't turn a bad review into a clean one.
+  An answer that is not proper JSON is an error. Binary, too large or possibly secret files mean "not complete", so such a pull request has to be merged by the user on GitHub.
+- **`gh_merge_pr`** (a card, or at once with Full Autonomy) takes only a reason. The app checks everything itself, when it is proposed and again just before the merge: open and not a draft,
+  into the main branch, same commit here, on GitHub and in the clean review; every check passed or skipped and at least one passed; every workflow run of the commit succeeded (a job that waits for another one has no check yet); GitHub says it can be merged; nobody asked for changes.
+  It merges with `--match-head-commit`, by squash if the repository allows it, never with `--admin` or `--auto`.
+- **Without CI:** only if there are no workflow files (branch, main) and GitHub knows of none, the app runs pytest and/or `npm test` in the sandbox on a clean copy of the commit. It picks
+  the command, not the model. A repository with workflows that never run on pull requests can't be merged from here. Tests in folders
+  named `build`, `dist` or `venv` don't get into the sandbox, so they don't run.
+- **After the merge** nothing fails any more, and Stop waits until it is done: switch to main, fast-forward, `git branch -d` only at the merged commit. What can't be done safely stays as it is and is reported. If the app stops in
+  between, or the user merged on GitHub, `gh_merge_pr` does only the rest.
+- **`gh_pr_checks` with `wait=true`** waits up to 15 minutes; Stop works. A failed check ends the wait.
+- **Limits:** the reviewer is the same small model, so it can miss bugs and be wrong. A wrong finding blocks the merge here on purpose: the user can merge on GitHub.
+- The prompt changed only for projects with Connect GitHub, so the numbers in 0.20 still count.
+- Tests: `tests/test_local_merge.py` with `tests/fake_gh.py` (real git, a stand-in that really merges). Live: `scripts/live_merge_check.py`.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -820,7 +840,7 @@ it only picks the image. The evaluation keeps every turn, also the one that brok
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Next: review, CI, merge and branch cleanup as one loop, then harder tasks. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Next: harder tasks. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget). (The Send button cut off on narrow phones is fixed, section 0.21.)
@@ -828,6 +848,7 @@ it only picks the image. The evaluation keeps every turn, also the one that brok
 
 ## Changelog (newest first)
 
+- **2026-12-28 (af)**: independent review, merge and branch cleanup in Local Cortex. Suite **1,861 passed** (SQLite; Postgres in CI). See section 0.22.
 - **2026-12-28 (ae)**: Full Autonomy per project, the project panel and a calmer sidebar, and the three bugs from 0.20. Suite **1,782 passed** (SQLite; Postgres in CI). See section 0.21.
 - **2026-12-28 (ad)**: version 2 of the evaluation tasks, the docstring and edge case rule, and high against xhigh. high 23 of 24, with the rule 24 of 24; xhigh 23 of 24 and 3 times
   slower. Suite **1,686 passed** (SQLite; Postgres in CI). See section 0.20.

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from .local_git import find_repo
 from .local_github import GitAction, GitHub
+from .local_merge import Merger
 from .local_workspace import Change, Workspace, WorkspaceError, text_fingerprint
 from .stop_signal import StopSignal
 
@@ -87,7 +88,11 @@ def perform_git_action(store: LocalStore, action: dict, stop: StopSignal | None 
     if not repo:
         raise WorkspaceError("The folder is not a git repository any more.")
     repo.stop = stop
-    result = GitHub(repo, connection).perform(action["kind"], action["details"], lambda changed: store.save_git_details(action["id"], changed))
+    github = GitHub(repo, connection)
+    if action["kind"] == "merge":
+        result = Merger(github, store, workspace_id).merge(action["details"])
+    else:
+        result = github.perform(action["kind"], action["details"], lambda changed: store.save_git_details(action["id"], changed))
     store.settle_git_action(action["id"], "done", result)
 
 
@@ -128,8 +133,9 @@ class Autopilot:
 
     def change(self, change: Change) -> None:
         """Write it. Raises WorkspaceError if nothing was written."""
-        if any((c.path, c.old_text, c.new_text) == (change.path, change.old_text, change.new_text) for c in self.written):
-            # An insertion still fits after it was made. But when the text is gone again, for example after Undo, this is meant.
+        inserts = change.kind == "edit" and change.old_text in change.new_text  # only then it still fits after it was made
+        if inserts and any((c.path, c.old_text, c.new_text) == (change.path, change.old_text, change.new_text) for c in self.written):
+            # When the text is gone again, for example after Undo, this is meant.
             if change.new_text in Workspace(self.root).read_text(change.path):
                 raise WorkspaceError("You already made exactly this change, and it is in the file. Don't make it again.")
         place = self._begin()

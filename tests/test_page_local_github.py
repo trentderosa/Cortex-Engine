@@ -7,6 +7,7 @@ from tests.test_local_agent import call
 from tests.test_local_git import commit, git
 from tests.test_local_github import NAME, folder, github, head, pushed  # noqa: F401
 from tests.test_local_github_app import BRANCH, COMMIT
+from tests.test_local_merge import MERGE, OPTIONAL, PASSED, REVIEW, merged, pull_request, shop, tell  # noqa: F401
 from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401
 from tests.test_page_local_agent import ask, attach, cards, click, local_only  # noqa: F401
 
@@ -121,3 +122,21 @@ def test_a_pull_request_card_and_its_link(connected, folder, github, monkeypatch
     links = "renderGitCard({...%s, result: {summary: 's', url: %s}}).textContent.includes('Open on GitHub')"
     action = json.dumps({"kind": "branch", "reason": "r", "status": "done", "details": {"branch": "b", "base": "main", "repo": NAME}})
     assert [connected.run(links % (action, json.dumps(u))) for u in ("https://github.com/a/b/pull/1", "javascript:alert(1)//https://github.com/a/b/pull/1", "https://evil.example/a/b/pull/1")] == [True, False, False]
+
+
+def test_a_merge_card_shows_what_it_rests_on(connected, folder, shop, monkeypatch):  # noqa: F811
+    commit(folder, {"calc.py": "fixed\n"}, "Fix add")
+    git(folder, "push", "-q", str(shop.path), "feat/x")
+    git(folder, "update-ref", "refs/remotes/origin/feat/x", "HEAD")
+    pull_request(shop, title="Fix <b>add</b>")
+    tell(shop, checks=[PASSED])
+    ask(connected, monkeypatch, [REVIEW], OPTIONAL, [MERGE], "Please approve.", "All done.")
+    (card,) = cards(connected)
+    for text in ("Merge this pull request?", "Merges feat/x into main (squash), as trent", "Independent review: clean", "Checks passed: Tests", "Optional remark of the reviewer: calc.py: No docstring",
+                 "deletes the branch feat/x on GitHub and here"):  # fmt: skip
+        assert text in card, text
+    assert connected.run("['.approve', '.reject'].map(b => chatEl.querySelector('.git-card').querySelector(b).textContent)") == ["Merge", "Reject"]
+    assert "Independent review of the pull request" in connected.run("chatEl.textContent") and not merged(shop)
+    click(connected, "approve")
+    assert "was merged into main" in cards(connected)[0] and git(folder, "branch", "--show-current").strip() == "main"
+    assert "All done." in connected.run("chatEl.textContent")
