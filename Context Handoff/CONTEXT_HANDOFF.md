@@ -942,6 +942,21 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
   The review of exactly that commit is still needed. Limits: Makefiles that include their `test` rule from another file, and Maven or Gradle projects that need other libraries.
 - **Checked:** `scripts/live_premerge_check.py` (new, about 25 s, no model): 13 of 13 cases in real VMs, among them a memory error that asserts miss and a test that calls `System.exit(0)`.
 
+## 0.30 Phase 3, slice 1: a Linux desktop to watch and control (2026-12-29, branch `feat/desktop-vm`)
+
+**What it is:** the "Desktop" button at the top of Local Cortex opens a pane with Start, Stop, Open Chromium, Paste, Update, Reset and Larger. The first start builds the image (about 45 s here, 3 GB); later it takes about 2 s.
+- **VM** (`core/desktop.py`, image in `gpt_project/desktop/`): Debian trixie with Xvfb, openbox, tint2, x11vnc and Chromium. 4 CPUs, 4 GB, read-only system disk, user 1000, no capabilities; Chromium keeps its own sandbox.
+  Only `/data` (a volume) is kept: Chromium's profile and Downloads. One desktop per user and database, so live checks never touch Trent's.
+- **The screen, stricter than the plan:** no websockify and no port on 127.0.0.1. Any program on the Mac could connect to such a port. Instead the app runs `container exec … cortex-view` (x11vnc on its input and output) and
+  passes the bytes through the WebSocket `/desktop/screen`. It wants local mode, this computer, the app's own origin, a session (checked again every 15 s) and a running desktop. One viewer at a time: a new one takes over.
+  Don't switch to x11vnc's own network options: with `-rfbport 0` it still listened on port 5900 over IPv6. `--publish-socket` can't see a socket on a tmpfs.
+- **noVNC 1.7.0** is in `web/novnc`, unchanged, and is served only in local mode. `websockets` is a new requirement (uvicorn needs it). Hosted installs it too, but has no use for it.
+- **Stop closes Chromium's windows** and only then ends the VM. At a signal, Chromium ends without writing the cookies of the last 30 seconds. Session cookies are kept too (policy `RestoreOnStartup`). Closing the app also stops a desktop that was used since the app started; one left over from a crash is shown as running and can be stopped.
+- **Update** builds the image again with the newest Chromium and keeps the logins. Nothing does this on its own, so do it now and then.
+- **Limits:** the VM can reach the home network, like any computer in it. Passwords saved in Chromium are in the volume without a password of their own. No sound. The Mac's clipboard goes in only with "Paste" (`cortex-paste`, gone from the VM's clipboard after 5 s; x11vnc's own clipboard garbles characters like é); nothing comes out.
+- **Checked:** `scripts/live_desktop_check.py` (new, about 45 s, no model): 23 of 23 with the real VM. In a real browser: clicking, typing, scrolling, Paste, Larger, Stop.
+- **Next (slice 2):** JMU Canvas and MyMadison. Not tried yet: signing in to JMU with Duo in this browser. The agent has no tool for the desktop; giving it one needs Trent's rules about what it may do while signed in.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -1002,6 +1017,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 
 ## Changelog (newest first)
 
+- **2026-12-29 (an)**: Phase 3, slice 1: the Linux desktop in Local Cortex. Suite **2,311 passed** (SQLite; Postgres in CI). See section 0.30.
 - **2026-12-29 (am)**: icon in the browser tab, links stay whole, C and Java tests before a merge without CI. Suite **2,257 passed** (SQLite; Postgres in CI). See section 0.29.
 - **2026-12-29 (al)**: sandboxes for C and Java, and Create New Repo. Suite **2,217 passed** (SQLite; Postgres in CI). See section 0.28.
 - **2026-12-29 (ak)**: the reviewer gets only the request of its own pull request, asked-for demo scripts are allowed, and a plain-English recap. Suite **2,127 passed** (SQLite; Postgres in CI). See section 0.27.

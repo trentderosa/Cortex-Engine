@@ -1,0 +1,34 @@
+#!/bin/sh
+# Starts the screen, the window manager and Chromium, and ends with the VM. /data is the only place that is kept.
+umask 077
+mkdir -m 1777 /tmp/.X11-unix
+mkdir -p "$XDG_RUNTIME_DIR" /data/Downloads || exit 1
+rm -f /data/chromium/SingletonLock /data/chromium/SingletonSocket /data/chromium/SingletonCookie # left behind if the VM was killed; only one VM uses this folder
+
+Xvfb "$DISPLAY" -screen 0 1440x900x24 -nolisten tcp >/tmp/screen.log 2>&1 &
+screen=$!
+for _ in $(seq 100); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done
+xdpyinfo >/dev/null 2>&1 || { echo "The screen did not start."; cat /tmp/screen.log; exit 1; }
+
+leave() {
+  # Only a Chromium whose windows are closed writes its newest cookies: at a signal it just ends. A page can hold up the closing.
+  for _ in $(seq 12); do
+    pgrep -x chromium >/dev/null || break
+    window=$(xdotool search --onlyvisible --class chromium 2>/dev/null | tail -n 1)
+    [ -z "$window" ] || timeout 1 xdotool windowactivate --sync "$window" key --clearmodifiers alt+F4 2>/dev/null
+    sleep 0.3
+  done
+  pkill -TERM -o -x chromium
+  for _ in $(seq 20); do pgrep -x chromium >/dev/null || break; sleep 0.1; done
+  sync # the VM ends at once, and what is not on its disk by then is lost
+  exit 0
+}
+trap leave TERM INT
+
+xsetroot -solid '#1d2b44'
+openbox >/tmp/openbox.log 2>&1 &
+tint2 >/tmp/tint2.log 2>&1 &
+cortex-browser
+touch /tmp/ready
+wait "$screen"
+echo "The screen ended."

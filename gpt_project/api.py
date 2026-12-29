@@ -14,7 +14,9 @@ from datetime import datetime
 from uuid import uuid4
 
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile, File, Form
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile, File, Form, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
+from fastapi.requests import HTTPConnection
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -56,6 +58,7 @@ from .core.config import (
 )
 from .core.llm_wrapper import IMAGE_MODEL, OPENAI_MODELS, LLMError, LLMRemoteModelRefused, LLMWrapper, thinking_tokens
 from .core.dependencies import Dependencies, read_dependencies
+from .core.desktop import Desktop
 from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
 from .core.local_actions import GIT_BUSY, Autopilot, as_change, changing_files, perform_git_action, using_git
@@ -705,7 +708,7 @@ def _public_citations(citations: list[dict]) -> list[dict]:
     return [{"index": i, "group": c["group"], "text": c["text"], "label": c["label"]} for i, c in enumerate(citations)]
 
 
-def _token_from_request(request: Request) -> str | None:
+def _token_from_request(request: HTTPConnection) -> str | None:
     auth = (request.headers.get("Authorization") or "").strip()
     if not auth.lower().startswith("bearer "):
         cookie_token = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
@@ -714,7 +717,7 @@ def _token_from_request(request: Request) -> str | None:
     return token or None
 
 
-def _current_user(request: Request) -> dict | None:
+def _current_user(request: HTTPConnection) -> dict | None:
     """The signed-in user, or None for a guest who sent no session.
 
     A session that has ended is a 401 and never a guest: the page still looks signed in, so the chat would be saved
@@ -943,7 +946,7 @@ def _load_memory_context_rings(
     return "".join(sections), meta
 
 
-def _check_local_request(request: Request) -> None:
+def _check_local_request(request: HTTPConnection) -> None:
     """Only this app's own page, opened on this computer, may use the user's files.
 
     Web pages can send requests to servers on the visitor's own computer. The host name stops a page whose domain was pointed
@@ -1449,6 +1452,16 @@ def shutdown_live_updates() -> None:
     if embedded_scheduler:
         embedded_scheduler.shutdown(wait=False)
         embedded_scheduler = None
+
+
+@app.on_event("shutdown")
+def shutdown_desktops() -> None:
+    """The desktop is of no use without the page, and would keep its memory."""
+    for desktop in list(_desktops.values()):
+        try:
+            desktop.stop()
+        except SandboxError:
+            logger.warning("desktop_stop_failed")
 
 
 @app.get("/health")
@@ -3156,3 +3169,139 @@ def invite_to_workspace(workspace_id: str, body: InviteToWorkspaceRequest, reque
         raise HTTPException(status_code=409, detail="User is already a member of this workspace.")
 
     return {"invited": True, "user_id": invitee["id"], "email": invitee["email"]}
+
+
+# ---------------------------------------------------------------------------
+# The Linux desktop (Local Cortex only)
+# ---------------------------------------------------------------------------
+_desktops: dict[str, Desktop] = {}
+_desktops_lock = threading.Lock()
+SCREEN_CHECK_SECONDS = 15
+NOVNC = {f"{path.relative_to(WEB_DIR / 'novnc').as_posix()}": path for path in (WEB_DIR / "novnc").rglob("*.js")}
+
+
+def _desktop(request: HTTPConnection) -> Desktop:
+    """The signed-in user's own desktop, only for the app's page on this computer."""
+    _check_local_request(request)
+    user = _current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Sign in to use the desktop.")
+    owner = f"{_local_store().owner()[0]}:{user['id']}"
+    with _desktops_lock:
+        return _desktops.setdefault(owner, Desktop(owner))
+
+
+def _change_desktop(desktop: Desktop, change) -> dict:
+    try:
+        change()
+    except SandboxError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return desktop.status()
+
+
+@app.get("/desktop")
+def show_desktop(desktop: Desktop = Depends(_desktop)) -> dict:
+    return desktop.status()
+
+
+class StartDesktop(BaseModel):
+    update: bool = False  # build it again first, with the newest Chromium
+
+
+@app.post("/desktop/start")
+def start_desktop(body: StartDesktop, desktop: Desktop = Depends(_desktop)) -> dict:
+    """The first time, this downloads Debian and Chromium. Later it only starts the VM, which has the internet."""
+    return _change_desktop(desktop, lambda: desktop.start(body.update))
+
+
+@app.post("/desktop/stop")
+def stop_desktop(desktop: Desktop = Depends(_desktop)) -> dict:
+    return _change_desktop(desktop, desktop.stop)
+
+
+@app.post("/desktop/reset")
+def reset_desktop(desktop: Desktop = Depends(_desktop)) -> dict:
+    return _change_desktop(desktop, desktop.reset)
+
+
+@app.post("/desktop/browser")
+def open_desktop_browser(desktop: Desktop = Depends(_desktop)) -> dict:
+    return _change_desktop(desktop, desktop.open_browser)
+
+
+class PasteIntoDesktop(BaseModel):
+    text: str = Field(min_length=1, max_length=20_000)
+
+
+@app.post("/desktop/paste")
+def paste_into_desktop(body: PasteIntoDesktop, desktop: Desktop = Depends(_desktop)) -> dict:
+    """The text can be a password: it is never logged or kept."""
+    return _change_desktop(desktop, lambda: desktop.paste(body.text))
+
+
+@app.get("/novnc/{path:path}", include_in_schema=False, dependencies=[Depends(_check_local_request)])
+def novnc_file(path: str) -> FileResponse:
+    if path not in NOVNC:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return FileResponse(NOVNC[path], media_type="text/javascript")
+
+
+@app.websocket("/desktop/screen")
+async def desktop_screen(socket: WebSocket) -> None:
+    """The only way to the screen. Passes bytes between the page and the VM, and never looks at them or logs them."""
+    try:
+        if not socket.headers.get("origin"):  # browsers always send it here, and don't stop other pages from connecting
+            raise HTTPException(status_code=403)
+        desktop = await run_in_threadpool(_desktop, socket)
+        command, env = await run_in_threadpool(desktop.view_command)
+    except (HTTPException, SandboxError):
+        await socket.close(code=1008)
+        return
+    await socket.accept()
+    token = _token_from_request(socket)
+    pipe = asyncio.subprocess.PIPE
+    process = await asyncio.create_subprocess_exec(*command, env=env, stdin=pipe, stdout=pipe, stderr=asyncio.subprocess.DEVNULL)
+
+    async def to_page() -> None:
+        while data := await process.stdout.read(65536):
+            await socket.send_bytes(data)
+
+    async def to_vm() -> None:
+        while True:
+            process.stdin.write(await socket.receive_bytes())
+            await process.stdin.drain()
+
+    async def while_signed_in() -> None:
+        while await run_in_threadpool(storage.get_user_by_token, token, max_age_days=SESSION_ABSOLUTE_MAX_DAYS):
+            await asyncio.sleep(SCREEN_CHECK_SECONDS)
+
+    tasks = [asyncio.create_task(part()) for part in (to_page, to_vm, while_signed_in)]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        page_left = tasks[1].done() and isinstance(tasks[1].exception(), WebSocketDisconnect)
+    finally:  # on its own, so that it also happens when this request is cancelled
+        ending = asyncio.create_task(_end_view(process, tasks))
+        _ending_views.add(ending)
+        ending.add_done_callback(_ending_views.discard)
+    if not page_left:
+        try:
+            await socket.close()
+        except RuntimeError:
+            pass  # the page has closed it meanwhile
+
+
+_ending_views: set[asyncio.Task] = set()
+
+
+async def _end_view(process: asyncio.subprocess.Process, tasks: list[asyncio.Task]) -> None:
+    try:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)  # a viewer that left, or a VM that was stopped, is no error
+        process.stdin.close()
+        await asyncio.wait_for(process.wait(), 3)  # so that the VM can tidy up after this viewer
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        if process.returncode is None:
+            process.kill()

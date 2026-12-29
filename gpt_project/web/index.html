@@ -701,6 +701,21 @@
     .step-note { color: var(--muted); padding-left: 14px; }
     .step-view .change-diff { margin-top: 6px; max-height: 240px; border: 1px solid var(--line); border-radius: 8px; background: var(--pre-bg); color: var(--ink); }
     .step-view summary { font-weight: 400; }
+    /* The Linux desktop, above the chat. */
+    .desktop-pane { display: none; min-width: 0; min-height: 0; flex-direction: column; border-bottom: 1px solid var(--line); background: var(--aside-bg); }
+    .desktop-open main { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+    .desktop-open.desktop-live main { grid-template-rows: auto minmax(0, 3fr) minmax(0, 2fr) auto; }
+    .desktop-open .desktop-pane { display: flex; }
+    .desktop-open.desktop-live.desktop-large main { grid-template-rows: auto minmax(0, 1fr); }
+    .desktop-live.desktop-large #chat, .desktop-live.desktop-large #form { display: none; }
+    .desktop-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 18px; }
+    .desktop-state { display: inline-flex; align-items: center; gap: 7px; margin-right: auto; font-size: 13px; font-weight: 600; }
+    .desktop-state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .desktop-state[data-state="running"]::before { background: #2da44e; }
+    .desktop-state[data-state="starting"]::before { background: #d4a017; }
+    .desktop-state[data-state="error"]::before { background: var(--error); }
+    .desktop-text { padding: 0 18px 10px; font-size: 13px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+    .desktop-screen { flex: 1; min-height: 0; background: #1d2b44; }
     .live-turn { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 18px; border-top: 1px solid var(--line); background: var(--brand-soft); font-size: 13px; }
     .live-turn span { min-width: 0; overflow-wrap: anywhere; }
     .workspace-menu-btn { border: 0; background: transparent; color: var(--muted); border-radius: 6px; padding: 4px 9px; margin-right: 4px; font-size: 16px; line-height: 1; cursor: pointer; flex-shrink: 0; opacity: 0; }
@@ -908,10 +923,26 @@
           <span id="autonomyBadge" class="autonomy-badge" style="display:none;">Full Autonomy is on</span>
         </div>
         <div class="header-actions">
+          <button id="toggleDesktopBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="desktopPane" aria-expanded="false">Desktop</button>
           <button id="toggleProjectPanelBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="projectPanel">Project</button>
           <button id="toggleSidebarBtn" class="sidebar-toggle" type="button">Hide Sidebar</button>
         </div>
       </header>
+      <section id="desktopPane" class="desktop-pane" aria-label="Linux desktop">
+        <div class="desktop-bar">
+          <span id="desktopState" class="desktop-state" role="status"></span>
+          <button id="desktopStartBtn" class="section-toggle-btn" type="button">Start</button>
+          <button id="desktopScreenBtn" class="section-toggle-btn" type="button">Show the screen</button>
+          <button id="desktopBrowserBtn" class="section-toggle-btn" type="button">Open Chromium</button>
+          <button id="desktopPasteBtn" class="section-toggle-btn" type="button" title="Types what you last copied on this Mac into the desktop">Paste</button>
+          <button id="desktopStopBtn" class="section-toggle-btn" type="button">Stop</button>
+          <button id="desktopUpdateBtn" class="section-toggle-btn" type="button" title="Gets the newest Chromium and keeps your logins">Update</button>
+          <button id="desktopResetBtn" class="section-toggle-btn" type="button">Reset</button>
+          <button id="desktopLargeBtn" class="section-toggle-btn" type="button" aria-pressed="false">Larger</button>
+        </div>
+        <div id="desktopText" class="desktop-text"></div>
+        <div id="desktopScreen" class="desktop-screen" style="display:none;"></div>
+      </section>
       <section id="chat"></section>
       <div id="liveTurn" class="live-turn" style="display:none;" role="status">
         <span id="liveTurnText"></span>
@@ -2231,6 +2262,7 @@
       if (currentUser && !user && liveTurn?.kept) forgetTurn(); // the next person here must not see it
       currentUser = user || null;
       const loggedIn = !!currentUser;
+      renderDesktop();
       const isCreator = !!currentUser?.is_creator;
       authEmailEl.style.display = loggedIn ? "none" : "";
       authPasswordEl.style.display = loggedIn ? "none" : "";
@@ -2307,6 +2339,185 @@
       }
     }
 
+    // The Linux desktop of Local Cortex. The screen is drawn by noVNC, which is only loaded when it is needed.
+    const DESKTOP_STATES = { stopped: "Stopped", starting: "Starting", running: "Running", error: "Error" };
+    const DESKTOP_HINT = "A small Linux computer with its own browser, apart from your files. Logins and downloads stay on this Mac until you reset it.";
+    let desktopOpen = false;
+    let desktop = null; // what the server last said
+    let desktopBusy = ""; // what a button is doing
+    let desktopNote = "";
+    let desktopView = null; // the connected screen
+    let desktopTimer = null;
+    let desktopTurn = 0; // answers to older questions don't count
+    let loadScreen = async () => (await import("/novnc/core/rfb.js")).default;
+
+    function renderDesktop() {
+      const available = !!currentUser && !!authRuntime?.local_only;
+      const button = document.getElementById("toggleDesktopBtn");
+      button.style.display = available ? "" : "none";
+      if (!available && desktopOpen) return setDesktopOpen(false);
+      button.setAttribute("aria-expanded", String(desktopOpen));
+      appEl.classList.toggle("desktop-open", desktopOpen);
+      appEl.classList.toggle("desktop-live", !!desktopView);
+      const state = desktop?.state;
+      const running = state === "running";
+      const stateEl = document.getElementById("desktopState");
+      stateEl.textContent = desktopBusy || DESKTOP_STATES[state] || "Checking";
+      stateEl.dataset.state = state || "";
+      const show = (id, on) => {
+        const el = document.getElementById(id);
+        el.style.display = on ? "" : "none";
+        el.disabled = !!desktopBusy;
+      };
+      show("desktopStartBtn", state === "stopped" || state === "error");
+      show("desktopScreenBtn", running && !desktopView);
+      show("desktopLargeBtn", !!desktopView);
+      show("desktopBrowserBtn", running);
+      show("desktopPasteBtn", running && !!desktopView);
+      show("desktopStopBtn", running || state === "starting");
+      show("desktopUpdateBtn", !!state && state !== "starting");
+      show("desktopResetBtn", !!state && state !== "starting");
+      if (!running && desktopNote.startsWith("The screen")) desktopNote = "";
+      const text = desktopNote || desktop?.message || (state === "stopped" ? DESKTOP_HINT : "");
+      document.getElementById("desktopText").textContent = text;
+      document.getElementById("desktopText").style.display = text ? "" : "none";
+      document.getElementById("desktopScreen").style.display = desktopView ? "" : "none";
+    }
+
+    function setDesktopOpen(open) {
+      desktopOpen = open;
+      clearTimeout(desktopTimer);
+      desktopTurn++;
+      if (open) {
+        desktopNote = "";
+        renderDesktop();
+        return refreshDesktop();
+      }
+      desktop = null;
+      closeDesktopView();
+      renderDesktop();
+    }
+
+    function closeDesktopView() {
+      const view = desktopView;
+      desktopView = null;
+      view?.disconnect();
+    }
+
+    async function refreshDesktop() {
+      clearTimeout(desktopTimer);
+      const turn = ++desktopTurn;
+      let found = null;
+      try {
+        const res = await apiFetch("/desktop");
+        found = res.ok ? await res.json() : null;
+      } catch (_) {}
+      if (turn !== desktopTurn || !desktopOpen) return;
+      await takeDesktop(found || { state: "error", message: "Local Cortex did not answer." });
+    }
+
+    // Takes over what the server said, and asks again in a while.
+    async function takeDesktop(found) {
+      const before = desktop?.state;
+      desktop = found;
+      clearTimeout(desktopTimer);
+      desktopTimer = setTimeout(refreshDesktop, found.state === "starting" ? 1500 : 5000);
+      if (found.state !== "running") closeDesktopView();
+      renderDesktop();
+      if (found.state === "running" && before !== "running") await showDesktopScreen();
+    }
+
+    async function showDesktopScreen() {
+      if (desktopView || desktop?.state !== "running") return;
+      const turn = desktopTurn;
+      desktopNote = "";
+      try {
+        const Screen = await loadScreen();
+        if (turn !== desktopTurn && desktop?.state !== "running" || desktopView || !desktopOpen) return;
+        const place = document.getElementById("desktopScreen");
+        place.innerHTML = "";
+        place.style.display = "";
+        appEl.classList.add("desktop-live"); // so that the screen is measured at its real size
+        const view = new Screen(place, `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/desktop/screen`, { shared: true });
+        view.scaleViewport = true;
+        view.background = "#1d2b44";
+        view.addEventListener("disconnect", () => {
+          if (desktopView !== view) return; // closed on purpose
+          desktopView = null;
+          if (desktopBusy) return renderDesktop(); // for example Stop, which then says how it went
+          desktopNote = "The screen was disconnected. It may be open in another tab.";
+          refreshDesktop();
+        });
+        desktopView = view;
+      } catch (_) {
+        desktopNote = "The screen could not be shown.";
+        renderDesktop();
+        return;
+      }
+      renderDesktop();
+    }
+
+    async function changeDesktop(action, busy, body) {
+      if (desktopBusy) return;
+      desktopBusy = busy;
+      desktopNote = "";
+      clearTimeout(desktopTimer);
+      const turn = ++desktopTurn;
+      renderDesktop();
+      let found = null;
+      try {
+        const res = await apiFetch(`/desktop/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+        const answer = await res.json().catch(() => ({}));
+        if (res.ok) found = answer;
+        else desktopNote = typeof answer.detail === "string" ? answer.detail : "That did not work.";
+      } catch (_) {
+        desktopNote = "Local Cortex did not answer.";
+      }
+      desktopBusy = "";
+      if (turn !== desktopTurn || !desktopOpen) return renderDesktop();
+      if (found) await takeDesktop(found);
+      else await refreshDesktop();
+    }
+
+    // Types this Mac's clipboard into the desktop. Nothing is ever read from the desktop's clipboard.
+    async function pasteIntoDesktop() {
+      let text = "";
+      try {
+        text = await navigator.clipboard.readText();
+      } catch (_) {
+        desktopNote = "Your browser did not allow reading the clipboard.";
+        return renderDesktop();
+      }
+      if (!text) {
+        desktopNote = "There is no text on this Mac's clipboard.";
+        return renderDesktop();
+      }
+      if (text.length > 20000) {
+        desktopNote = "That text is too long to paste. The limit is 20,000 characters.";
+        return renderDesktop();
+      }
+      await changeDesktop("paste", "Pasting", { text });
+      desktopView?.focus();
+    }
+
+    document.getElementById("toggleDesktopBtn").addEventListener("click", () => setDesktopOpen(!desktopOpen));
+    document.getElementById("desktopStartBtn").addEventListener("click", () => changeDesktop("start", "Starting"));
+    document.getElementById("desktopStopBtn").addEventListener("click", () => changeDesktop("stop", "Stopping"));
+    document.getElementById("desktopScreenBtn").addEventListener("click", showDesktopScreen);
+    document.getElementById("desktopPasteBtn").addEventListener("click", pasteIntoDesktop);
+    document.getElementById("desktopBrowserBtn").addEventListener("click", () => changeDesktop("browser", "Opening Chromium"));
+    document.getElementById("desktopUpdateBtn").addEventListener("click", () => {
+      if (confirm("Get the newest Chromium? This takes a few minutes and restarts the desktop. Your logins are kept.")) return changeDesktop("start", "Updating", { update: true });
+    });
+    document.getElementById("desktopResetBtn").addEventListener("click", () => {
+      if (confirm("Reset the desktop? This deletes its logins, cookies, history and downloads. This cannot be undone.")) return changeDesktop("reset", "Resetting");
+    });
+    document.getElementById("desktopLargeBtn").addEventListener("click", (event) => {
+      const large = appEl.classList.toggle("desktop-large");
+      event.target.setAttribute("aria-pressed", String(large));
+      event.target.textContent = large ? "Smaller" : "Larger";
+    });
+
     async function refreshAuthRuntime() {
       try {
         const res = await apiFetch("/health");
@@ -2314,6 +2525,7 @@
         authRuntime = await res.json();
         applyWebAvailability(authRuntime);
         document.getElementById("peopleSection").style.display = authRuntime.local_only ? "none" : ""; // Local Cortex has one user
+        renderDesktop();
         const directResetEnabled = !!authRuntime.password_reset_dev_mode;
         resetNewPasswordEl.style.display = directResetEnabled && !currentUser ? "" : "none";
         resetPasswordBtnEl.style.display = directResetEnabled && !currentUser ? "" : "none";

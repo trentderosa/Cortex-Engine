@@ -15,8 +15,8 @@ from gpt_project.core.config import BASE_DIR
 
 # Imported inside try/except with a working fallback, so not required.
 OPTIONAL = {"ddgs"}
-# Needed at startup by FastAPI for Form/File routes, but never imported by our code.
-IMPLICIT = {"python-multipart"}
+# Never imported by our code, but needed: by FastAPI at startup for Form/File routes, and by uvicorn for the screen of the desktop.
+IMPLICIT = {"python-multipart", "websockets"}
 
 
 def _normalize(name: str) -> str:

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Pastes its input where the cursor is. The text is gone from the clipboard after 5 seconds, because it can be a password.
+file=$(mktemp) && cat >"$file"
+pkill -x xclip
+setsid timeout 5 xclip -quiet -selection clipboard -in "$file" >/dev/null 2>&1 </dev/null &
+for _ in $(seq 30); do timeout 1 xclip -selection clipboard -out 2>/dev/null | cmp -s - "$file" && break; sleep 0.05; done
+rm -f "$file"
+xdotool key --clearmodifiers ctrl+v

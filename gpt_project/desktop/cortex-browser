@@ -1,0 +1,3 @@
+#!/bin/sh
+# Opens Chromium, or a new window if it is running. It keeps its own sandbox: never add --no-sandbox.
+setsid chromium --user-data-dir=/data/chromium --password-store=basic --no-first-run --start-maximized >/tmp/chromium.log 2>&1 </dev/null &
