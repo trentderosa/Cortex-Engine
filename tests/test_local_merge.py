@@ -151,7 +151,19 @@ def test_what_the_reviewer_cannot_see_is_never_clean(ready, shop, store):
     text, summary = m.review()
     assert summary == "#12 not complete" and "logo.png (not a text file)" in text and "big.txt (too large)" in text and "may hold secrets" in text and ".env" not in text
     seen = json.dumps(m.asked)
-    assert "return a + b" in seen, "a setting of the repository can't hide a file from the reviewer" and "A=1" not in seen
+    assert "return a + b" in seen, "a setting of the repository can't hide a file from the reviewer"
+    assert "A=1" not in seen
+    with pytest.raises(GitError, match="or not completely"):
+        m.propose("r")
+
+
+def test_a_file_whose_changes_git_does_not_show_is_never_clean(ready, shop, store, monkeypatch):
+    """Every change shows something. Nothing means that git did not find the name, and the reviewer would not hear of the file."""
+    m = merger(ready, store, CLEAN)
+    real = m.repo.run
+    monkeypatch.setattr(m.repo, "run", lambda args, **more: (0, "", False) if "-p" in args and ":(top,literal)calc.py" in args else real(args, **more))
+    text, summary = m.review()
+    assert summary == "#12 not complete" and "calc.py (git does not show its changes)" in text
     with pytest.raises(GitError, match="or not completely"):
         m.propose("r")
 
@@ -237,11 +249,12 @@ def test_never_while_a_check_has_not_passed(ready, shop, store, bucket):
     m = merger(ready, store, CLEAN)
     m.review()
     details = m.propose("r").details
-    tell(shop, checks=[[*PASSED, {"name": "Lint", "bucket": bucket}]])
+    run = workflow_run("in_progress", None) if bucket == "pending" else workflow_run(conclusion="failure")
+    tell(shop, checks=[[*PASSED, {"name": "Lint", "bucket": bucket}]], runs=[run])
     for step in (lambda: m.propose("r"), lambda: m.merge(details)):  # also when it goes wrong after the card was shown
-        with pytest.raises(GitError, match=rf"Not all checks on GitHub have passed: Lint \({bucket}\)"):
+        with pytest.raises(GitError, match=rf"Not all checks on GitHub have passed: Lint \({bucket}\).*{'wait=true' if bucket == 'pending' else 'gh_pr_check_logs'}"):
             step()
-    tell(shop, checks=[[{"name": "Lint", "bucket": "skipping"}]])
+    tell(shop, checks=[[{"name": "Lint", "bucket": "skipping"}]], runs=[])
     with pytest.raises(GitError, match="skipped"):
         m.merge(details)
     assert not merged(shop)

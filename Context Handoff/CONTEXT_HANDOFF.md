@@ -848,7 +848,7 @@ it only picks the image. The evaluation keeps every turn, also the one that brok
 
 ## Changelog (newest first)
 
-- **2026-12-28 (af)**: independent review, merge and branch cleanup in Local Cortex. Suite **1,860 passed** (SQLite; Postgres in CI). See section 0.22.
+- **2026-12-28 (af)**: independent review, merge and branch cleanup in Local Cortex. Suite **1,861 passed** (SQLite; Postgres in CI). See section 0.22.
 - **2026-12-28 (ae)**: Full Autonomy per project, the project panel and a calmer sidebar, and the three bugs from 0.20. Suite **1,782 passed** (SQLite; Postgres in CI). See section 0.21.
 - **2026-12-28 (ad)**: version 2 of the evaluation tasks, the docstring and edge case rule, and high against xhigh. high 23 of 24, with the rule 24 of 24; xhigh 23 of 24 and 3 times
   slower. Suite **1,686 passed** (SQLite; Postgres in CI). See section 0.20.

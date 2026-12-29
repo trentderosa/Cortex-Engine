@@ -136,7 +136,10 @@ class Merger:
                 args = ["diff-tree", "-r", "-p", "--text", f"-U{CONTEXT_LINES}", *local_git.DIFF, base, head, "--"]
                 args += [f":(top,literal){path}", *(f":(top,exclude,literal){other}" for other in below)]
                 _, diff, cut = self.repo.run(args, limit=MAX_FILE_DIFF_CHARS, extra={"GIT_LITERAL_PATHSPECS": "0"})
-                material.unread.append(f"{shown} (too large)") if cut else material.diffs.append((path, diff))
+                if cut or not diff.strip():  # every change shows something, so without that git did not find the name
+                    material.unread.append(f"{shown} ({'too large' if cut else 'git does not show its changes'})")
+                else:
+                    material.diffs.append((path, diff))
             elif state == "D":
                 material.diffs.append((path, f"Deleted, and not a text file: {shown}\n"))
             else:
@@ -190,14 +193,14 @@ class Merger:
     def _passed_checks(self, pr: dict, head: str) -> list[str] | None:
         """The names of the checks that passed. None: there are none. Raises GitError if one has not passed."""
         checks = self.github._checks(pr, "name,bucket")
-        if runs := self._open_runs(head):
-            raise GitError(f"Not every workflow on GitHub has succeeded for this commit: {', '.join(runs[:5])}. So it can't be merged. gh_pr_checks with wait=true waits for them.")
-        if not checks:
-            return None
         if bad := [c for c in checks if c["bucket"] not in ("pass", "skipping")]:
             shown = ", ".join(f"{one_line(c['name'])[:80]} ({c['bucket']})" for c in bad[:5])
             more = " Wait for them with gh_pr_checks and wait=true." if all(c["bucket"] == "pending" for c in bad) else " gh_pr_check_logs shows why."
             raise GitError(f"Not all checks on GitHub have passed: {shown}. So it can't be merged.{more}")
+        if runs := self._open_runs(head):
+            raise GitError(f"Not every workflow on GitHub has succeeded for this commit: {', '.join(runs[:5])}. So it can't be merged. gh_pr_checks with wait=true waits for those that are not finished; if one failed, the user can look at it on GitHub.")
+        if not checks:
+            return None
         passed = [one_line(c["name"])[:100] for c in checks if c["bucket"] == "pass"]
         if not passed:
             raise GitError("All checks on GitHub were skipped, so none of them says that this works. The user can look at it on GitHub.")
