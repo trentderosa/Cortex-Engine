@@ -19,7 +19,7 @@ from .sandbox import SandboxError, _cli_env, _readable, find_container_cli
 from .stop_signal import Stopped, StopSignal
 
 FILES = Path(__file__).resolve().parents[1] / "desktop"
-IMAGE_FILES = ("Dockerfile", "cortex-browser", "cortex-paste", "cortex-start", "cortex-view", "menu.xml", "policies.json", "tint2rc")
+IMAGE_FILES = ("Dockerfile", "browser_rules.py", "cortex-browser", "cortex-driver", "cortex-paste", "cortex-start", "cortex-view", "menu.xml", "policies.json", "tint2rc")
 BASE_IMAGE = "docker.io/library/debian:trixie-slim"
 NAME = "cortex-desktop-"  # every container and volume of ours; nothing else is ever touched
 LABEL = "cortex-desktop"  # not the sandboxes' label, so that their clean-up never sees the profile
@@ -34,6 +34,11 @@ STARTING = "Starting the desktop."
 
 class DesktopError(SandboxError):
     """The message is written for the user."""
+
+
+class DesktopStopped(DesktopError):
+    def __init__(self) -> None:
+        super().__init__("The desktop is not running.")
 
 
 def image_name() -> str:
@@ -117,6 +122,24 @@ class Desktop:
                 raise DesktopError("The desktop is not running.")
             if self._call(["exec", "--interactive", self.name, "cortex-paste"], 20, given=text.encode()).returncode:
                 raise DesktopError("The text could not be pasted.")
+
+    def ask_browser(self, request: dict, seconds: float, cancel: StopSignal | None = None) -> dict | None:
+        """The answer of cortex-driver in the VM. None: the VM has no such program, because it was started by an older version.
+
+        Without the lock, so that the user's Stop never waits for a page.
+        """
+        if not self.cli or not self._running():
+            raise DesktopStopped()
+        done = self._call(["exec", "--interactive", self.name, "cortex-driver", "ask"], seconds, cancel, given=json.dumps(request).encode() + b"\n")
+        if done.returncode:
+            if not self._running():
+                raise DesktopStopped()
+            return None
+        try:
+            answer = json.loads(done.stdout)
+        except ValueError as exc:
+            raise DesktopError("The desktop's browser gave no answer.") from exc
+        return answer if isinstance(answer, dict) else {}
 
     def view_command(self) -> tuple[list[str], dict[str, str]]:
         """(the command whose input and output are the screen, in the protocol of VNC; its environment)"""

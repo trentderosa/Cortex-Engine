@@ -3,7 +3,10 @@ import time
 
 import pytest
 
+from gpt_project import api
+from gpt_project.core.local_browser import STOPPED
 from tests.test_desktop import machine  # noqa: F401
+from tests.test_local_agent import Script, call
 from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401
 
 BUTTONS = ("Start", "Screen", "Browser", "Paste", "Stop", "Update", "Reset", "Large")
@@ -95,6 +98,35 @@ def test_signing_out_closes_it(pane):
     start(pane)
     pane.run("setAuthState(null)")
     assert pane.run("[desktopOpen, views[0].closed, byId('toggleDesktopBtn').style.display]") == [False, True, "none"]
+
+
+def test_a_browser_turn_opens_the_pane_and_shows_its_steps(pane, machine, monkeypatch):  # noqa: F811
+    start(pane)
+    pane.run("setDesktopOpen(false)")
+    seen = {"url": "https://canvas.jmu.edu/", "title": "Dashboard", "text": "Exam 1: 93%", "items": [], "moreItems": 0, "blocked": []}
+    machine.does(pages={"open": seen, "look": seen})
+    monkeypatch.setattr(api.llm, "chat_tools", Script([call("browser_open_url", url="https://canvas.jmu.edu")], [call("browser_snapshot")], "Exam 1: 93%.").chat_tools)
+    pane.send("Check my JMU Canvas")
+    assert pane.run("desktopOpen") is True and state(pane) == "Running"
+    assert "Agent steps (2)" in pane.chat and "Opened https://canvas.jmu.edu — Dashboard (canvas.jmu.edu)" in pane.chat and "Read the page" in pane.chat and "Exam 1: 93%." in pane.chat
+    pane.run("setDesktopOpen(false)")
+    monkeypatch.setattr(api.llm, "chat_tools", Script("Nothing else.").chat_tools)
+    pane.send("and else?")
+    assert pane.run("desktopOpen") is False
+
+
+def test_a_stopped_desktop_is_shown_with_its_start_button(page, machine, monkeypatch):  # noqa: F811
+    page.run(SCREEN)
+    monkeypatch.setattr(api.llm, "chat_tools", Script([call("browser_open_url", url="https://canvas.jmu.edu")]).chat_tools)
+    page.send("Check my JMU Canvas")
+    assert "Start" in shown(page) and STOPPED.split("'")[0] in page.chat and "then  Start" in page.chat and machine.desktops == []
+
+
+def test_stop_reaches_the_browser_turn(pane, machine):  # noqa: F811
+    pane.run("setAgentRun({ run_id: 'r1', browser: true, conversation_id: 'c' })")
+    pane.run("(network.fail = (url) => (url.endsWith('/browser-runs/r1/stop') ? 500 : 0))")
+    pane.run("stopEl.click()")
+    assert "Could not stop the agent" in pane.chat
 
 
 class TestHosted:

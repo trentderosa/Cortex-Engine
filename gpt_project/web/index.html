@@ -1618,6 +1618,7 @@
       gh_open_pr: "Asked to open a pull request for", gh_pr_checks: "Checked the pull request", gh_pr_check_logs: "Read why a check failed",
       review_pr_diff: "Independent review of the pull request", gh_merge_pr: "Asked to merge the pull request of",
       gh_list_prs: "Listed the pull requests", gh_view_pr: "Read the pull request", git_checkout_branch: "Asked to switch to the branch", gh_close_pr: "Asked to close the pull request",
+      browser_status: "Checked the desktop's browser", browser_open_url: "Opened", browser_snapshot: "Read the page", browser_click: "Clicked", browser_scroll: "Scrolled", browser_back: "Went back",
     };
 
     const AUTO_STEP_LABELS = { // with Full Autonomy it was done, or tried, and not only asked for
@@ -1630,6 +1631,7 @@
       git_status: "Checking git", git_diff: "Looking at the changes in", git_create_branch: "Working on a new branch", git_commit_and_push: "Working on the commit",
       gh_open_pr: "Working on the pull request", gh_pr_checks: "Checking the pull request", gh_pr_check_logs: "Reading why a check failed", review_pr_diff: "Independent review of the pull request",
       gh_merge_pr: "Working on the merge", gh_list_prs: "Listing the pull requests", gh_view_pr: "Reading the pull request", git_checkout_branch: "Working on switching the branch", gh_close_pr: "Working on closing the pull request",
+      browser_status: "Checking the desktop's browser", browser_open_url: "Opening", browser_snapshot: "Reading the page", browser_click: "Clicking", browser_scroll: "Scrolling", browser_back: "Going back",
     };
 
     // Everything below comes from the model or from files, so it is only ever set with textContent.
@@ -2986,7 +2988,7 @@
       stopEl.textContent = "Stopping...";
       let problem = "";
       try {
-        const res = await apiFetch(`/workspaces/${run.workspace_id}/runs/${run.run_id}/stop`, { method: "POST" });
+        const res = await apiFetch(run.browser ? `/browser-runs/${run.run_id}/stop` : `/workspaces/${run.workspace_id}/runs/${run.run_id}/stop`, { method: "POST" });
         if (!res.ok && res.status !== 404) problem = "Please try again."; // 404: it ended by itself just now
       } catch (err) {
         problem = err.message;
@@ -3107,6 +3109,10 @@
               followEnd(turn, () => live.step(parsed));
             } else if (eventName === "progress") {
               followEnd(turn, () => live.progress(parsed));
+              if (parsed.begins?.startsWith("browser_") && !turn.showedDesktop) {
+                turn.showedDesktop = true; // once, so that the user can close it
+                if (!turn.kept && !desktopOpen) setDesktopOpen(true);
+              }
             } else if (eventName === "replace" && parsed?.answer) {
               builtAnswer = parsed.answer;
               followEnd(turn, () => revealBubbleContent(bubble, builtAnswer));
