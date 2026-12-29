@@ -23,12 +23,31 @@ def rows(project_id, chats):
     """Every row of the database that belongs to the project or its chats, by table."""
     left = {}
     with api.storage.db.connect() as conn:
-        tables = [row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()]
+        names = "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public'" if api.storage.db.is_postgres else "SELECT name FROM sqlite_master WHERE type = 'table'"
+        tables = [row["name"] for row in conn.execute(names).fetchall()]
         for table in tables:
             for row in conn.execute(f"SELECT * FROM {table}").fetchall():
                 if {project_id, *chats} & {str(value) for value in dict(row).values()}:
                     left[table] = left.get(table, 0) + 1
     return left
+
+
+def parts(ids):
+    """How many rows there are that only name one of these: (undo of changes, chunks of uploads, chunks of project files)."""
+    changes, uploads, files = ids
+    with api.storage.db.connect() as conn:
+        return (
+            sum(row["change_id"] in changes for row in conn.execute("SELECT change_id FROM local_undo").fetchall()),
+            *(sum((row["source"], row["file_id"]) in {(source, i) for i in wanted} for row in conn.execute("SELECT source, file_id FROM document_chunks").fetchall()) for source, wanted in (("upload", uploads), ("knowledge", files))),
+        )
+
+
+def ids(project, talk):  # noqa: F811
+    with api.storage.db.connect() as conn:
+        return [
+            {row["id"] for row in conn.execute(f"SELECT id FROM {table} WHERE {column} = ?", (value,)).fetchall()}
+            for table, column, value in (("local_changes", "workspace_id", project), ("uploaded_files", "conversation_id", talk), ("user_knowledge_files", "workspace_id", project))
+        ]
 
 
 @pytest.fixture
@@ -63,16 +82,15 @@ def test_a_name_that_does_not_work(local, owner, project, name):  # noqa: F811
 def test_deleting_leaves_nothing_behind(local, owner, used, folder, tool):  # noqa: F811
     project, talk = used  # noqa: F811
     other = local.post("/workspaces", json={"name": "Other"}, headers=owner.headers).json()["id"]
-    before = rows(project, [talk])
+    before, own = rows(project, [talk]), ids(project, talk)
+    assert all(parts(own)), "there is something of each kind to delete"
     assert {"workspaces", "conversations", "messages", "uploaded_files", "user_knowledge_files", "workspace_memory_items", "local_changes", "local_commands", "local_folders",
             "local_sandboxes", "local_reviewers", "local_autonomy", "local_agent_steps"} <= set(before)  # fmt: skip
     text = (folder / "calc.py").read_text()
     response = delete(local, owner, project)
     assert response.status_code == 200 and response.json() == {"deleted": True, "workspace_id": project}
     assert rows(project, [talk]) == {}
-    with api.storage.db.connect() as conn:
-        assert [conn.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"] for t in ("local_undo",)] == [0]
-        assert conn.execute("SELECT COUNT(*) AS n FROM document_chunks WHERE terms LIKE '%launch%' OR terms LIKE '%budget%'").fetchone()["n"] == 0
+    assert parts(own) == (0, 0, 0)
     assert any(args[:2] == ["volume", "delete"] or args[:2] == ["volume", "rm"] for args in tool.calls), "its sandbox is gone too"
     assert (folder / "calc.py").read_text() == text and "+" in text, "the folder on disk stays as it is"
     assert [w["id"] for w in local.get("/workspaces", headers=owner.headers).json()["workspaces"]] == [other]
