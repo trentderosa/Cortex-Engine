@@ -951,3 +951,23 @@ def test_python_code_is_linted_where_it_is_committed(more, wanted):
     """In an ordinary chat it would only be one more command to approve."""
     system = local_agent.build_messages("Fix it", [], "shop", "", [], None, **{"can_run": True, **more})[0]["content"]
     assert ('["ruff", "check", "."]' in system) is wanted and "{lint}" not in system
+
+
+@pytest.mark.parametrize("autonomous", [False, True])
+@pytest.mark.parametrize("github", [False, True])
+def test_the_rules_allow_a_demo_that_was_asked_for_and_ask_for_a_recap(autonomous, github):
+    system = local_agent.build_messages("q", [], "shop", "", [], None, can_run=True, has_git=github, has_github=github, autonomous=autonomous)[0]["content"]
+    rules = " ".join(system.split())
+    assert "only tries something out for yourself doesn't" in rules
+    assert "A demo, example or benchmark script that the user asks for is different: it is the task, so write it as a file" in rules
+    assert "2 or 3 short sentences in plain English" in rules and "one short example of how to use it" in rules
+    assert "as long as the work isn't finished" in rules and "Show only commands and options that really exist" in rules
+
+
+def test_a_demo_script_that_was_asked_for_can_be_proposed_and_approved(local, owner, project, folder, monkeypatch):
+    demo = call("propose_new_file", path="examples/demo.py", content="print('hello')\n", reason="The demo you asked for.")
+    script(monkeypatch, [demo], "Here is the demo.")
+    (change,) = chat(local, owner, workspace_id=project, message="Write a demo script")[-1][1]["agent"]["changes"]
+    assert change["path"] == "examples/demo.py" and not (folder / "examples").exists()
+    assert local.post(f"/workspaces/{project}/changes/{change['id']}/approve", headers=owner.headers).status_code == 200
+    assert (folder / "examples/demo.py").read_text() == "print('hello')\n"

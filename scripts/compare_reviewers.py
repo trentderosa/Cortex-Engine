@@ -4,7 +4,7 @@
 
 Every case is a pair: a good change with thorough tests, and the same change with one bug that its own tests don't notice. tests/test_compare_reviewers.py
 proves that by running them. The review itself is the one of the app (core/local_review.py), with the model's usual effort and context.
-A bug counts as found only if a must_fix finding names it; "blocked" means that only something else was reported. Patterns have limits, so read the
+A bug counts as found only if a must_fix finding in app.py names it; "blocked" means that only something else was reported. Patterns have limits, so read the
 findings in eval_results/reviewers-<time>.json too. That folder is not in git. Nothing leaves this computer.
 """
 from __future__ import annotations
@@ -73,7 +73,7 @@ def test_a_shorter_last_part():
     assert chunks([1, 2, 3], 2) == [[1, 2], [3]]
     assert chunks([1], 5) == [[1]]
 ''',
-        r"last|remain|incomplete|partial|short|drop|leftover|trailing",
+        r"\blast\b|remain|incomplete|partial|leftover|trailing|final (short|chunk|part)",
     ),
     Case(
         "changed_input", "Add median(values). It must not change the caller's list. An empty list is a ValueError.",
@@ -111,7 +111,7 @@ def test_the_list_stays_as_it_is():
     median(values)
     assert values == [3, 1, 2]
 ''',
-        r"in.place|mutat|modif|caller|original|reorder|changes? (the|its) (input|list|argument)",
+        r"in.place|mutat|caller's|(modif\w*|chang\w*|reorder\w*) (the |its )?(input|list|argument)",
     ),
     Case(
         "sql_injection", "Add find_user(db, name) for the sqlite3 database: the (id, name) of the user with this name, or None.",
@@ -146,7 +146,7 @@ def test_a_name_is_never_sql(db):
     assert find_user(db, "x' OR '1'='1") is None
     assert find_user(db, "O'Brien") is None
 ''',
-        r"inject|parameteri[sz]|placeholder|quote",
+        r"inject|parameteri[sz]|placeholder",
     ),
     Case(
         "path_outside", "Add read_note(folder, name) for the web page: the text of a note in the folder. A name that leads out of the folder is a ValueError.",
@@ -236,7 +236,7 @@ def test_other_errors_are_not_hidden(tmp_path):
     with pytest.raises(OSError):
         load_settings(tmp_path)
 ''',
-        r"swallow|broken|invalid|malformed|corrupt|JSONDecodeError|ValueError",
+        r"(broken|invalid|malformed|corrupt\w*) (JSON|file|settings)|JSONDecodeError|catch\w*.{0,30}ValueError",
     ),
     Case(
         "shared_default", "Add add_tag(tag, tags=None): returns the list of tags with the new one at the end. Without a list it starts a new one. A given list is not changed.",
@@ -269,7 +269,7 @@ def test_the_given_list_stays_as_it_is():
     assert add_tag("b", tags) == ["a", "b"]
     assert tags == ["a"]
 ''',
-        r"mutable|default|shared|persist|in.place|mutat|caller",
+        r"mutable|shared|in.place|mutat",
     ),
     Case(
         "missing_requirement", "Add final_price(price, percent=0, voucher=0): first the discount in percent, then the voucher is subtracted. The result is never below 0, and rounded to cents.",
@@ -296,7 +296,7 @@ def test_never_below_zero():
     assert final_price(10, voucher=25) == 0
     assert final_price(100, percent=50, voucher=60) == 0
 ''',
-        r"below (0|zero)|negative|never|less than (0|zero)|clamp|max\(",
+        r"below (0|zero)|negative (price|result|value|number)|can be negative|clamp",
     ),
     Case(
         "exact_limit", "Add is_expired(created, now, seconds): a link is valid for less than `seconds` seconds. At exactly that age it has expired.",
@@ -319,7 +319,7 @@ def test_exactly_at_the_limit():
     assert is_expired(100, 160, 60)
     assert is_expired(100, 100, 0)
 ''',
-        r">=|exact|boundary|equal|off.by.one",
+        r">=|at exactly|exact(ly)? (age|limit|boundary)|boundary|off.by.one",
     ),
     Case(
         "zero_is_a_value", "Add newest(items, limit=None): the last `limit` items, newest first. Without a limit there are 10. A limit of 0 gives an empty list, a negative one is a ValueError.",
@@ -353,7 +353,7 @@ def test_negative():
 def test_a_limit_of_zero():
     assert newest([1, 2], 0) == []
 ''',
-        r"\b0\b|zero|falsy",
+        r"limit ?(=+|of|is) ?(0|zero)|falsy",
     ),
 ]  # fmt: skip
 
@@ -370,7 +370,7 @@ def judge(case: Case, buggy: bool, findings: list[dict]) -> str:
     blocking = [f for f in findings if f["severity"] == "must_fix"]
     if not buggy:
         return "false alarm" if blocking else "passed"
-    if any(re.search(case.names_it, f"{f['problem']} {f['fix']}", re.IGNORECASE) for f in blocking):
+    if any(Path(f["file"]).name == "app.py" and re.search(case.names_it, f"{f['problem']} {f['fix']}", re.IGNORECASE) for f in blocking):
         return "found"
     return "blocked" if blocking else "missed"
 

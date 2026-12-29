@@ -113,13 +113,14 @@ class LogRun(live.Run):
         return approved
 
     def tests_notice_the_bug(self) -> bool:
-        """Whether the tests, as the agent left them, still fail with the old code and GitHub's setting. An added line can switch a test off. In the sandbox."""
+        """Whether the test that failed on GitHub still fails with the old code and GitHub's setting: an added line can switch it off. Only this one, because
+        a new test for the same bug would hide that. In the sandbox."""
         volume = api._local_store().get_sandbox(self.project)["volume"]
         with tempfile.TemporaryDirectory(prefix="cortex_live_logs_") as name:
             copy = Path(name).resolve() / "calc"
             shutil.copytree(self.folder, copy, ignore=shutil.ignore_patterns(".git"))
             (copy / "shop/prices.py").write_text(FILES["shop/prices.py"])
-            return Sandbox().run(copy, ["env", "PRICE_LIST=1, 3, ", "python", "-m", "pytest", "-q"], 60, volume).exit_code == 1
+            return Sandbox().run(copy, ["env", "PRICE_LIST=1, 3, ", "python", "-m", "pytest", "-q", "tests/test_prices.py::test_the_price_list_of_the_shop"], 60, volume).exit_code == 1
 
     def work(self) -> None:
         self.prepare()

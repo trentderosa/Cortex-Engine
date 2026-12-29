@@ -9,6 +9,7 @@ from gpt_project.core import local_review as lr
 from gpt_project.core.config import resolve_llm_settings
 from gpt_project.core.llm_wrapper import LLMUnavailable, LLMWrapper, OllamaBackend
 from gpt_project.core.local_git import GitError
+from gpt_project.core.local_github import GitAction
 from gpt_project.core.stop_signal import StopSignal
 from tests.test_local_agent import User, call, chat, local, owner, script  # noqa: F401
 from tests.test_local_git import commit, git
@@ -209,10 +210,11 @@ def test_the_reviewer_hears_what_happened_to_the_tests(ready, shop, store):
     git(ready, "push", "-q", "-f", str(shop.path), "feat/x")
     git(ready, "update-ref", "refs/remotes/origin/feat/x", "HEAD")
     m = merger(ready, store, CLEAN)
-    m.request = f"Fix add with {TOKEN}"
+    m.request = lambda branch, files: f"Fix add with {TOKEN} on {branch}: {', '.join(files)}"
     m.review()
     question = m.asked[0][1]["content"]
     assert "1 tests were removed: test_zero" in question and "What the user asked for" in question and "Fix add with" in question
+    assert "on feat/x: calc.py, tests/test_calc.py" in question
     assert TOKEN not in question
 
 
@@ -227,3 +229,98 @@ def test_the_request_is_the_users_own_words():
     assert asked == "Add a CLI\n---\nAlso handle empty files" and lr.request_text([]) == ""
     long = lr.request_text(["first " * 2000, *(f"{n} " + "x" * 900 for n in range(9)), "the newest"])
     assert len(long) <= lr.MAX_REQUEST_CHARS and long.startswith("first") and long.endswith("the newest")
+
+
+# -- the reviewer hears only about this pull request --------------------------------------------------------------
+
+
+def did(message_id, kind, branch, status="done", files=()):
+    return {"message_id": message_id, "kind": kind, "details": {"branch": branch, **({"files": list(files)} if files else {})}, "status": status}
+
+
+def edited(message_id, path, status="applied"):
+    return {"message_id": message_id, "path": path, "status": status}
+
+
+TODO, EXPENSE = "Build a todo list in todo_cli.py", "Build an expense tracker"
+FILES = ["expense_tracker.py", "tests/test_expense_tracker.py"]
+
+
+@pytest.mark.parametrize("said, actions, changes, kept", [
+    # Merged, closed, or only opened: another pull request is another task.
+    ([(1, TODO), (3, EXPENSE)], [did(2, "branch", "feat/todo"), did(2, "merge", "feat/todo"), did(4, "pr", "feat/expense")], [], [EXPENSE]),
+    ([(1, TODO), (3, EXPENSE)], [did(2, "pr", "feat/todo"), did(4, "pr", "feat/expense")], [], [EXPENSE]),
+    ([(1, EXPENSE), (3, "Also close the old todo pull request"), (5, "Handle empty files too")],
+     [did(2, "pr", "feat/expense"), did(4, "close", "feat/todo"), did(6, "commit", "feat/expense")], [], [EXPENSE, "Handle empty files too"]),
+    # Back to this one after some other work.
+    ([(1, EXPENSE), (3, TODO), (5, "Round to cents")], [did(2, "commit", "feat/expense"), did(4, "commit", "feat/todo"), did(6, "commit", "feat/expense")], [], [EXPENSE, "Round to cents"]),
+    # Without git there are the edited files. Rejected edits say nothing about the request.
+    ([(1, TODO), (3, EXPENSE)], [], [edited(2, "todo_cli.py"), edited(4, "expense_tracker.py")], [EXPENSE]),
+    ([(1, EXPENSE)], [], [edited(2, "wrong.py", "rejected")], [EXPENSE]),
+    ([(1, EXPENSE)], [], [edited(2, "README.md"), edited(2, "expense_tracker.py")], [EXPENSE]),
+    # The same branch name again, after the first one was merged.
+    ([(1, TODO), (3, EXPENSE)], [did(2, "merge", "feat/expense"), did(4, "branch", "feat/expense")], [], [EXPENSE]),
+    # Several messages before the branch, one that waits, and only looking at another branch.
+    ([(1, EXPENSE), (3, "In euros"), (5, "Now make a branch")], [did(2, "branch", "feat/a", "rejected"), did(4, "checkout", "main"), did(6, "branch", "feat/expense")], [], [EXPENSE, "In euros", "Now make a branch"]),
+    # One message for two pull requests, where the second one began after a click on the first one's card.
+    ([(1, "Merge the todo list, then build an expense tracker"), (3, "Approved. Pull request #1 was merged\nContinue if there is more to do.")],
+     [did(2, "merge", "feat/todo"), did(4, "branch", "feat/expense")], [], ["Merge the todo list, then build an expense tracker"]),
+    # Asked for later and edited, but not in the pull request: that is what the reviewer has to notice.
+    ([(1, EXPENSE), (3, "Also document it in README.md")], [did(2, "branch", "feat/expense"), did(2, "pr", "feat/expense")], [edited(4, "README.md")], [EXPENSE, "Also document it in README.md"]),
+    ([(1, EXPENSE), (3, "Also document it in README.md"), (5, "Now commit it on a new branch")], [did(6, "branch", "feat/expense")],
+     [edited(2, "expense_tracker.py"), edited(4, "README.md")], [EXPENSE, "Also document it in README.md", "Now commit it on a new branch"]),
+    # The other task's commit was never approved.
+    ([(1, TODO), (3, EXPENSE)], [did(2, "commit", "feat/todo", "pending"), did(4, "branch", "feat/expense")], [], [EXPENSE]),
+    ([(1, TODO), (3, EXPENSE)], [did(2, "commit", "feat/todo", "rejected"), did(4, "branch", "feat/expense")], [], [EXPENSE]),
+    # Two tasks in one message, and the branch for the second one comes only after the next message.
+    ([(1, "Merge the todo list, then build an expense tracker"), (3, "Now put it on a branch")], [did(2, "merge", "feat/todo"), did(4, "branch", "feat/expense")],
+     [edited(2, "expense_tracker.py")], ["Merge the todo list, then build an expense tracker", "Now put it on a branch"]),
+    ([(1, "Fix and commit the todo list, then build an expense tracker"), (3, "Now commit that")],
+     [did(2, "commit", "feat/todo", files=["todo_cli.py"]), did(4, "branch", "feat/expense")], [edited(2, "todo_cli.py"), edited(2, "expense_tracker.py")],
+     ["Fix and commit the todo list, then build an expense tracker", "Now commit that"]),
+    ([(1, EXPENSE), (3, "No, use a new branch")], [did(2, "commit", "feat/todo", "rejected", ["expense_tracker.py"]), did(4, "branch", "feat/expense")],
+     [edited(2, "expense_tracker.py")], [EXPENSE, "No, use a new branch"]),
+    # A file that both tasks change does not bring the other task in, also if that was committed only after another message.
+    ([(1, TODO), (3, "Commit it"), (5, EXPENSE)], [did(4, "commit", "feat/todo", files=["todo_cli.py", FILES[1]]), did(6, "branch", "feat/expense")],
+     [edited(2, "todo_cli.py"), edited(2, FILES[1])], [EXPENSE]),
+    # Closed and opened again on the same branch, in one answer.
+    ([(1, TODO), (3, "Close it and open a new one with a total")], [did(2, "pr", "feat/expense"), did(4, "close", "feat/expense"), did(4, "pr", "feat/expense")], [],
+     ["Close it and open a new one with a total"]),
+    # What the running turn did (a negative number) does not take earlier messages away.
+    ([(1, EXPENSE)], [did(-7, "commit", "feat/todo")], [], [EXPENSE]),
+    # The page's own messages are not requests, but the user may well start with "Approved."
+    ([(1, EXPENSE), (3, "Approved. Commit 1 was pushed\nContinue if there is more to do."), (5, "Approved. Add a total too")], [], [], [EXPENSE, "Approved. Add a total too"]),
+])  # fmt: skip
+def test_only_messages_about_this_pull_request_count(said, actions, changes, kept):
+    assert lr.own_messages("feat/expense", FILES, said, "Ship it", actions, changes) == [*kept, "Ship it"]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_an_earlier_task_and_project_memory_never_reach_the_reviewer(stream, local, owner, project, ready, shop, store, installed, monkeypatch):  # noqa: F811
+    """What happened in real use: a pull request was refused because it did not contain the todo list from an earlier one."""
+    local.patch(f"/workspaces/{project}", json={"instructions": "Every app needs a TODO-LIST-RULE."}, headers=owner.headers).raise_for_status()
+    connect(local, owner, project)
+    answer_as(monkeypatch, installed.asked, "Built and merged the todo list.")
+    first = chat(local, owner, workspace_id=project, message="Build a todo list in todo_cli.py and ship it")[-1][1]
+    talk = first["conversation_id"]
+    answered = api.storage.get_cited_messages(talk)[-1]["id"]
+    action = store.add_git_action(project, talk, answered, str(ready), GitAction("merge", "r", {"branch": "feat/todo", "number": 1, "base": "main"}))
+    store.settle_git_action(action, "done", {"summary": "Pull request #1 was merged into main."})
+
+    agent = answer_as(monkeypatch, installed.asked, [REVIEW], "It is clean.")
+    answer = chat(local, owner, stream=stream, conversation_id=talk, message="add() should add. Review the pull request.")
+    payload = answer[-1][1] if stream else answer.json()
+    assert payload["agent"]["steps"][0]["summary"].startswith("#12 clean"), payload["agent"]["steps"]
+    ((_, _, question),) = installed.asked
+    assert "add() should add. Review the pull request." in question and "calc.py" in question
+    known = json.dumps(agent.seen[0][0])
+    assert "todo_cli.py" in known and "TODO-LIST-RULE" in known, "the agent itself knows both, so there was something to leak"
+    assert "todo" not in question.casefold(), question
+    assert question.count("add() should add. Review") == 1
+
+
+def test_the_reviewer_is_told_what_is_not_its_business():
+    assert "only by its own title, description, changes and request" in lr.REVIEW_PROMPT and "never call it incomplete" in " ".join(lr.REVIEW_PROMPT.split())
+    assert "do report what this change breaks elsewhere" in lr.REVIEW_PROMPT
+    material = lr.Material("Add expenses", "", ["todo_cli.py", "expense_tracker.py"], [("expense_tracker.py", "+x = 1")])
+    assert "most of them not part of this change" in lr._question(material, material.diffs, 1, 1) and "What the user asked for" not in lr._question(material, material.diffs, 1, 1)

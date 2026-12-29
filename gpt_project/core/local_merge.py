@@ -60,7 +60,7 @@ class Merger:
         self.part_tokens = local_review.MAX_PART_TOKENS
         self.choose: Callable[[], local_review.Reviewer] | None = None  # sets the two above, just before a review
         self.chosen: str | None = None  # the user's Reviewer Model
-        self.request = ""  # what the user asked for in this chat, for the reviewer
+        self.request: Callable[[str, list[str]], str] = lambda branch, files: ""  # what the user asked for, only for the pull request of this branch
         self.tell: Callable[[str], None] = lambda text: None  # gets what is happening now
         self.reviews = 0
 
@@ -107,7 +107,7 @@ class Merger:
     # -- the review ----------------------------------------------------------------------------
     def review(self) -> tuple[str, str]:
         now = self.github.look()
-        _, head, pr = self._own_pr(now)
+        branch, head, pr = self._own_pr(now)
         base, files = self._changed(now, head)
         self._all_committed(files)
         result = self.store.get_review(self.workspace_id, self.name, base, head)
@@ -122,7 +122,7 @@ class Merger:
             self.reviews += 1
             self.tell(f"Commit {head[:9]}, {len(files)} files" + (f", reviewer: {reviewer.model}" if reviewer else ""))
             material, tests = self._material(pr, base, head, files), self._test_files(base, head, files)
-            material.request, material.facts = self.request, tests.facts
+            material.request, material.facts = self.request(branch, list(files)), tests.facts
             result = local_review.review(material, self.part_tokens, self.ask, tests.problems, self.tell)
             if reviewer:
                 result.update(model=reviewer.model, note=reviewer.note)

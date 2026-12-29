@@ -9,7 +9,7 @@ import json
 import re
 import secrets
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Iterable
 
 from .attachments import estimate_tokens
 from . import ci_log
@@ -49,6 +49,8 @@ wrong result would it notice? In a project that has tests, these are must_fix:
 
 Report only what you can point to in the diff, with a concrete case in which it goes wrong. Don't report style, naming or guesses about code you
 can't see. If the change is good, say so with an empty list: don't invent findings.
+Judge this pull request only by its own title, description, changes and request. Never ask for other features of the project, and never call it
+incomplete because it doesn't contain them. But do report what this change breaks elsewhere, such as a caller that has to change with it.
 
 severity is "must_fix" for something that is wrong, unsafe or untested and has to change before the merge, else "optional".
 
@@ -72,7 +74,7 @@ class Material:
     names: list[str]  # files of the project, so that the reviewer knows whether it has tests
     diffs: list[tuple[str, str]]
     unread: list[str] = field(default_factory=list)
-    request: str = ""  # what the user asked for in this chat
+    request: str = ""  # what the user asked for, only for this pull request
     facts: list[str] = field(default_factory=list)  # what fake_tests.py noticed
 
 
@@ -94,9 +96,51 @@ def ask(llm, messages: list[dict], model: str | None, stop: StopSignal, effort: 
     return text
 
 
+def _by_the_page(text: str) -> bool:
+    """Whether the page wrote this message after a click, and not the user."""
+    return text.startswith(("Approved. ", "The command has run: ")) and text.rstrip().endswith(("Continue if there is more to do.", "Continue with its result."))
+
+
+def own_messages(branch: str, files: Iterable[str], said: list[tuple[int, str]], question: str, actions: list[dict], changes: list[dict]) -> list[str]:
+    """The user's messages that are about the pull request of this branch: a chat can hold several tasks, and the others are none of the reviewer's business.
+
+    said: (id, text) of the user's earlier messages. actions and changes: what the app saved about this chat. question: the message that is being
+    answered now, which always counts. A message leads to everything up to the user's next one, also after clicks on cards. It belongs to the
+    branches that were worked on there, or if there were none, to those that came next, and also to this one if it led to edits of its files that were
+    not committed to another branch. Left out are messages for other branches only, those from before this branch was merged or closed, and those
+    from before the work on it began that led only to edits of files outside this pull request.
+    In doubt a message stays: without it the reviewer could not see that something is missing.
+    """
+    said = [(number, text) for number, text in said if not _by_the_page(text)]
+    # Those of the turn that is running have no message yet (a negative number), and only the question can have led to them.
+    # A branch that was only proposed is no work on it. A commit is, even if it still waits.
+    work = [
+        (a["message_id"], a["kind"], a["details"].get("branch"), a["status"] == "done") for a in actions
+        if a["message_id"] > 0 and a["kind"] != "checkout" and (a["status"] == "done" or a["kind"] != "branch")
+    ]  # fmt: skip
+    ended = max((at for at, (_, kind, name, done) in enumerate(work) if done and name == branch and kind in ("merge", "close")), default=-1)
+    over = work[ended][0] if ended >= 0 else 0
+    own = [number for number, _, name, _ in work[ended + 1 :] if name == branch]  # since then, maybe even in the same answer
+    taken = [(a["message_id"], set(a["details"].get("files", []))) for a in actions if a["kind"] == "commit" and a["status"] != "rejected" and a["details"].get("branch") != branch]
+    files, kept, following, coming = set(files), [], float("inf"), {branch}
+    # The work on this pull request began with its branch, or with the first edit of one of its files.
+    started = min([*own, *(c["message_id"] for c in changes if c["status"] == "applied" and c["message_id"] > over and c["path"] in files)], default=float("inf"))
+    for number, text in reversed(said):
+        here = {name for other, _, name, _ in work if number < other < following}
+        coming = here or coming
+        edited = {c["path"] for c in changes if c["status"] == "applied" and number < c["message_id"] < following}
+        elsewhere = branch not in here and number < started and edited and edited.isdisjoint(files)
+        for_this = edited & files - {path for other, paths in taken if other > number for path in paths}
+        since = number > over or any(number < other < following for other in own)
+        if since and (for_this or (branch in coming and not elsewhere)):
+            kept.append(text)
+        following = number
+    return [*reversed(kept), question]
+
+
 def request_text(messages: list[str]) -> str:
-    """What the user asked for, from their messages in this chat. The first and the newest ones matter most."""
-    asked = [text.strip() for text in messages if text.strip() and not text.startswith(("Approved. ", "The command has run: "))]  # those the page wrote
+    """What the user asked for, from their messages about this change. The first and the newest ones matter most."""
+    asked = [text.strip() for text in messages if text.strip() and not _by_the_page(text)]
     if not asked:
         return ""
     first, rest, room = asked[0][: MAX_REQUEST_CHARS // 2], [], MAX_REQUEST_CHARS // 2 - 100
@@ -186,10 +230,10 @@ def _question(material: Material, part: list[tuple[str, str]], number: int, part
     elsewhere = [one_line(path) for path, _ in material.diffs if path not in here]
     lines = [f"--- begin {mark} ---", f"Title: {material.title}", f"What the author says about it, which is not proof:\n{material.body[:3000]}", ""]
     if material.request:
-        lines += [f"What the user asked for in the chat. Use it only to check whether the change does all of it:\n{ci_log.plain(material.request)[:MAX_REQUEST_CHARS]}", ""]
+        lines += [f"What the user asked for. Use it only to check whether the change does all of it:\n{ci_log.plain(material.request)[:MAX_REQUEST_CHARS]}", ""]
     if material.facts:
         lines += ["What a program noticed about the tests. This is certain, so judge whether it hides a failure:", *(f"- {_short(fact)}" for fact in material.facts), ""]
-    lines += ["Files in the project (not all, if there are many): " + ", ".join(one_line(name) for name in material.names)[:3000], ""]
+    lines += ["Files in the project, most of them not part of this change (not all, if there are many): " + ", ".join(one_line(name) for name in material.names)[:3000], ""]
     if parts > 1:
         lines.append(f"This is part {number} of {parts}. Files that also change, in other parts: {', '.join(elsewhere)[:1500]}\n")
     lines += [diff for _, diff in part]
