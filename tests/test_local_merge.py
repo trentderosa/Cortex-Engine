@@ -65,8 +65,11 @@ def ready(folder, shop):  # noqa: F811
 
 @pytest.fixture
 def store():
-    api.storage.db  # the test's own database
-    return LocalStore(api.storage.db)
+    """Without reviews of earlier tests: made in the same second, their commits are the same ones."""
+    store = LocalStore(api.storage.db)
+    with store.db.connect() as conn:
+        conn.execute("DELETE FROM local_pr_reviews")
+    return store
 
 
 def merger(folder, store, *answers, runner=None, waiting=()):  # noqa: F811
@@ -128,7 +131,7 @@ def test_an_answer_that_cannot_be_read_is_never_clean(ready, shop, store, answer
     m = merger(ready, store, answer, answer)
     with pytest.raises(WorkspaceError, match="does not count as a review"):
         m.review()
-    assert store.get_review("w", NAME, head(ready)) is None and len(m.asked) == 2
+    assert store.get_review("w", NAME, head(ready, "main"), head(ready)) is None and len(m.asked) == 2
     with pytest.raises(GitError, match="has not been reviewed"):
         m.propose("r")
 
@@ -149,7 +152,7 @@ def test_what_the_reviewer_cannot_see_is_never_clean(ready, shop, store):
     assert summary == "#12 not complete" and "logo.png (not a text file)" in text and "big.txt (too large)" in text and "may hold secrets" in text and ".env" not in text
     seen = json.dumps(m.asked)
     assert "return a + b" in seen, "a setting of the repository can't hide a file from the reviewer" and "A=1" not in seen
-    with pytest.raises(GitError, match="not clean"):
+    with pytest.raises(GitError, match="or not completely"):
         m.propose("r")
 
 
@@ -251,12 +254,12 @@ def test_never_without_a_clean_review_of_exactly_this_commit(ready, shop, store)
     m.review()
     with pytest.raises(GitError, match="not clean"):
         m.propose("r")
-    store.save_review("w", NAME, head(ready), {"clean": True, "findings": [], "summary": "", "unread": []})
+    store.save_review("w", NAME, head(ready, "main"), head(ready), {"clean": True, "findings": [], "summary": "", "unread": []})
     with pytest.raises(GitError, match="not clean"):  # the first one counts
         m.propose("r")
     commit(ready, {"calc.py": "fixed\n"}, "Again")
     git(ready, "push", "-q", str(shop.path), "feat/x")
-    store.save_review("other", NAME, head(ready), {"clean": True, "findings": [], "summary": "", "unread": []})
+    store.save_review("other", NAME, head(ready, "main"), head(ready), {"clean": True, "findings": [], "summary": "", "unread": []})
     with pytest.raises(GitError, match="has not been reviewed"):  # the review of another project does not count either
         m.propose("r")
     assert not merged(shop)
@@ -345,6 +348,33 @@ def test_the_way_to_merge_is_the_repositorys(ready, shop, store):
     assert not any("--admin" in line or "--auto" in line for line in shop.calls)
 
 
+def workflow_run(status="completed", conclusion="success", id=1, workflow=1):
+    return {"id": id, "workflow_id": workflow, "event": "pull_request", "name": "CI", "path": ".github/workflows/ci.yml", "status": status, "conclusion": conclusion}
+
+
+@pytest.mark.parametrize("run", [workflow_run("in_progress", None), workflow_run("queued", None), workflow_run(conclusion="startup_failure"), workflow_run(conclusion="failure")])
+def test_a_job_that_github_has_not_created_yet_counts(ready, shop, store, run):
+    """A job that needs another one has no check until that is done, so all checks there are can have passed."""
+    m = merger(ready, store, CLEAN)
+    m.review()
+    details = m.propose("r").details
+    tell(shop, runs=[run])
+    for step in (lambda: m.propose("r"), lambda: m.merge(details)):
+        with pytest.raises(GitError, match="CI"):
+            step()
+    assert not merged(shop)
+    tell(shop, runs=[workflow_run(id=1, conclusion="cancelled"), workflow_run(id=2)])  # the newer run of the same workflow counts
+    assert "was merged" in m.merge(details)["summary"]
+
+
+def test_waiting_also_waits_for_jobs_that_come_later(ready, shop, store, monkeypatch):
+    tell(shop, runs=[workflow_run("in_progress", None)])
+    monkeypatch.setattr(lm, "WAIT_SECONDS", 0)
+    assert "still not finished" in merger(ready, store).checks(wait=True)[0]
+    tell(shop, runs=[workflow_run()])
+    assert "still not finished" not in merger(ready, store).checks(wait=True)[0]
+
+
 # -- repositories without checks ------------------------------------------------------------------------
 
 
@@ -421,6 +451,80 @@ def test_a_check_that_shows_up_after_the_card_counts(ready, shop, store, bare):
     tell(shop, checks=[[{"name": "Late", "bucket": "fail"}]])
     with pytest.raises(GitError, match="Late"):
         m.merge(details)
+
+
+@pytest.mark.parametrize("folder_first", [True, False])
+def test_no_secret_reaches_the_reviewer_through_a_name(ready, shop, store, folder_first):
+    """To git, the name of a file also means everything below a folder of that name."""
+    git(ready, "switch", "-q", "main")
+    old, new = ("d/.env", "d") if folder_first else ("d", "d/.env")
+    commit(ready, {old: "KEY=hunter2\n" if folder_first else "plain\n"}, "Before")
+    git(ready, "push", "-q", str(shop.path), "main")
+    git(ready, "switch", "-q", "-C", "feat/x")
+    git(ready, "rm", "-q", old)
+    commit(ready, {new: "plain\n" if folder_first else "KEY=hunter2\n"}, "After")
+    git(ready, "push", "-q", "-f", str(shop.path), "feat/x")
+    m = merger(ready, store, CLEAN)
+    assert m.review()[1] == "#12 not complete"
+    assert "hunter2" not in json.dumps(m.asked) and "plain" in json.dumps(m.asked)
+
+
+def test_a_review_counts_only_for_the_base_it_was_made_against(ready, shop, store):
+    git(ready, "switch", "-q", "main")
+    commit(ready, {"bad.py": "bad\n"}, "Bad")
+    git(ready, "push", "-q", str(shop.path), "main")
+    git(ready, "switch", "-q", "feat/x")
+    git(ready, "merge", "-q", "-m", "Main", "main")
+    git(ready, "push", "-q", str(shop.path), "feat/x")
+    m = merger(ready, store, CLEAN, BLOCKED)
+    m.review()
+    details = m.propose("r").details
+    assert "bad.py" not in m.asked[0][1]["content"].split("+++")[0].split("Files in the project")[0] and "+bad" not in m.asked[0][1]["content"]
+    git(shop.path, "update-ref", "refs/heads/main", "main~1")  # taken back on GitHub: now the pull request would bring it in again
+    for step in (lambda: m.propose("r"), lambda: m.merge(details)):
+        with pytest.raises(GitError, match="has not been reviewed"):
+            step()
+    assert m.review()[1] == "#12 1 to fix" and "+bad" in m.asked[1][1]["content"] and not merged(shop)
+
+
+def test_stop_does_not_interrupt_what_comes_after_the_merge(ready, shop, store, monkeypatch):
+    m, stop, real = merger(ready, store, CLEAN), StopSignal(), Merger._merge_on_github
+    m.review()
+    details = m.propose("r").details
+    m.repo.stop = stop
+
+    def stopped(self, *args):
+        stop.stop()
+        return real(self, *args)
+
+    monkeypatch.setattr(Merger, "_merge_on_github", stopped)
+    assert "with the merge in it" in m.merge(details)["summary"]
+    m.repo.stop = stop
+    with pytest.raises(Stopped):  # before the merge it does
+        m.merge(details)
+
+
+def test_merged_into_another_branch_is_not_taken_for_this_merge(ready, shop, store):
+    m = merger(ready, store, CLEAN)
+    m.review()
+    details = m.propose("r").details
+    m._merge_on_github(12, head(ready), "squash")
+    pr = json.loads((shop.state / "pr").read_text())
+    tell(shop, pr={**pr, "baseRefName": "release"})
+    with pytest.raises(GitError, match="merged into release"):
+        m.merge(details)
+    assert "feat/x" in branches(ready)
+
+
+def test_an_ignored_file_is_not_overwritten(ready, shop, store):
+    (ready / ".git/info/exclude").write_text("local.cfg\n")
+    (ready / "local.cfg").write_text("my own\n")
+    other = ready.parent / "other"
+    git(ready.parent, "clone", "-q", "-b", "main", str(shop.path), "other")
+    commit(other, {"local.cfg": "theirs\n"}, "Config")
+    git(other, "push", "-q", "origin", "main")
+    result, _ = do_merge(ready, store)
+    assert "could not be brought up to date" in result["summary"] and (ready / "local.cfg").read_text() == "my own\n"
 
 
 # -- waiting for checks ---------------------------------------------------------------------------------

@@ -773,14 +773,15 @@ it only picks the image. The evaluation keeps every turn, also the one that brok
 "Ship it" now goes: branch, code, sandbox tests, push, pull request, independent review, fixes, checks, merge, back to a clean main. `core/local_merge.py` and `core/local_review.py`.
 
 - **`review_pr_diff`** (no card, sends nothing out): the same local model in a fresh conversation without tools reads the whole pull request (diff since it left main, 12 lines of
-  context, in up to 6 parts). The app stores the result for that commit in `local_reviews`. A commit is reviewed once, so asking again can't turn a bad review into a clean one.
+  context, in up to 6 parts). The app stores the result in `local_pr_reviews`, for that commit and the place where its branch left main. The same pair is reviewed once, so asking again can't turn a bad review into a clean one.
   An answer that is not proper JSON is an error. Binary, too large or possibly secret files mean "not complete", so such a pull request has to be merged by the user on GitHub.
 - **`gh_merge_pr`** (a card, or at once with Full Autonomy) takes only a reason. The app checks everything itself, when it is proposed and again just before the merge: open and not a draft,
-  into the main branch, same commit here, on GitHub and in the clean review; every check passed or skipped and at least one passed; GitHub says it can be merged; nobody asked for changes.
+  into the main branch, same commit here, on GitHub and in the clean review; every check passed or skipped and at least one passed; every workflow run of the commit succeeded (a job that waits for another one has no check yet); GitHub says it can be merged; nobody asked for changes.
   It merges with `--match-head-commit`, by squash if the repository allows it, never with `--admin` or `--auto`.
 - **Without CI:** only if there are no workflow files (branch, main) and GitHub knows of none, the app runs pytest and/or `npm test` in the sandbox on a clean copy of the commit. It picks
-  the command, not the model. A repository with workflows that never run on pull requests can't be merged from here.
-- **After the merge** nothing fails any more: switch to main, fast-forward, `git branch -d` only at the merged commit. What can't be done safely stays as it is and is reported. If the app stops in
+  the command, not the model. A repository with workflows that never run on pull requests can't be merged from here. Tests in folders
+  named `build`, `dist` or `venv` don't get into the sandbox, so they don't run.
+- **After the merge** nothing fails any more, and Stop waits until it is done: switch to main, fast-forward, `git branch -d` only at the merged commit. What can't be done safely stays as it is and is reported. If the app stops in
   between, or the user merged on GitHub, `gh_merge_pr` does only the rest.
 - **`gh_pr_checks` with `wait=true`** waits up to 15 minutes; Stop works. A failed check ends the wait.
 - **Limits:** the reviewer is the same small model, so it can miss bugs and be wrong. A wrong finding blocks the merge here on purpose: the user can merge on GitHub.
@@ -847,7 +848,7 @@ it only picks the image. The evaluation keeps every turn, also the one that brok
 
 ## Changelog (newest first)
 
-- **2026-12-28 (af)**: independent review, merge and branch cleanup in Local Cortex. Suite **1,849 passed** (SQLite; Postgres in CI). See section 0.22.
+- **2026-12-28 (af)**: independent review, merge and branch cleanup in Local Cortex. Suite **1,860 passed** (SQLite; Postgres in CI). See section 0.22.
 - **2026-12-28 (ae)**: Full Autonomy per project, the project panel and a calmer sidebar, and the three bugs from 0.20. Suite **1,782 passed** (SQLite; Postgres in CI). See section 0.21.
 - **2026-12-28 (ad)**: version 2 of the evaluation tasks, the docstring and edge case rule, and high against xhigh. high 23 of 24, with the rule 24 of 24; xhigh 23 of 24 and 3 times
   slower. Suite **1,686 passed** (SQLite; Postgres in CI). See section 0.20.

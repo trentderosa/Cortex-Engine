@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 MAX_REVIEWS = 6  # per message
 MAX_REVIEWED_FILES = 100
 MAX_FILE_DIFF_CHARS = 200_000
+MAX_BELOW = 200  # changed files below a name that was a folder before, or is one now
 CONTEXT_LINES = 12  # around each change
 WAIT_SECONDS = 900  # for checks to finish
 START_SECONDS = 60  # for checks to show up at all
@@ -106,7 +107,7 @@ class Merger:
         _, head, pr = self._own_pr(now)
         base, files = self._changed(now, head)
         self._all_committed(files)
-        result = self.store.get_review(self.workspace_id, self.name, head)
+        result = self.store.get_review(self.workspace_id, self.name, base, head)
         if result is None:  # the same commit is never reviewed again, or asking often enough would make every review clean
             if self.ask is None:
                 raise GitError("There is no model to review this.")
@@ -114,7 +115,8 @@ class Merger:
                 raise GitError(f"There were {MAX_REVIEWS} reviews for this message already. Tell the user what is still open.")
             self.reviews += 1
             result = local_review.review(self._material(pr, base, head, files), self.part_tokens, self.ask)
-            self.store.save_review(self.workspace_id, self.name, head, result)
+            if result["clean"] or result["findings"]:  # else only something could not be read, and with other settings it might
+                self.store.save_review(self.workspace_id, self.name, base, head, result)
         return local_review.report(result, pr["number"], head)
 
     def _material(self, pr: dict, base: str, head: str, files: dict[str, str]) -> local_review.Material:
@@ -123,14 +125,17 @@ class Merger:
         material = local_review.Material(one_line(pr["title"])[:300], pr["body"] or "", names[:200], [])
         for number, (path, state) in enumerate(files.items()):
             shown = one_line(path)
+            # To git, a name also means everything below it: where a file replaced a folder, that would show the folder's secrets.
+            below = [other for other in files if other.startswith(f"{path}/")]
             if not local_git.may_show(path):
                 material.unread.append("a file that may hold secrets")
-            elif number >= MAX_REVIEWED_FILES:
+            elif number >= MAX_REVIEWED_FILES or len(below) > MAX_BELOW:
                 material.unread.append(f"{shown} (too many files)")
             elif self.github._is_text(base if state == "D" else head, path):
                 # --text: the repository can tell git not to show some kinds of files, and the reviewer has to see them.
-                args = ["diff-tree", "-r", "-p", "--text", f"-U{CONTEXT_LINES}", *local_git.DIFF, base, head, "--", path]
-                _, diff, cut = self.repo.run(args, limit=MAX_FILE_DIFF_CHARS)
+                args = ["diff-tree", "-r", "-p", "--text", f"-U{CONTEXT_LINES}", *local_git.DIFF, base, head, "--"]
+                args += [f":(top,literal){path}", *(f":(top,exclude,literal){other}" for other in below)]
+                _, diff, cut = self.repo.run(args, limit=MAX_FILE_DIFF_CHARS, extra={"GIT_LITERAL_PATHSPECS": "0"})
                 material.unread.append(f"{shown} (too large)") if cut else material.diffs.append((path, diff))
             elif state == "D":
                 material.diffs.append((path, f"Deleted, and not a text file: {shown}\n"))
@@ -148,6 +153,20 @@ class Merger:
         listed = gh_json(["api", f"repos/{self.name}/actions/workflows?per_page=100"], self.repo.stop)
         return any(flow["state"] == "active" and flow["path"].startswith(".github/workflows/") for flow in listed["workflows"])
 
+    def _open_runs(self, head: str) -> list[str]:
+        """Workflows of this commit that have not succeeded, or not yet. A job that needs another one, or a workflow that could not even
+        start, has no check, so looking only at the checks would miss it."""
+        listed = gh_json(["api", f"repos/{self.name}/actions/runs?head_sha={head}&per_page=100"], self.repo.stop)
+        newest: dict[tuple, dict] = {}
+        for run in sorted(listed["workflow_runs"], key=lambda run: run["id"]):
+            if run["path"].startswith(".github/workflows/"):
+                newest[run["workflow_id"], run["event"]] = run
+        fine = ("success", "skipped", "neutral")
+        return [
+            f"{one_line(run['name'] or run['path'])[:80]} ({(run['conclusion'] if run['status'] == 'completed' else 'not finished') or 'unknown'})"
+            for run in newest.values() if run["status"] != "completed" or run["conclusion"] not in fine
+        ]  # fmt: skip
+
     def checks(self, wait: bool = False) -> tuple[str, str]:
         """gh_pr_checks. wait: until all have finished, or for WAIT_SECONDS."""
         waited, has_ci = 0, None
@@ -158,17 +177,21 @@ class Merger:
                 has_ci = self._has_ci("HEAD", self.github.look())
             if none_yet and has_ci is False:
                 return f"{text}\nThis repository has no checks (CI). gh_merge_pr runs the project's tests in the sandbox instead.", summary
+            if not wait or " open" not in summary or " fail" in summary:
+                return text, summary
             running = " pending" in summary or none_yet
-            if not wait or " open" not in summary or not running or " fail" in summary:
+            if not running and not any("(not finished)" in run for run in self._open_runs(self.repo.git("rev-parse", "HEAD").strip())):
                 return text, summary
             if waited >= (START_SECONDS if none_yet else WAIT_SECONDS):
                 return f"{text}\nThey are still not finished after {waited} seconds. Say so and end your answer.", summary
             self._stop().wait(POLL_SECONDS)
             waited += POLL_SECONDS
 
-    def _passed_checks(self, pr: dict) -> list[str] | None:
+    def _passed_checks(self, pr: dict, head: str) -> list[str] | None:
         """The names of the checks that passed. None: there are none. Raises GitError if one has not passed."""
         checks = self.github._checks(pr, "name,bucket")
+        if runs := self._open_runs(head):
+            raise GitError(f"Not every workflow on GitHub has succeeded for this commit: {', '.join(runs[:5])}. So it can't be merged. gh_pr_checks with wait=true waits for them.")
         if not checks:
             return None
         if bad := [c for c in checks if c["bucket"] not in ("pass", "skipping")]:
@@ -220,18 +243,18 @@ class Merger:
         return "; ".join(done)
 
     # -- the merge -----------------------------------------------------------------------------
-    def _ready(self, now: dict, head: str, pr: dict, tests: str | None) -> dict:
+    def _ready(self, now: dict, base: str, head: str, pr: dict, tests: str | None) -> dict:
         """What speaks for the merge. Raises GitError if something is missing. tests: passed before, for this same commit."""
         if pr["isDraft"]:
             raise GitError(f"Pull request #{pr['number']} is still a draft. The user can mark it as ready on GitHub.")
-        found = self.store.get_review(self.workspace_id, self.name, head)
+        found = self.store.get_review(self.workspace_id, self.name, base, head)
         if not found:
-            raise GitError(f"The last commit {head[:9]} has not been reviewed yet. Use review_pr_diff first.")
+            raise GitError(f"The last commit {head[:9]} has not been reviewed yet, or not completely, or not against the main branch as it is now. Use review_pr_diff first.")
         if not found["clean"]:
             raise GitError(f"The review of the last commit {head[:9]} is not clean, so it can't be merged. review_pr_diff shows what is open.")
         if pr["reviewDecision"] == "CHANGES_REQUESTED":
             raise GitError("Someone asked for changes on GitHub, so it can't be merged. The user has to settle that there.")
-        checks = self._passed_checks(pr)
+        checks = self._passed_checks(pr, head)
         if checks is None:
             if self._has_ci(head, now):
                 raise GitError("The checks on GitHub have not reported anything yet, so it can't be merged. Wait for them with gh_pr_checks and wait=true.")
@@ -260,9 +283,9 @@ class Merger:
         if done := self._merged_already(now):
             return GitAction("merge", reason, {**about, **done})
         branch, head, pr = self._own_pr(now)
-        _, files = self._changed(now, head)
+        base, files = self._changed(now, head)
         self._all_committed(files)
-        ready = self._ready(now, head, pr, None)
+        ready = self._ready(now, base, head, pr, None)
         return GitAction("merge", reason, {
             **about, "branch": branch, "head": head, "number": pr["number"], "title": one_line(pr["title"])[:300], "url": self.github._checked_url(pr["url"]),
             "method": self._method(), "uncommitted": len(self.repo.changed_files()), "merged": False, **ready,
@@ -290,13 +313,19 @@ class Merger:
         if self.github._is_protected(branch, now):
             raise GitError(f"'{branch}' is a protected branch.")
         pr = self._look_at(number)
+        if self._is_merged(pr, head) and pr["baseRefName"] != details["base"]:
+            raise GitError(f"Pull request #{number} was merged into {one_line(pr['baseRefName'])}, not into {details['base']}. Nothing was changed here.")
         if not self._is_merged(pr, head):
             if self.github._work_branch(now) != branch or self.repo.git("rev-parse", "HEAD").strip() != head:
                 raise GitError(f"This was meant for the commit {head[:9]} of {branch}, which is not checked out now. Nothing was merged. Ask for a new card.")
             self._must_match(pr, branch, head, now)
-            self._all_committed(self._changed(now, head)[1])
-            self._ready(now, head, pr, details["tests"])
+            base, files = self._changed(now, head)
+            self._all_committed(files)
+            self._ready(now, base, head, pr, details["tests"])
+            self._stop().check()
+            self.repo.stop = None  # from here it takes seconds, and half a merge or half a checkout would be worse than waiting
             pr = self._merge_on_github(number, head, details["method"])
+        self.repo.stop = None
         return {"summary": " ".join([f"Pull request #{number} was merged into {now['default']}.", *self._tidy_up(branch, head, now["default"], pr)]), "url": self.github._checked_url(pr["url"])}
 
     @staticmethod
@@ -354,7 +383,8 @@ class Merger:
         return bool(re.fullmatch(r"[0-9a-f]{40,64}", commit)) and self.repo.run(["merge-base", "--is-ancestor", commit, "HEAD"], ok=(0, 1, 128))[0] == 0
 
     def _delete_branch(self, branch: str, head: str, gone: bool) -> str:
-        """Only at exactly the commit that was merged, and with -d, by which git itself refuses if the commits are nowhere else."""
+        """The caller has checked that the branch is at exactly the commit that was merged: that is what protects its work. -d and not -D, so
+        that git also refuses if the branch is not what this repository knows from GitHub."""
         remote = f"refs/remotes/origin/{branch}"
         try:
             if self.repo.find("rev-parse", "--verify", "-q", remote) == head:

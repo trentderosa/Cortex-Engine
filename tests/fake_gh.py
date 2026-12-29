@@ -57,6 +57,8 @@ elif command == "pr checks":
     if not checks:
         sys.exit("no checks reported on the branch")
     print(json.dumps(checks))
+elif command.startswith("api repos/") and "/actions/runs?head_sha=" in args[1]:
+    print(json.dumps({"workflow_runs": read("runs", [])}))
 elif command.startswith("api repos/"):
     print(json.dumps({"workflows": read("workflows", [])}))
 elif command == "pr merge":
@@ -65,7 +67,8 @@ elif command == "pr merge":
         sys.exit("Head branch was modified. Review and try the merge again.")
     if does.get("queue"):
         sys.exit(0)
-    made = git("commit-tree", f"{head}^{{tree}}", "-p", "refs/heads/main", "-m", pr["title"])
+    tree = git("merge-tree", "--write-tree", "refs/heads/main", head).splitlines()[0]
+    made = git("commit-tree", tree, "-p", "refs/heads/main", "-m", pr["title"])
     git("update-ref", "refs/heads/main", made)
     if not does.get("keeps_branch"):
         git("update-ref", "-d", f"refs/heads/{pr['headRefName']}")
