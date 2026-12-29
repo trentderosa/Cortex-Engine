@@ -93,14 +93,29 @@ def read_files(folder: Path) -> dict[str, str]:
     }
 
 
+def only_adds(before: str, after: str) -> bool:
+    """Whether every line is still there, in the same order. Only the imports may differ, because new tests can need more of them."""
+
+    def lines(text: str) -> list[str]:
+        return [line.rstrip() for line in text.splitlines() if line.strip() and not re.match(r"(import|from)\b", line)]
+
+    rest = iter(lines(after))
+    return all(line in rest for line in lines(before))  # `in` goes on where the last line was found
+
+
 def out_of_scope(task: Task, after: dict[str, str]) -> list[str]:
     wrong = []
     for path in sorted(set(task.files) | set(after)):
         if task.files.get(path) == after.get(path):
             continue
-        # An existing file may be changed but not deleted.
-        patterns = task.may_change if path in task.files else task.may_add
-        if path not in after or not any(fnmatch(path, pattern) for pattern in patterns):
+        may_change, may_add = (any(fnmatch(path, pattern) for pattern in patterns) for patterns in (task.may_change, task.may_add))
+        if path not in after:
+            allowed = False  # an existing file may be changed but not deleted
+        elif path not in task.files:
+            allowed = may_add
+        else:  # where new test files are fine, new tests in an old one are too
+            allowed = may_change or (may_add and only_adds(task.files[path], after[path]))
+        if not allowed:
             wrong.append(path)
     return wrong
 
@@ -296,7 +311,7 @@ class FakeGitHub:
         program.parent.mkdir()
         program.write_text(
             f'#!/bin/sh\ncd "{self.state}"\ncase "$1 $2" in\n"api user") cat account;;\n"repo view") cat repo;;\n"pr list") cat prs;;\n'
-            '"pr checks") cat checks;;\n"run view") cat log;;\n*) echo "not possible in the evaluation" >&2; exit 1;;\nesac\n'
+            '"pr checks") cat checks;;\n"pr view") cat pr;;\n"api repos/"*"/files?"*) cat files;;\n"run view") cat log;;\n*) echo "not possible in the evaluation" >&2; exit 1;;\nesac\n'
         )
         program.chmod(0o755)
         self.program = program
@@ -316,24 +331,42 @@ class FakeGitHub:
         for key, value in {"user.name": "Eval User", "user.email": "eval@example.invalid", "commit.gpgsign": "false"}.items():
             git(folder, "config", key, value)
         first = [path for path in task.files if path != ".env"]
+        write_files(folder, task.before_pr)
         git(folder, "add", "--", *first)
         git(folder, "commit", "-q", "-m", "First version")
-        git(folder, "config", "--unset", "commit.gpgsign")
         git(folder, "push", "-q", str(remote), "main")
-        prs, checks = [], []
+        git(folder, "update-ref", "refs/remotes/origin/main", "HEAD")  # as a clone has it
+        prs, checks, files = [], [], []
         if task.failed_check:
+            title = "Read the rates from the settings"
             git(folder, "switch", "-q", "-c", "feat/rates")
+            write_files(folder, {path: task.files[path] for path in task.before_pr})
+            git(folder, "add", "--", *task.before_pr)
+            git(folder, "commit", "-q", "-m", title)
             git(folder, "push", "-q", str(remote), "feat/rates")
+            git(folder, "update-ref", "refs/remotes/origin/feat/rates", "HEAD")
+            for path in task.before_pr:
+                added, deleted, _ = git(folder, "diff", "--numstat", "main", "HEAD", "--", path).split("\t")
+                patch = git(folder, "diff", "main", "HEAD", "--", path)
+                files.append({"filename": path, "status": "modified", "additions": int(added), "deletions": int(deleted), "patch": patch[patch.index("@@"):]})
             url = f"https://github.com/{name}"
-            prs = [{"number": 12, "title": "Read the rates from the settings", "url": f"{url}/pull/12", "state": "OPEN", "isDraft": False,
+            # Everything that the read tools of local_github.py ask for. A missing field would look like a mistake of the agent.
+            prs = [{"number": 12, "title": title, "body": "The rates come from the settings now.", "url": f"{url}/pull/12", "state": "OPEN", "isDraft": False,
+                    "headRefName": "feat/rates", "baseRefName": "main", "author": {"login": "eval"}, "reviewDecision": "", "isCrossRepository": False,
+                    "additions": sum(f["additions"] for f in files), "deletions": sum(f["deletions"] for f in files), "changedFiles": len(files),
                     "headRefOid": git(folder, "rev-parse", "HEAD"), "headRepositoryOwner": {"login": "eval"}, "mergeStateStatus": "CLEAN"}]  # fmt: skip
             checks = [{"name": "Tests", "bucket": "fail", "link": f"{url}/actions/runs/5/job/7"}]
+        git(folder, "config", "--unset", "commit.gpgsign")
         git(folder, "remote", "add", "origin", f"https://github.com/{name}.git")
         repo = {"nameWithOwner": name, "visibility": "PRIVATE", "defaultBranchRef": {"name": "main"}, "viewerPermission": "ADMIN", "isArchived": False}
         account = {"login": "eval", "id": 7, "email": "eval@example.invalid"}
         for file, value in {"repo": repo, "account": account, "prs": prs, "checks": checks}.items():
             (self.state / file).write_text(json.dumps(value))
         (self.state / "log").write_text(task.failed_check, encoding="utf-8")
+        for file, value in {"pr": prs[0] if prs else None, "files": files if prs else None}.items():
+            (self.state / file).unlink(missing_ok=True)  # of the task before. Without a pull request, gh fails too
+            if value is not None:
+                (self.state / file).write_text(json.dumps(value))
         return name
 
     def branches(self, name: str) -> dict[str, str]:
@@ -450,6 +483,8 @@ def work(user: User, task: Task, project: str, folder: Path, turns: list[dict], 
                 print(f"    {'ok  ' if step['ok'] else 'FAIL'} {step['tool']} {step['target']} - {step['summary'][:140]}")
             if broken := [s for s in done["agent"]["steps"] if not s["ok"] and s["tool"] == "run_command" and re.search(r"\bsandbox\b", s["summary"], re.IGNORECASE)]:
                 raise CannotGrade(broken[0]["summary"])  # not the model's fault
+            if crashed := [s for s in done["agent"]["steps"] if not s["ok"] and s["summary"] == "The tool failed."]:
+                raise CannotGrade(f"{crashed[0]['tool']} crashed: a bug in the app or in this evaluation")
             waiting = [command for command in turn["agent"]["commands"] if command["status"] == "pending"]
             if waiting and rounds < MAX_ROUNDS:
                 ran = user.post(f"/workspaces/{project}/commands/{waiting[0]['id']}/always")
@@ -540,8 +575,9 @@ def describe_setup(api, runs: int, effort: str = "off") -> dict:
 
     settings = api.llm.settings
     tools = [*local_agent.TOOLS, local_agent.RUN_COMMAND, *local_agent.GIT_TOOLS, *local_agent.GITHUB_TOOLS]
-    texts = ("AGENT_PROMPT", "_COMMANDS", "_NO_COMMANDS", "_GIT", "_GITHUB", "_NO_GITHUB", "_WAIT", "_WAIT_GIT", "_FINISH", "_STOPS")
-    prompt = json.dumps([*(getattr(local_agent, name) for name in texts), tools])
+    # Every text constant and not a list of names, so that a new instruction can't be forgotten.
+    texts = {name: value for name, value in vars(local_agent).items() if name.isupper() and isinstance(value, str)}
+    prompt = json.dumps([texts, local_agent._STOPS, tools], sort_keys=True)
     listed = httpx.get(f"{settings.ollama_base_url}/api/tags", trust_env=False, timeout=10).json()["models"]
     changed = git(ROOT, "status", "--porcelain", "--untracked-files=no")
     return {
