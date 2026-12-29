@@ -85,11 +85,15 @@ def _gh_path() -> str:
     return path
 
 
-def gh(args: list[str], stop: StopSignal | None = None, ok: tuple[int, ...] = (0,), given: str = "", limit: int = 1_000_000) -> str:
+def gh(
+    args: list[str], stop: StopSignal | None = None, ok: tuple[int, ...] = (0,), given: str = "", limit: int = 1_000_000,
+    folder: Path | None = None, extra: dict[str, str] | None = None,
+) -> str:  # fmt: skip
+    """folder and extra (more of its environment) are only for new_repo.py."""
     kept = {name: os.environ[name] for name in ("HOME", "USER", "PATH", "TMPDIR", "XDG_CONFIG_HOME", "GH_CONFIG_DIR") if name in os.environ}
-    env = {**kept, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1", "GH_PAGER": "cat"}
+    env = {**kept, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1", "GH_PAGER": "cat", **(extra or {})}
     # Not in the project folder, so that gh can't pick up anything from it.
-    _, output, cut = run_program("GitHub", [_gh_path(), *args], tempfile.gettempdir(), env, NETWORK_SECONDS / 2, limit, stop, ok, given)
+    _, output, cut = run_program("GitHub", [_gh_path(), *args], folder or tempfile.gettempdir(), env, NETWORK_SECONDS / 2, limit, stop, ok, given)
     if cut:
         raise GitError("GitHub's answer was too long.")
     return output

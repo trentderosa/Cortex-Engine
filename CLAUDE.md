@@ -43,6 +43,9 @@ turns on an external API or web search.
 - **Merging from Local Cortex (Trent, 2026-12-28)**, with a card or with Full Autonomy, needs for exactly that commit a clean review by a fresh
   local reviewer (the Reviewer Model chosen for the project, always a local one; `core/fake_tests.py` blocks tests that can't fail) and passed GitHub checks (without any CI: the project's tests in the sandbox). `core/local_merge.py` checks both itself. It never
   bypasses a rule on GitHub, never force-deletes a branch, and never overwrites uncommitted work.
+- **Create New Repo (Trent, 2026-12-29)**, in Local Cortex only: after a click on a card that shows both, the app makes a private GitHub repository with a
+  README (`gh repo create --private --add-readme --clone`) and its new folder `~/code/<name>`, and connects GitHub for that project. Checking the name asks GitHub for the account and whether
+  the name is free. Only the user can start it: the agent has no tool for it, also not with Full Autonomy. It never pushes, never uses or overwrites a folder or repository that exists, and never deletes a repository.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is
