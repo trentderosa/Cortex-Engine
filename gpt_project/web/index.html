@@ -2464,23 +2464,30 @@
         .replaceAll("'", "&#39;");
     }
 
+    // A link's address without https://, as some models write it. Only with a path or a common ending, so that [notes](plan.md) is none.
+    const BARE_DOMAIN = /^(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|co|ai|dev|app|uk|us|ca|eu|de)(?::\d+)?(?:[/?#]|$)/i;
+
     function formatInline(text) {
-      // Links are taken out first, so that nothing inside an address is formatted, and put back at the end: also into bold text.
+      // Code and links are taken out first, so that nothing inside them is formatted, and put back at the end: also into bold text.
       // An address may have pairs of brackets in it, and the punctuation behind a bare one does not belong to it.
-      const pattern = /\[([^\[\]]+)\]\(\s*<?(https?:\/\/(?:[^\s()<>"]|\([^\s()<>"]*\))+)>?(?:\s+"[^"]*")?\s*\)|https?:\/\/(?:[^\s()<>"]|\([^\s()<>"]*\))*(?:[^\s()<>".,;:!?*'`\]]|\([^\s()<>"]*\))/g;
-      const links = [];
-      const rest = text.replace(/[\uE000\uE001]/g, "").replace(pattern, (whole, label, address) => {
-        const url = address || whole;
-        if (!address) { // a bare one shows only its host
-          try { label = new URL(url).hostname.replace(/^www\./, ""); } catch (_) { label = url; }
+      const pattern = /`([^`]+)`|\[([^\[\]]+)\]\(\s*<?((?:[^\s()<>"]|\([^\s()<>"]*\))+)>?(?:\s+"[^"]*")?\s*\)|https?:\/\/(?:[^\s()<>"]|\([^\s()<>"]*\))*(?:[^\s()<>".,;:!?*'`\]]|\([^\s()<>"]*\))/gi;
+      const kept = [];
+      const rest = text.replace(/[\uE000\uE001]/g, "").replace(pattern, (whole, code, label, address) => {
+        if (code !== undefined) {
+          kept.push(`<code>${escapeHtml(code)}</code>`);
+        } else {
+          const url = address && BARE_DOMAIN.test(address) ? `https://${address}` : address || whole;
+          if (!/^https?:\/\//i.test(url)) return whole;
+          if (!address) { // a bare one shows only its host
+            try { label = new URL(url).hostname.replace(/^www\./, ""); } catch (_) { label = url; }
+          }
+          kept.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(url)}">${escapeHtml(label)}</a>`);
         }
-        links.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(url)}">${escapeHtml(label)}</a>`);
-        return `\uE000${links.length - 1}\uE001`;
+        return `\uE000${kept.length - 1}\uE001`;
       });
       return escapeHtml(rest)
-        .replace(/`([^`]+)`/g, "<code>$1</code>")
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/\uE000(\d+)\uE001/g, (_, number) => links[number]);
+        .replace(/\uE000(\d+)\uE001/g, (_, number) => kept[number]);
     }
 
     // Code is taken out before anything else looks at the text, so its lines are never formatted or escaped twice.

@@ -935,12 +935,12 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 ## 0.29 Tab icon, whole links, and C and Java before a merge (2026-12-29, branch `feat/favicon-links-c-java-gate`)
 
 - **Icon:** `web/favicon.ico` (16, 32, 48), `web/icon.png` (192) and `web/apple-touch-icon.png` (180), made from Trent's `cortex-logo.png`. All four pages link to them, local and hosted. The original stays out of git.
-- **Links:** `_normalize_response_punctuation` put spaces and capitals into addresses (`news. google. Com`). It now takes out Markdown links and bare addresses first, and puts them back at the end. This applies to new answers only:
+- **Links:** `_normalize_response_punctuation` put spaces and capitals into addresses (`news. google. Com`). It now takes out Markdown links and bare addresses first, and puts them back at the end. Web addresses without `https://`, as some models write them, get it on the page. This applies to new answers only:
   answers saved before are still broken. `formatInline` on the page also takes links out first, so an address with brackets (`Python_(language)`) stays whole, a dot behind a bare address isn't part of it, and links in bold text work.
-- **C and Java before a merge without CI** (`core/local_merge.py`): C projects with a `test` rule in the Makefile of the main folder run `make --always-make test`; Java projects whose sources mention `org.junit` are compiled and run with the JUnit launcher.
-  The app picks the command, not the model, and it runs on exactly the reviewed commit. A run that succeeds without proving anything doesn't count: a `test` rule that runs nothing, a step whose failure the Makefile ignores, no JUnit test that passed.
+- **C and Java before a merge without CI** (`core/local_merge.py`): C projects with a `test` rule in the Makefile of the main folder run `make --always-make --no-silent test`; Java projects whose sources mention `org.junit` are compiled and run with the JUnit launcher.
+  The app picks the command, not the model, and it runs on exactly the reviewed commit. These runs don't count although they succeed: a `test` rule that runs nothing, a step whose failure make ignores (or output so long that this can't be told), no JUnit test that passed. A rule like `./test || true`, or a test that checks nothing, is not caught here: that is the reviewer's job.
   The review of exactly that commit is still needed. Limits: Makefiles that include their `test` rule from another file, and Maven or Gradle projects that need other libraries.
-- **Checked:** `scripts/live_premerge_check.py` (new, about 25 s, no model): 12 of 12 cases in real VMs, among them a memory error that asserts miss and a test that calls `System.exit(0)`.
+- **Checked:** `scripts/live_premerge_check.py` (new, about 25 s, no model): 13 of 13 cases in real VMs, among them a memory error that asserts miss and a test that calls `System.exit(0)`.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -1002,7 +1002,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 
 ## Changelog (newest first)
 
-- **2026-12-29 (am)**: icon in the browser tab, links stay whole, C and Java tests before a merge without CI. Suite **2,248 passed** (SQLite; Postgres in CI). See section 0.29.
+- **2026-12-29 (am)**: icon in the browser tab, links stay whole, C and Java tests before a merge without CI. Suite **2,256 passed** (SQLite; Postgres in CI). See section 0.29.
 - **2026-12-29 (al)**: sandboxes for C and Java, and Create New Repo. Suite **2,217 passed** (SQLite; Postgres in CI). See section 0.28.
 - **2026-12-29 (ak)**: the reviewer gets only the request of its own pull request, asked-for demo scripts are allowed, and a plain-English recap. Suite **2,127 passed** (SQLite; Postgres in CI). See section 0.27.
 - **2026-12-29 (aj)**: `scripts/compare_reviewers.py`: qwen4 and gemma4 both find 27 of 27 planted bugs. Suite **2,090 passed** (SQLite; Postgres in CI). See section 0.26.

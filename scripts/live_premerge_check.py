@@ -36,6 +36,7 @@ CASES = [  # name, files, what has to be said (None: passes)
     ("C, a committed program that passes", {**C, "add.c": "broken", "test_add": "#!/bin/sh\nexit 0\n"}, "did not pass"),
     ("C, a folder named test", {**C, "Makefile": "test:\n", "test/x": "x"}, "prove nothing"),
     ("C, an ignored failure", {**C, "Makefile": MAKE.replace("\t./test_add", "\t-./test_add"), "add.c": "int add(int a, int b) { return a - b; }\n"}, "prove nothing"),
+    ("C, a folder named test, and a silent make", {**C, "Makefile": "MAKEFLAGS += -s\ntest:\n", "test/x": "x"}, "prove nothing"),
     ("Java, good", JAVA, None),
     ("Java, a bug", {**JAVA, "src/Adder.java": JAVA["src/Adder.java"].replace("a + b", "a - b")}, "did not pass"),
     ("Java, does not compile", {**JAVA, "src/Adder.java": "class Adder {"}, "did not pass"),

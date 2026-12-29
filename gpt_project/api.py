@@ -1478,12 +1478,15 @@ def web_home() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
 
 
+_ICONS = {f"/{name}": WEB_DIR / name for name in ("favicon.ico", "icon.png", "apple-touch-icon.png")}
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 @app.get("/icon.png", include_in_schema=False)
 @app.get("/apple-touch-icon.png", include_in_schema=False)
 def web_icon(request: Request) -> FileResponse:
-    """The logo for the browser tab. Only these three names reach this."""
-    return FileResponse(WEB_DIR / request.url.path.lstrip("/"))
+    """The logo for the browser tab."""
+    return FileResponse(_ICONS[request.scope["path"]])
 
 
 @app.get("/privacy")

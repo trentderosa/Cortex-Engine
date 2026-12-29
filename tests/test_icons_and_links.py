@@ -27,8 +27,8 @@ def tidy(text):
 def test_every_page_has_the_icon(monkeypatch, local):
     monkeypatch.setattr(api, "LLM_SETTINGS", replace(api.LLM_SETTINGS, local_only=local))
     client = TestClient(api.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
-    for path in ("/", "/privacy", "/terms"):
-        links = re.findall(r'<link rel="(?:icon|apple-touch-icon)"[^>]*href="([^"]+)"', client.get(path).text)
+    for text in (*(client.get(path).text for path in ("/", "/privacy", "/terms")), (api.WEB_DIR / "admin.html").read_text(encoding="utf-8")):
+        links = re.findall(r'<link rel="(?:icon|apple-touch-icon)"[^>]*href="([^"]+)"', text)
         assert links == ["/favicon.ico", "/icon.png", "/apple-touch-icon.png"]
     for path, kind, start in (("/favicon.ico", ("image/x-icon", "image/vnd.microsoft.icon"), b"\0\0\1\0"), ("/icon.png", ("image/png",), b"\x89PNG"), ("/apple-touch-icon.png", ("image/png",), b"\x89PNG")):
         answer = client.get(path)
@@ -56,6 +56,8 @@ def test_the_icon_file_is_complete():
     "See https://en.wikipedia.org/wiki/Python_(language), or (https://a.com/x.html).",
     'It is [here](https://a.com/x.y "The title.of it").',
     "Look at https://a.com/q?f=notes.txt.",
+    "[Forbes](news.google.com/rss/articles/CBMi?oc=5), or news.google.com/rss?oc=5.",
+    "List: https://a.com/?f[0]=a.b&g=c.d.",
     "# Links\n```\nhttps://a.com/b.c\n```\nDone",
 ])
 def test_links_are_left_alone(text):
@@ -64,6 +66,16 @@ def test_links_are_left_alone(text):
 
 def test_the_text_around_links_is_still_tidied():
     assert tidy(f"it fell,see [Forbes]({NEWS.replace('&', '&amp;')}) &amp; more.i think so") == f"It fell, see [Forbes]({NEWS}) & more. I think so."
+
+
+@pytest.mark.parametrize("text, wanted", [
+    ("See &lt;https://a.com/x.y&gt; now.", "See <https://a.com/x.y> now."),
+    ("Go to &quot;https://a.com/x.y&quot; today.", 'Go to "https://a.com/x.y" today.'),
+    ("It&#39;s &#39;https://a.com/x.y&#39;.", "It's 'https://a.com/x.y'."),
+    ("Yes.and/or no.", "Yes. And/or no."),
+])
+def test_escaped_characters_around_an_address(text, wanted):
+    assert tidy(text) == wanted
 
 
 def test_many_links_and_odd_input():
@@ -94,6 +106,14 @@ def test_links_on_the_page(page):  # noqa: F811
     wiki = "https://en.wikipedia.org/wiki/C_(language)"
     assert shown(page, f"[C]({wiki}), ({wiki}).") == f"<p>{anchor(wiki, 'C')}, ({anchor(wiki, 'en.wikipedia.org')}).</p>"
     assert shown(page, "- https://www.a.com/x_y.") == f"<ul><li>{anchor('https://www.a.com/x_y', 'a.com')}.</li></ul>"
+
+
+@needs_node
+def test_links_without_https_and_addresses_in_code(page):  # noqa: F811
+    bare = "news.google.com/rss/articles/CBMi?oc=5"
+    assert shown(page, tidy(f"[Forbes]({bare})")) == f"<p>{anchor('https://' + bare, 'Forbes')}</p>"
+    assert shown(page, "[notes](plan.md)") == "<p>[notes](plan.md)</p>"
+    assert shown(page, "Run `curl https://a.com/v1?a=1&b=**2**` **now**") == "<p>Run <code>curl https://a.com/v1?a=1&amp;b=**2**</code> <strong>now</strong></p>"
 
 
 @needs_node

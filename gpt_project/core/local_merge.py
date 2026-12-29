@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Callable
 
 from . import fake_tests, local_git, local_review
 from .dependencies import C_FILES, JUNIT_JAR
-from .local_commands import Command, CommandRunner, show, summarize
+from .local_commands import CUT, Command, CommandRunner, show, summarize
 from .local_git import GitError, one_line, split_paths
 from .local_github import MAX_CHECKS, GitAction, GitHub, gh, gh_json
 from .local_workspace import Workspace
@@ -39,11 +39,11 @@ _CI_FILES = re.compile(r"\.github/workflows/[^/]+\.ya?ml|\.circleci/.+|\.travis\
 _METHODS = (("squashMergeAllowed", "squash"), ("mergeCommitAllowed", "merge"), ("rebaseMergeAllowed", "rebase"))
 _MAKEFILES = ("GNUmakefile", "makefile", "Makefile")  # in the order in which make looks for them
 _MAKE_TEST = re.compile(r"^(?:[^\s#:=][^#:=\n]*[ \t])?test(?:[ \t][^#:=\n]*)?::?(?!=)", re.MULTILINE)  # a rule for `test`, maybe with others
-# Everything is built again, so that no program that was committed counts, and a folder named test doesn't pass for the result.
-_C_TESTS = ["make", "--always-make", "test"]
+# Everything with a rule is built again, so that no old program and no folder named test passes for the result. What make says is needed below.
+_C_TESTS = ["make", "--always-make", "--no-silent", "test"]
 _JAVA_TESTS = [
-    "sh", "-c", "find . -name '*.java' -exec javac -encoding UTF-8 -d /tmp/out {} + && "
-    f"java -jar {JUNIT_JAR} execute --scan-class-path=/tmp/out --class-path=/tmp/out:. --include-classname='.*' --fail-if-no-tests --disable-banner",
+    "sh", "-c", f"find . -name '*.java' -exec javac -cp {JUNIT_JAR} -encoding UTF-8 -d /tmp/out {{}} + && "
+    f"java -jar {JUNIT_JAR} execute --scan-class-path=/tmp/out --class-path=/tmp/out --include-classname='.*' --fail-if-no-tests --disable-banner",
 ]  # fmt: skip
 
 
@@ -265,13 +265,15 @@ class Merger:
         return commands
 
     @staticmethod
-    def _tested_nothing(argv: list[str], output: str) -> str | None:
+    def _tested_nothing(argv: list[str], output: str, cut: bool) -> str | None:
         """Why a command that succeeded still proves nothing."""
         if argv == _C_TESTS:
-            if re.search(r"^make(?:\[\d+\])?: (?:Nothing to be done for|'test' is up to date)", output, re.MULTILINE):
+            if re.search(r"^make: (?:Nothing to be done for 'test'|'test' is up to date)", output, re.MULTILINE):
                 return "its test rule runs nothing"
             if re.search(r"^make(?:\[\d+\])?: .*\(ignored\)\s*$", output, re.MULTILINE):
                 return "a step failed, and the Makefile ignores that"
+            if cut:
+                return "it printed so much that a failed step could have been missed. The tests have to print less"
         # Also if every test is switched off, or one of them ended the whole run.
         if argv == _JAVA_TESTS and not re.search(r"^\[\s*[1-9]\d* tests successful\s*\]", output, re.MULTILINE):
             return "no JUnit test was run to its end"
@@ -301,7 +303,7 @@ class Merger:
                     result = runner.run(Command(argv, "", MAX_SECONDS, False))
                 if result["exit_code"] or result["timed_out"]:
                     raise GitError(f"This repository has no checks on GitHub, and its tests did not pass in the sandbox: {_called(argv)}: {summarize(result)}. So it can't be merged. Run them with run_command to see why.")
-                if problem := self._tested_nothing(argv, result["output"]):
+                if problem := self._tested_nothing(argv, result["output"], CUT in result["notes"]):
                     raise GitError(f"This repository has no checks on GitHub, and its tests prove nothing: {_called(argv)} succeeded, but {problem}. So it can't be merged.")
                 done.append(f"{_called(argv)}: {summarize(result)}")
         return "; ".join(done)

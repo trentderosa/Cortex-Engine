@@ -463,6 +463,17 @@ def test_how_c_and_java_projects_are_tested(ready, store, files, wanted):
     assert merger(ready, store)._test_commands("HEAD") == [PYTEST, *wanted]
 
 
+def test_c_tests_with_too_much_output_do_not_count(ready, shop, store, bare, tool):  # noqa: F811
+    git(ready, "rm", "-q", "tests/test_calc.py")
+    commit(ready, C_FILES, "C")
+    git(ready, "push", "-q", str(shop.path), "feat/x")
+    m = merger(ready, store, CLEAN, runner=bare)
+    m.review()
+    tool.does(output="make: [Makefile:3: test] Error 1 (ignored)\n" + "a line\n" * 20_000, code=0)
+    with pytest.raises(GitError, match="printed so much"):
+        m.propose("r")
+
+
 JUNIT_PASSED = "[         2 tests found           ]\n[         2 tests successful      ]\n[         0 tests failed          ]\n"
 
 
