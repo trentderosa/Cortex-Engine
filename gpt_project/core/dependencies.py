@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from .local_workspace import Workspace, WorkspaceError
 
 PYTHON_FILES = ("requirements.txt", "requirements-dev.txt", "requirements-test.txt", "dev-requirements.txt", "test-requirements.txt")
-C_FILES = (".c", ".h", ".cc", ".cpp", ".cxx", ".hpp")
+C_FILES = (".c", ".cc", ".cpp", ".cxx")  # not headers: other projects have those too
 JUNIT_VERSION = "6.1.3"  # one file with everything, also for tests in the style of JUnit 4
 JUNIT_SHA256 = "e62b96ac475dbcde8599ea905d088f65d90778f86e259b856a49fa5c4ea256ec"
 JUNIT_JAR = "/deps/java/junit.jar"

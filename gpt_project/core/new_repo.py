@@ -14,13 +14,15 @@ from pathlib import Path
 
 from .local_git import GitError, GitRepo
 from .local_github import PROTOCOL, _gh_path, gh, gh_json, look_up
-from .local_workspace import Workspace, WorkspaceError, is_sensitive
+from .local_workspace import Workspace, WorkspaceError, _true_path, is_sensitive
 
 NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?")
 
 
 def _base() -> Path:
-    return Path.home() / "code"
+    """~/code as the disk spells it, because to a Mac ~/Code is the same folder. A link is not followed: who uses this refuses it."""
+    base = _true_path(Path.home()) / "code"
+    return _true_path(base) if base.is_dir() and not base.is_symlink() else base
 
 
 def _place(name: str) -> Path:
@@ -66,16 +68,17 @@ def create(shown: dict) -> dict:
         raise GitError("The account on GitHub has changed since this was shown. Look at it again.")
     root = _make_folder(shown["name"])
     try:
+        repo = GitRepo(Workspace(str(root)))  # before anything is on GitHub: whether it could be attached at all
         gh(["repo", "create", shown["repo"], "--private", "--add-readme", "--clone"], folder=root.parent, extra=_git_settings())
-        repo = GitRepo(Workspace(str(root)))
         if not repo.dir.is_dir():
             raise GitError("GitHub's gh program did not clone it.")
     except WorkspaceError as exc:
         try:
             root.rmdir()  # only works while it is empty
+            left = ""
         except OSError:
-            pass
-        raise GitError(f"{exc} {_left_on_github(shown['repo'])}".strip()) from exc
+            left = f"The folder {root} is still there, maybe incomplete."
+        raise GitError(" ".join(part for part in (str(exc), _left_on_github(shown["repo"]), left) if part)) from exc
     try:
         repo.check()
         now = look_up(shown["repo"])
@@ -88,9 +91,9 @@ def create(shown: dict) -> dict:
 
 def _left_on_github(repo: str) -> str:
     try:
-        return f"The repository https://github.com/{repo} was made all the same: clone it yourself, or delete it there." if _on_github(repo) else ""
+        return f"https://github.com/{repo} exists now, so look at it there before you try again." if _on_github(repo) else ""
     except GitError:
-        return f"Look at https://github.com/{repo} to see whether it was made."
+        return f"Look at https://github.com/{repo} to see whether it exists now."
 
 
 def _make_folder(name: str) -> Path:

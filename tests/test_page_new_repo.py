@@ -36,6 +36,15 @@ def test_after_the_click_it_is_attached(lab, hub, home):  # noqa: F811
     assert "connected to trent/lab (private) as trent" in lab.run("byId('githubText').textContent")
 
 
+def test_the_result_is_not_lost_when_another_project_is_open(lab, hub, home):  # noqa: F811
+    first = lab.run("activeProjectId")
+    lab.run(f"newRepoNews.set('{first}', 'It failed.')")
+    lab.run("createProject('Other')")
+    assert lab.run("localFolderStatusEl.textContent") == ""
+    lab.run(f"(activeProjectId = '{first}', renderLocalFolder(projects.find(p => p.id === activeProjectId)))")
+    assert lab.run("[localFolderStatusEl.textContent, newRepoNews.size]") == ["It failed.", 0]
+
+
 def test_a_problem_is_shown(lab, hub, home):  # noqa: F811
     look(lab, "../x")
     assert "lowercase letters" in lab.run("byId('newRepoStatus').textContent") and lab.run(SHOWN) == ["", "", "none", "none"]

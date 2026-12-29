@@ -359,9 +359,9 @@ def test_c_and_java_files_ask_for_their_tools(tmp_path):
     assert c.kinds == ["python", "c"] and c.describe()["tools"] == ["C: gcc and make"]
     java = packages(tmp_path / "c", {"src/shop/Cart.java": "class Cart {}"})
     assert java.kinds == ["python", "java"] and "JUnit" in java.describe()["tools"][0]
-    both = packages(tmp_path / "d", {"a.H": "", "B.JAVA": ""})
+    both = packages(tmp_path / "d", {"a.C": "", "B.JAVA": ""})
     assert both.kinds == ["python", "c", "java"] and len({d.fingerprint for d in (plain, c, java, both)}) == 4
-    assert packages(tmp_path / "e", {"Makefile": "all:\n", "node_modules/x/a.c": ""}).kinds == ["python"]
+    assert packages(tmp_path / "e", {"Makefile": "all:\n", "node_modules/x/a.c": "", "ios/x.h": ""}).kinds == ["python"]
 
 
 def test_the_setup_for_c_and_java_gets_only_the_images_and_one_known_file(tool):

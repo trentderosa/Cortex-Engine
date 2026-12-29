@@ -1265,6 +1265,8 @@
         newRepoPlan = null;
         newRepoInputEl.value = "";
         document.getElementById("newRepoStatus").textContent = "";
+        localFolderStatusEl.textContent = newRepoNews.get(shownFolderProjectId) || "";
+        newRepoNews.delete(shownFolderProjectId);
         githubStatusEl.textContent = "";
         reviewerStatusEl.textContent = "";
         document.getElementById("autonomyStatus").textContent = "";
@@ -1284,6 +1286,7 @@
 
     // The first click only looks, and shows exactly what the second one makes.
     const newRepoInputEl = document.getElementById("newRepoInput");
+    const newRepoNews = new Map(); // by project: how it ended while the user looked at another one
     let newRepoPlan = null;
     let newRepoBusy = false;
 
@@ -1337,7 +1340,10 @@
       newRepoBusy = false;
       render();
       renderWorkspaceIndicators();
-      if (activeProjectId !== projectId) return;
+      if (activeProjectId !== projectId) {
+        if (create) newRepoNews.set(projectId, made || status);
+        return;
+      }
       statusEl.textContent = status;
       if (made) localFolderStatusEl.textContent = made; // the section for new ones is gone now
     }

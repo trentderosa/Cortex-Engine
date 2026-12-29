@@ -51,6 +51,9 @@ elif args[:2] == ["repo", "create"]:
     if does.get("create") == "no clone":
         sys.exit("failed to run git: could not read from remote")
     name = args[2].split("/")[1]
+    if does.get("create") == "half":
+        Path(name, "part").write_text("x")
+        sys.exit("the connection was lost")
     done = subprocess.run(["git", "clone", "-q", str(bare), name])
     if done.returncode:
         sys.exit("clone failed")
@@ -187,6 +190,39 @@ def test_looking_makes_nothing_and_creating_makes_exactly_what_was_shown(hub, ho
     assert not any("push" in call or "delete" in call for call in hub.calls)
 
 
+def test_the_code_folder_may_be_spelled_differently(hub, home):
+    """To most Macs ~/Code and ~/code are one folder. It has to work with the name on the disk, or nothing may reach GitHub."""
+    (home / "Code").mkdir()
+    if not (home / "code").exists():
+        pytest.skip("on this disk they are two folders")
+    shown = new_repo.plan("lab")
+    assert shown["path"] == str(home / "Code/lab")
+    assert new_repo.create(shown)["problem"] is None and (home / "Code/lab/README.md").exists()
+
+
+def test_the_home_folder_may_be_behind_a_link(hub, home, tmp_path, monkeypatch):
+    (tmp_path / "me").symlink_to(home)
+    monkeypatch.setenv("HOME", str(tmp_path / "me"))
+    shown = new_repo.plan("lab")
+    assert shown["path"] == str(home / "code/lab") and new_repo.create(shown)["problem"] is None
+
+
+def test_a_folder_that_could_not_be_attached_never_reaches_github(hub, home, monkeypatch):
+    shown = new_repo.plan("lab")
+    monkeypatch.setattr(new_repo, "Workspace", lambda path: (_ for _ in ()).throw(WorkspaceError("The folder has moved.")))
+    with pytest.raises(GitError, match="has moved"):
+        new_repo.create(shown)
+    assert hub.created == [] and list((home / "code").iterdir()) == []
+
+
+def test_a_half_finished_clone_stays_and_is_named(hub, home):
+    shown = new_repo.plan("lab")
+    hub.does(create="half")
+    with pytest.raises(GitError, match="exists now.*still there, maybe incomplete"):
+        new_repo.create(shown)
+    assert (home / "code/lab/part").exists()
+
+
 def test_the_clone_ignores_the_users_hooks_and_settings_and_gets_no_keys(hub, home, tmp_path, monkeypatch):
     template = tmp_path / "template/hooks"
     template.mkdir(parents=True)
@@ -220,13 +256,13 @@ def test_another_account_than_on_the_card_makes_nothing(hub, home):
     assert hub.created == [] and list(home.iterdir()) == []
 
 
-@pytest.mark.parametrize("how, said", [("refused", "Could not create the repository"), ("no clone", "was made all the same")])
+@pytest.mark.parametrize("how, said", [("refused", "Could not create the repository"), ("no clone", "exists now")])
 def test_a_failure_leaves_no_folder_and_says_what_is_on_github(hub, home, how, said):
     shown = new_repo.plan("lab")
     hub.does(create=how)
     with pytest.raises(GitError, match=said) as problem:
         new_repo.create(shown)
-    assert ("was made all the same" in str(problem.value)) == (how == "no clone") and list((home / "code").iterdir()) == []
+    assert ("exists now" in str(problem.value)) == (how == "no clone") and list((home / "code").iterdir()) == []
 
 
 @pytest.mark.parametrize("behaviour", [{"visibility": "PUBLIC"}, {"create": "odd settings"}])
@@ -284,5 +320,5 @@ def test_the_agent_can_not_start_it_and_nothing_in_it_pushes():
     names = {tool["function"]["name"] for tool in [*TOOLS, *GIT_TOOLS]} | {tool if isinstance(tool, str) else tool["function"]["name"] for tool in GITHUB_TOOLS}
     assert not [name for name in names if "repo" in name]
     code = Path(new_repo.__file__).read_text()
-    assert '"push"' not in code and "rmtree" not in code and "delete" not in code.partition("import os")[2].replace("or delete it there", "")
+    assert '"push"' not in code and "rmtree" not in code and "delete" not in code.partition("import os")[2]
     assert "new_repo" not in Path(local_github.__file__).with_name("local_agent.py").read_text() + Path(local_github.__file__).with_name("local_actions.py").read_text()

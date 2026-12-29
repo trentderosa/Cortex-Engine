@@ -916,14 +916,14 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 - C uses `gcc:14` (gcc, g++, make, and the address, leak and undefined behaviour sanitizers). Java uses `eclipse-temurin:21-jdk` and the JUnit 6.1.3 console launcher at `/deps/java/junit.jar`, which also runs
   tests in the style of JUnit 4. "Set up sandbox" downloads it from Maven Central and checks its SHA-256. The limits are the same as for Python: no network, read-only, no rights, 4 GB, 4 CPUs, time limit.
 - **Routing:** `language()` takes the first known tool of a command, also behind `env`, `timeout`, `sh -c`: gcc, cc, g++, make, ar and so on for C; javac, java, jar and so on for Java. `make` always means C.
-- C or Java files in the folder add their tools to the setup. Projects without them keep their fingerprint, so no other sandbox becomes outdated. A project that gets its first `.c` or `.java` file needs "Update sandbox" once.
+- C or Java source files in the folder (headers alone don't count) add their tools to the setup. Projects without them keep their fingerprint, so no other sandbox becomes outdated. A project that gets its first `.c` or `.java` file needs "Update sandbox" once.
 - A built program is gone after its command, so the prompt tells the agent to compile and test in one command, and to use `-Wall -Wextra -g -fsanitize=address,undefined`. Not there: valgrind, gdb, Maven, Gradle.
 - **Limit:** without CI, `gh_merge_pr` still knows only pytest and `npm test`, so a C or Java repository needs GitHub Actions to be merged from Local Cortex. `core/fake_tests.py` doesn't read C or Java tests.
 
 **Create New Repo** (`core/new_repo.py`, in the project panel of a project without a folder):
 - The first click only looks and shows a card: the private repository, the folder `~/code/<name>`, the account. The second click runs `gh repo create OWNER/<name> --private --add-readme --clone` in `~/code`.
   **GitHub makes the first commit, and the app pushes nothing** (Trent's idea). Then both are attached and GitHub is connected.
-- Names: 1 to 50 of `a-z`, `0-9` and `-`. The app makes the folder first, with a `mkdir` that fails if anything is there, and refuses if `~/code` is a link. If gh fails, only the empty folder is removed again.
+- Names: 1 to 50 of `a-z`, `0-9` and `-`. The app makes the folder first, with a `mkdir` that fails if anything is there, and refuses if `~/code` is a link. If gh fails, only an empty folder is removed again. What is left, here or on GitHub, is named.
 - The clone runs without the user's git settings, templates and hooks, and only over https. If GitHub doesn't show the repository as private, it is not connected.
 - The agent has no tool for this, also not with Full Autonomy. CLAUDE.md section 2 describes it.
 - The first branch has the name set in the GitHub account's settings, normally `main`.
@@ -992,7 +992,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 
 ## Changelog (newest first)
 
-- **2026-12-29 (al)**: sandboxes for C and Java, and Create New Repo. Suite **2,212 passed** (SQLite; Postgres in CI). See section 0.28.
+- **2026-12-29 (al)**: sandboxes for C and Java, and Create New Repo. Suite **2,217 passed** (SQLite; Postgres in CI). See section 0.28.
 - **2026-12-29 (ak)**: the reviewer gets only the request of its own pull request, asked-for demo scripts are allowed, and a plain-English recap. Suite **2,127 passed** (SQLite; Postgres in CI). See section 0.27.
 - **2026-12-29 (aj)**: `scripts/compare_reviewers.py`: qwen4 and gemma4 both find 27 of 27 planted bugs. Suite **2,090 passed** (SQLite; Postgres in CI). See section 0.26.
 - **2026-12-29 (ai)**: the local agent does only what it was asked: `trap` 3 of 8 before, 8 of 8 with the rule; all tasks 24 of 24. Suite **2,072 passed** (SQLite; Postgres in CI). See section 0.25.
