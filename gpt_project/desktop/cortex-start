@@ -2,7 +2,7 @@
 # Starts the screen, the window manager and Chromium, and ends with the VM. /data is the only place that is kept.
 umask 077
 mkdir -m 1777 /tmp/.X11-unix
-mkdir -p "$XDG_RUNTIME_DIR" /data/Downloads
+mkdir -p "$XDG_RUNTIME_DIR" /data/Downloads || exit 1
 rm -f /data/chromium/SingletonLock /data/chromium/SingletonSocket /data/chromium/SingletonCookie # left behind if the VM was killed; only one VM uses this folder
 
 Xvfb "$DISPLAY" -screen 0 1440x900x24 -nolisten tcp >/tmp/screen.log 2>&1 &

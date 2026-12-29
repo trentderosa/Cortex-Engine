@@ -16,6 +16,10 @@ def thing(kind, name):
     return here / f"{kind}-{name.replace('/', '_').replace(':', '_')}"
 
 
+if does.get("off") and command == "system start":
+    (here / "behaviour.json").write_text("{}")
+elif does.get("off"):
+    sys.exit("Error: XPC connection error: Connection invalid")
 if command in does.get("slow", []):
     time.sleep(20)
 if command in does.get("fails", []):
@@ -37,8 +41,12 @@ elif command == "build":
     thing("image", args[args.index("--tag") + 1]).touch()
 elif command == "image list":
     print("\n".join(["python:3.12-slim", *does.get("images", [])]))
-elif command in ("volume inspect", "image inspect"):
-    sys.exit(0 if thing(command.split()[0], args[-1]).exists() else 1)
+elif command == "volume list":
+    print("\n".join(p.name.removeprefix("volume-") for p in here.glob("volume-*")))
+elif command == "image inspect":
+    sys.exit(0 if thing("image", args[-1]).exists() else 1)
+elif command == "exec" and args[-1] == "cortex-paste":
+    (here / "pasted").write_bytes(sys.stdin.buffer.read())
 elif command == "exec" and args[-1] == "cortex-view":
     os.write(1, b"RFB 003.008\n")
     while data := os.read(0, 65536):

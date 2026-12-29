@@ -3229,6 +3229,16 @@ def open_desktop_browser(desktop: Desktop = Depends(_desktop)) -> dict:
     return _change_desktop(desktop, desktop.open_browser)
 
 
+class PasteIntoDesktop(BaseModel):
+    text: str = Field(min_length=1, max_length=20_000)
+
+
+@app.post("/desktop/paste")
+def paste_into_desktop(body: PasteIntoDesktop, desktop: Desktop = Depends(_desktop)) -> dict:
+    """The text can be a password: it is never logged or kept."""
+    return _change_desktop(desktop, lambda: desktop.paste(body.text))
+
+
 @app.get("/novnc/{path:path}", include_in_schema=False, dependencies=[Depends(_check_local_request)])
 def novnc_file(path: str) -> FileResponse:
     if path not in NOVNC:

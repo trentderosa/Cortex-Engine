@@ -19,7 +19,7 @@ from .sandbox import SandboxError, _cli_env, _readable, find_container_cli
 from .stop_signal import Stopped, StopSignal
 
 FILES = Path(__file__).resolve().parents[1] / "desktop"
-IMAGE_FILES = ("Dockerfile", "cortex-browser", "cortex-start", "cortex-view", "menu.xml", "policies.json", "tint2rc")
+IMAGE_FILES = ("Dockerfile", "cortex-browser", "cortex-paste", "cortex-start", "cortex-view", "menu.xml", "policies.json", "tint2rc")
 BASE_IMAGE = "docker.io/library/debian:trixie-slim"
 NAME = "cortex-desktop-"  # every container and volume of ours; nothing else is ever touched
 LABEL = "cortex-desktop"  # not the sandboxes' label, so that their clean-up never sees the profile
@@ -99,14 +99,24 @@ class Desktop:
         """Deletes everything the desktop has kept: logins, cookies, history and downloads."""
         with self._lock:
             self._stop()
-            if self.cli and self._call(["volume", "inspect", self.volume]).returncode == 0:
-                self._must(["volume", "delete", self.volume], "The desktop's data could not be deleted")
+            if self.cli:
+                self._start_service()
+                if self._has_volume():
+                    self._must(["volume", "delete", self.volume], "The desktop's data could not be deleted")
 
     def open_browser(self) -> None:
         with self._lock:
             if not self.cli or not self._running():
                 raise DesktopError("The desktop is not running.")
             self._must(["exec", self.name, "cortex-browser"], "Chromium could not be opened", seconds=20)
+
+    def paste(self, text: str) -> None:
+        """Types the text where the cursor is. It goes in as input, so that it is in no list of processes."""
+        with self._lock:
+            if not self.cli or not self._running():
+                raise DesktopError("The desktop is not running.")
+            if self._call(["exec", "--interactive", self.name, "cortex-paste"], 20, given=text.encode()).returncode:
+                raise DesktopError("The text could not be pasted.")
 
     def view_command(self) -> tuple[list[str], dict[str, str]]:
         """(the command whose input and output are the screen, in the protocol of VNC; its environment)"""
@@ -115,10 +125,18 @@ class Desktop:
         return [self.cli, "exec", "--interactive", self.name, "cortex-view"], _cli_env()
 
     # -- starting and stopping -----------------------------------------------------------------
+    def _start_service(self, cancel: StopSignal | None = None) -> None:
+        if self._call(["system", "status"], cancel=cancel).returncode:
+            self._must(["system", "start", "--disable-kernel-install"], "Apple's container service could not be started", cancel=cancel)
+
+    def _has_volume(self, cancel: StopSignal | None = None) -> bool:
+        """Raises DesktopError if the tool can't tell, so that nobody takes that for a no."""
+        return self.volume in self._must(["volume", "list", "--quiet"], "The desktop's storage could not be looked up", cancel=cancel).split()
+
     def _start(self, cancel: StopSignal, update: bool) -> None:
+        ours = False  # one that ran before is not ended because this start failed
         try:
-            if self._call(["system", "status"], cancel=cancel).returncode:
-                self._must(["system", "start", "--disable-kernel-install"], "Apple's container service could not be started", cancel=cancel)
+            self._start_service(cancel)
             if self._running():
                 return
             image = image_name()
@@ -127,15 +145,18 @@ class Desktop:
             self._message = STARTING
             self._make_volume(image, cancel)
             self._call(["delete", "--force", self.name], cancel=cancel)  # one that ended without being removed
+            ours = True
             self._must(self._run_command(image), "The desktop could not be started", cancel=cancel)
             self._wait_until_ready(cancel)
         except (Stopped, SandboxError) as exc:
             if isinstance(exc, SandboxError):
                 self._problem = str(exc)
-            self._remove_container()
+            if ours:
+                self._remove_container()
         except Exception:
             self._problem = "The desktop could not be started."
-            self._remove_container()
+            if ours:
+                self._remove_container()
             raise
 
     def _run_command(self, image: str) -> list[str]:
@@ -166,7 +187,7 @@ class Desktop:
                 self._call(["image", "delete", old], cancel=cancel)  # refused while it is in use, which is fine
 
     def _make_volume(self, image: str, cancel: StopSignal) -> None:
-        if self._call(["volume", "inspect", self.volume], cancel=cancel).returncode == 0:
+        if self._has_volume(cancel):
             return
         self._must(["volume", "create", "--label", f"{LABEL}={self.name}", "-s", "20G", self.volume], "The desktop's storage could not be created", cancel=cancel)
         own = [
@@ -211,22 +232,24 @@ class Desktop:
         """Raises DesktopError if the tool does not answer: then nobody knows."""
         done = self._call(["inspect", name or self.name], 15)
         if done.returncode:
-            return False
+            if b"not found" in done.stderr or self._call(["system", "status"], 15).returncode:  # without the service nothing runs
+                return False
+            raise DesktopError("Apple's container tool does not say whether the desktop is running.")
         try:
             return json.loads(done.stdout)[0]["status"]["state"] == "running"
         except (ValueError, KeyError, TypeError, IndexError) as exc:
             raise DesktopError("Apple's container tool gave an answer that this version of Cortex Engine doesn't know.") from exc
 
-    def _call(self, args: list[str], seconds: float = 60, cancel: StopSignal | None = None) -> subprocess.CompletedProcess:
+    def _call(self, args: list[str], seconds: float = 60, cancel: StopSignal | None = None, given: bytes = b"") -> subprocess.CompletedProcess:
         cancel = cancel or StopSignal()
         cancel.check()
         try:
-            process = subprocess.Popen([self.cli, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_cli_env())
+            process = subprocess.Popen([self.cli, *args], stdin=subprocess.PIPE if given else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_cli_env())
         except OSError as exc:
             raise DesktopError("Apple's container tool does not respond.") from exc
         with cancel.on_stop(process.terminate):
             try:
-                out, err = process.communicate(timeout=seconds)
+                out, err = process.communicate(given or None, timeout=seconds)
             except subprocess.TimeoutExpired as exc:
                 process.kill()
                 process.communicate()
@@ -234,7 +257,8 @@ class Desktop:
         cancel.check()
         return subprocess.CompletedProcess(args, process.returncode, out, err)
 
-    def _must(self, args: list[str], problem: str, seconds: float = 60, cancel: StopSignal | None = None) -> None:
+    def _must(self, args: list[str], problem: str, seconds: float = 60, cancel: StopSignal | None = None) -> str:
         done = self._call(args, seconds, cancel)
         if done.returncode:
             raise DesktopError(f"{problem}. {_readable(done.stderr or done.stdout)[-500:].strip()}")
+        return done.stdout.decode(errors="replace")

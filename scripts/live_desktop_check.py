@@ -5,6 +5,7 @@
 Not part of the test suite: it needs Apple's `container` tool and the internet (the first time, to build the image). It uses a database and a
 desktop of its own, which it deletes at the end: yours is not touched. No model is needed. Exits with 1 if anything fails.
 """
+import json
 import os
 import struct
 import subprocess
@@ -79,6 +80,11 @@ class Screen:
             self.socket.send(struct.pack(">BBxxI", 4, pressed, sym))
             time.sleep(0.02)
 
+    def control(self, letter: str) -> None:
+        self.key(0xFFE3, True)
+        self.key(ord(letter))
+        self.key(0xFFE3, False)
+
     def type(self, text: str) -> None:
         for char in text:
             self.key(ord(char))
@@ -118,9 +124,7 @@ def main() -> int:
             """Types the address into Chromium through the screen, and returns the cookies that arrived."""
             subprocess.run([desktop.cli, "exec", "--detach", desktop.name, "perl", "-e", SITE], capture_output=True, timeout=30)
             for _ in range(5):  # Chromium may still be opening
-                screen.key(0xFFE3, True)
-                screen.key(ord("l"))
-                screen.key(0xFFE3, False)
+                screen.control("l")
                 screen.type(f"127.0.0.1:8099/{path}")
                 time.sleep(2)
                 if lines := [line for line in inside("cat /tmp/site.log").splitlines() if line.startswith(f"/{path} ")]:
@@ -129,7 +133,8 @@ def main() -> int:
 
         inspected = subprocess.run([desktop.cli, "inspect", desktop.name], capture_output=True, text=True).stdout
         check("no folder of this Mac in the VM", not [line for line in inspected.splitlines() if str(Path.home()) in line and f"/{desktop.volume}/" not in line] and "virtiofs" not in inside("cat /proc/mounts") and "Users" not in inside("ls /"))
-        check("no published port or socket", not any(f'"{name}" : [\n        {{' in inspected for name in ("publishedPorts", "publishedSockets")))
+        settings = json.loads(inspected)[0]["configuration"]
+        check("no published port or socket", settings["publishedPorts"] == [] and settings["publishedSockets"] == [])
         check("nothing in the VM listens", not inside("awk '$4==\"0A\"' /proc/net/tcp /proc/net/tcp6").strip())
         check("it is an ordinary user without rights", inside("id -u; grep CapEff /proc/self/status").split() == ["1000", "CapEff:", "0000000000000000"])
         check("its system disk can't be written", "no" in inside("touch /usr/x 2>/dev/null || echo no"))
@@ -155,6 +160,15 @@ def main() -> int:
             time.sleep(0.5)
         check("the page is on the screen", colour == b"\x00\x00\xff", colour.hex())
         check("cookies come back", "keep=yes" in (second := visit("second")) and "login=yes" in second, second)
+
+        screen.control("l")
+        client.post("/desktop/paste", json={"text": "127.0.0.1:8099/pasted-caf\u00e9-\U0001f511"}).raise_for_status()
+        time.sleep(0.5)
+        screen.key(0xFF0D)
+        time.sleep(2)
+        check("the clipboard can be pasted into the desktop", "/pasted-caf%C3%A9-%F0%9F%94%91 " in inside("cat /tmp/site.log"))
+        time.sleep(5)
+        check("the pasted text is not left on its clipboard", not inside("timeout 2 xclip -selection clipboard -out"))
 
         other = Screen(address, login)
         other.picture()

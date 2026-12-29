@@ -8,12 +8,10 @@ from tests.test_page_history import open_page, page, pytestmark, server  # noqa:
 
 BUTTONS = ("Start", "Screen", "Browser", "Paste", "Stop", "Update", "Reset", "Large")
 SCREEN = """(loadScreen = async () => class {
-  constructor(place, url) { (globalThis.views ||= []).push(this); this.url = url; this.on = {}; this.keys = []; }
+  constructor(place, url) { (globalThis.views ||= []).push(this); this.url = url; this.on = {}; }
   addEventListener(type, fn) { this.on[type] = fn; }
   disconnect() { this.closed = true; this.on.disconnect(); }
-  clipboardPasteFrom(text) { this.pasted = text; }
   focus() {}
-  sendKey(sym) { this.keys.push(sym); }
 }, 1)"""
 
 
@@ -72,11 +70,15 @@ def test_a_lost_screen_comes_back_with_a_click(pane):
     assert pane.run("views.length") == 2 and "Screen" not in shown(pane)
 
 
-def test_paste_goes_only_into_the_desktop(pane):
+def test_paste_goes_only_into_the_desktop(pane, machine):  # noqa: F811
     start(pane)
     pane.run("(navigator.clipboard = { readText: async () => 'code 123' }, 1)")
     pane.run("pasteIntoDesktop()")
-    assert pane.run("[views[0].pasted, views[0].keys]") == ["code 123", [0xFFE3, 0x76, 0xFFE3]] and pane.run("views[0].on.clipboard") is None
+    assert (machine.folder / "pasted").read_text() == "code 123" and pane.run("views[0].on.clipboard") is None
+    assert state(pane) == "Running" and pane.run("views.length") == 1 and pane.run("byId('desktopText').textContent") == ""
+    pane.run("(navigator.clipboard = { readText: async () => { throw new Error('no') } }, 1)")
+    pane.run("pasteIntoDesktop()")
+    assert "did not allow" in pane.run("byId('desktopText').textContent")
 
 
 def test_problems_are_shown(pane, machine):  # noqa: F811

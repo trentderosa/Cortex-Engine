@@ -22,7 +22,7 @@ from tests.test_sandbox import values
 
 ORIGIN = {"origin": "http://127.0.0.1:8000"}
 SCREEN = "ws://127.0.0.1:8000/desktop/screen"  # whole, because the test client would connect as another host
-POSTS = ("start", "stop", "reset", "browser")
+POSTS = ("start", "stop", "reset", "browser", "paste")
 
 
 class Tool:
@@ -107,6 +107,7 @@ def test_nothing_in_the_image_listens_or_weakens_chromium():
     text = {name: "\n".join(line for line in (dt.FILES / name).read_text().splitlines() if not line.startswith("#")) for name in dt.IMAGE_FILES}
     everything = "\n".join(text.values())
     assert "--no-sandbox" not in everything and "remote-debugging" not in everything and "-LISTEN" not in everything and "rfbport" not in everything and "EXPOSE" not in everything
+    assert "-nosel " in text["cortex-view"]  # what is copied in the VM stays there
     assert "-nolisten tcp" in text["cortex-start"] and "x11vnc -inetd" in text["cortex-view"] and "socat STDIO" in text["cortex-view"]
     policies = json.loads(text["policies.json"])
     assert policies["SyncDisabled"] is True and policies["BrowserSignin"] == 0 and policies["RestoreOnStartup"] == 1
@@ -147,6 +148,33 @@ def test_reset_deletes_only_its_own_data(machine):
     desktop.reset()  # nothing there is no problem
     touched = {args[-1] for args in machine.calls if args[0] in ("stop", "delete") or args[:2] == ["volume", "delete"]}
     assert touched <= {desktop.name, desktop.volume}
+
+
+def test_reset_never_claims_what_it_did_not_do(machine):
+    """After a restart of the Mac, Apple's service is off, and every question to the tool fails."""
+    desktop = running(machine)
+    desktop.stop()
+    machine.does(off=True)
+    assert desktop.status()["state"] == "stopped"
+    desktop.reset()  # starts the service
+    assert machine.has("volume") == []
+    desktop = running(machine)
+    machine.does(fails=["volume list"])
+    with pytest.raises(DesktopError, match="could not be looked up"):
+        desktop.reset()
+    machine.does(fails=["volume delete"])
+    with pytest.raises(DesktopError, match="could not be deleted"):
+        desktop.reset()
+    assert machine.has("volume")
+
+
+@pytest.mark.parametrize("trouble", [{"answers": False}, {"fails": ["inspect"]}, {"fails": ["system status", "system start"]}])
+def test_a_failed_start_never_ends_a_desktop_that_was_running(machine, trouble):
+    desktop = running(machine)
+    machine.does(**trouble)
+    desktop.start()
+    assert settle(desktop)["state"] == "error" or "system start" in trouble["fails"]
+    assert machine.has("container")
 
 
 def test_the_status_starts_nothing(machine):
@@ -255,6 +283,16 @@ def test_the_buttons(machine, on, owner):  # noqa: F811
     refused = on.post("/desktop/browser", headers=owner.headers)
     assert refused.status_code == 502 and refused.json()["detail"] == "The desktop is not running."
     assert on.post("/desktop/reset", headers=owner.headers).json()["state"] == "stopped" and machine.has("volume") == []
+
+
+def test_pasted_text_is_only_ever_input(machine, on, owner, caplog):  # noqa: F811
+    text = "p\u00e4ssw\u00f6rd \U0001f511\n"
+    with caplog.at_level(logging.DEBUG):
+        assert on.post("/desktop/paste", json={"text": text}, headers=owner.headers).json()["state"] == "running"
+        for wrong in ("", "geheim" * 4000):
+            assert on.post("/desktop/paste", json={"text": wrong}, headers=owner.headers).status_code == 422
+    assert (machine.folder / "pasted").read_text(encoding="utf-8") == text
+    assert "ssw" not in json.dumps(machine.calls) + caplog.text and "geheim" not in caplog.text
 
 
 def test_hosted_mode_has_no_desktop(machine, local, owner, monkeypatch):  # noqa: F811

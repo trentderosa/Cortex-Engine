@@ -2479,23 +2479,25 @@
       else await refreshDesktop();
     }
 
-    // Puts this Mac's clipboard into the desktop and presses Ctrl+V there. Nothing is ever read from the desktop's clipboard.
+    // Types this Mac's clipboard into the desktop. Nothing is ever read from the desktop's clipboard.
     async function pasteIntoDesktop() {
+      let text = "";
       try {
-        const text = await navigator.clipboard.readText();
-        const view = desktopView;
-        if (!text || !view) return;
-        view.clipboardPasteFrom(text);
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        view.focus();
-        view.sendKey(0xffe3, "ControlLeft", true);
-        view.sendKey(0x76, "KeyV");
-        view.sendKey(0xffe3, "ControlLeft", false);
-        desktopNote = "";
+        text = await navigator.clipboard.readText();
       } catch (_) {
         desktopNote = "Your browser did not allow reading the clipboard.";
+        return renderDesktop();
       }
-      renderDesktop();
+      if (!text) {
+        desktopNote = "There is no text on this Mac's clipboard.";
+        return renderDesktop();
+      }
+      if (text.length > 20000) {
+        desktopNote = "That text is too long to paste. The limit is 20,000 characters.";
+        return renderDesktop();
+      }
+      await changeDesktop("paste", "Pasting", { text });
+      desktopView?.focus();
     }
 
     document.getElementById("toggleDesktopBtn").addEventListener("click", () => setDesktopOpen(!desktopOpen));
