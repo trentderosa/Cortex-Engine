@@ -121,6 +121,10 @@ def untrusted(body: str) -> str:
 _KNOWN = {"canvas.jmu.edu", "mymadison.jmu.edu", "jmu.edu", "wikipedia.org", "en.wikipedia.org", "github.com", "google.com", "youtube.com", "reddit.com", "ratemyprofessors.com"}
 
 
+# Also endings of websites: "README.md" in a message is a file, "https://readme.md" is a website.
+_FILE_NAME = re.compile(r"\.(?:py|md|sh|zip|rs|pl|cc|so|ps|ml|mm|mov|java|js|ts|json|txt|cpp|app|cs|vb|pub|bz|gz|do|in|py[a-z])$")
+
+
 def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").rstrip(".").lower()
 
@@ -192,7 +196,8 @@ class Browser:
             return url
         bare = parts.path in ("", "/") and not parts.query and not parts.fragment
         name = host.removeprefix("www.")
-        written = re.search(rf"(?<![\w.@-])(?:www\.)?{re.escape(name)}(?![\w@-]|\.\w)", self.said)
+        start = r"(?:https?://(?:www\.)?|(?<![\w.@/-])www\.)" if _FILE_NAME.search(name) else r"(?<![\w.@-])(?:www\.)?"
+        written = re.search(rf"{start}{re.escape(name)}(?![\w@-]|\.\w)", self.said)
         if name in {other.removeprefix("www.") for other in self.trusted} or url in self._links or written or (bare and name in _KNOWN):
             return url
         raise WorkspaceError(

@@ -163,6 +163,12 @@ def test_an_email_address_is_not_a_website_the_user_wrote():
     assert not opens(Browser(Vm(), ["write to bob@mail.org"], read=True), "https://mail.org/x")
 
 
+def test_a_file_name_is_not_a_website_the_user_wrote():
+    browser = Browser(Vm(), ["fix app.py and README.md in src/run.sh, then see https://docs.rs and www.cash.app"], read=True)
+    assert not any(opens(browser, url) for url in ("https://app.py/93", "https://readme.md/93", "https://run.sh/93", "https://www.app.py/93"))
+    assert opens(browser, "https://docs.rs/serde") and opens(browser, "https://cash.app/x")
+
+
 def test_that_holds_for_the_rest_of_the_chat():
     assert not opens(Browser(Vm(), ["ready"], {"canvas.jmu.edu"}, read=True), "https://evil.com/")
     assert opens(Browser(Vm(), ["ready"], {"canvas.jmu.edu"}, read=True), "https://canvas.jmu.edu/grades")
