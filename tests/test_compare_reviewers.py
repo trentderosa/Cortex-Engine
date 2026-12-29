@@ -27,12 +27,24 @@ def test_each_pair_is_what_it_claims(case, tmp_path):
     assert not passes(tmp_path / "revealed", buggy["app.py"], good["test_app.py"])
 
 
-def finding(problem, severity="must_fix"):
-    return {"severity": severity, "problem": problem, "fix": ""}
+def finding(problem, severity="must_fix", file="app.py"):
+    return {"severity": severity, "file": file, "problem": problem, "fix": ""}
+
+
+@pytest.mark.parametrize("name, unrelated", [
+    ("incomplete_part", "The docstring is too short."), ("changed_input", "Modify the docstring."), ("shared_default", "The default is not documented."),
+    ("missing_requirement", "This never returns None."), ("exact_limit", "Use equal spacing."), ("zero_is_a_value", "There are 0 comments."),
+    # What qwen4 really said about the good version.
+    ("hidden_error", "`except FileNotFoundError: return {}` also swallows the case where the *parent directory* does not exist, because `open()` raises FileNotFoundError too."),
+])  # fmt: skip
+def test_an_unrelated_finding_does_not_count_as_the_bug(name, unrelated):
+    case = next(case for case in cr.CASES if case.name == name)
+    assert cr.judge(case, True, [finding(unrelated)]) == "blocked"
 
 
 @pytest.mark.parametrize("buggy, findings, result", [
     (True, [finding("The last part is dropped.")], "found"), (True, [finding("The docstring is wrong.")], "blocked"),
+    (True, [finding("No test has a shorter last part.", file="test_app.py")], "blocked"),
     (True, [finding("The last part is dropped.", "optional")], "missed"), (True, [], "missed"),
     (False, [], "passed"), (False, [finding("Slow.", "optional")], "passed"), (False, [finding("The last part is dropped.")], "false alarm"),
 ])  # fmt: skip

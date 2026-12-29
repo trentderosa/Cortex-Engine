@@ -65,7 +65,7 @@ from .core.local_commands import Command, CommandRunner, show
 from .core.local_git import GitError, find_repo
 from .core.local_github import GitHub, look_up, repo_name
 from .core.local_merge import Merger
-from .core.local_review import request_text
+from .core.local_review import own_messages, request_text
 from .core.local_store import LocalStore
 from .core.local_workspace import Workspace, WorkspaceError, resolve_root
 from .core.pptx_text import PptxError, extract_pptx_text
@@ -1026,7 +1026,10 @@ def _ask_local_agent(
     merger = Merger(github, store, str(workspace["id"]), runner) if github else None
     if merger:
         merger.chosen = store.get_reviewer(str(workspace["id"]))
-        merger.request = request_text([*(m["content"] for m in history if m["role"] == "user"), question])
+        said = [(m["id"], m["content"]) for m in storage.get_cited_messages(conversation_id) if m["role"] == "user"]
+        merger.request = lambda branch, files: request_text(
+            own_messages(branch, files, said, question, store.list_git_actions(conversation_id), store.list_changes(conversation_id))
+        )
     messages = build_messages(
         question=question,
         history=chat_service._trim_history(history),
