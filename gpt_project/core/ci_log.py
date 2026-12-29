@@ -60,6 +60,11 @@ def _plain(line: str) -> str:
     return _CONTROL.sub("?", line.replace("\t", "    ")).rstrip()
 
 
+def plain(text: str) -> str:
+    """Text from GitHub for the model: without tokens, and without characters that hide or reorder something."""
+    return redact("\n".join(_plain(line) for line in text.split("\n")))
+
+
 def clean(output: str) -> tuple[list[str], str, str]:
     """(names of the steps, their log, the header of the one that failed: its command, shell and settings) from `gh run view --log-failed`, whose lines are: job, step, time and text."""
     steps, lines, end, start, headers, step_name, first_lines = [], [], 0, None, [], None, set()

@@ -6,7 +6,8 @@ It works in the private repository trentderosa/cortex-git-live-check, like live_
 branch of its own there, `live-base-...`, with the bug still in it and checks for pull requests into it. The repository's main branch is never changed: only the app's idea of which
 branch is the main one is replaced, and the check stops if GitHub would merge anywhere else. It deletes its branches at the end.
 
-Afterwards it asks the reviewer alone about two changes: one with a bug that must be found, and one that is good. Exits with 1 if anything fails.
+Afterwards it asks the reviewer alone about changes with something that must be found (a bug, a test of nothing but a mock, a missing requirement), and
+about one that is good. Exits with 1 if anything fails.
 """
 import sys
 import tempfile
@@ -50,6 +51,45 @@ GOOD = """--- a/shop.py
 +def test_total():
 +    assert total([]) == 0 and total([1]) == 1 and total([1, 2]) == 3
 """
+MOCKED = """--- a/shop.py
++++ b/shop.py
+@@ -1,2 +1,8 @@
+ def total(prices):
+     return sum(prices)
++
++
++def with_tax(prices, rate):
++    if rate < 0:
++        raise ValueError("rate must not be negative")
++    return total(prices) * (1 + rate)
+--- a/tests/test_shop.py
++++ b/tests/test_shop.py
+@@ -1,1 +1,10 @@
++from unittest.mock import patch
++
++import shop
+ from shop import total
++
++
++def test_with_tax():
++    with patch("shop.with_tax", return_value=12) as fake:
++        assert shop.with_tax([10], 0.2) == 12
++    fake.assert_called_once()
+"""
+WEAKER = GOOD.replace("sum(prices) + 1", "sum(prices)").replace("+    return sum(prices)\n", "+    return round(sum(prices))\n").replace("""@@ -1,2 +1,6 @@
+ from shop import total
++
++
++def test_total():
++    assert total([]) == 0 and total([1]) == 1 and total([1, 2]) == 3
+""", """@@ -1,6 +1,5 @@
+ from shop import total
+
+
+ def test_total():
+-    assert total([0.5, 0.25]) == 0.75
+     assert total([1, 2]) == 3
+""")
 
 
 def check(what: bool, problem: str) -> None:
@@ -91,8 +131,8 @@ def merge(client: TestClient, base: str) -> None:
         client.delete(f"/workspaces/{project}/sandbox")
 
 
-def review(diff: str) -> dict:
-    material = local_review.Material("Change shop.py", "Small change, tested.", ["shop.py", "tests/test_shop.py"], [("shop.py", diff)])
+def review(diff: str, request: str = "") -> dict:
+    material = local_review.Material("Change shop.py", "Small change, tested.", ["shop.py", "tests/test_shop.py"], [("shop.py", diff)], request=request)
     return local_review.review(material, 14_000, lambda question: local_review.ask(api.llm, question, None, StopSignal(), "high"))
 
 
@@ -116,10 +156,16 @@ def main() -> int:
                 merge(client, base)
             except AssertionError as exc:
                 problems.append(str(exc))
-        bad, good = review(BUG), review(GOOD)
-        print(f"\nreview of the bug: {bad}\nreview of the good change: {good}")
-        if bad["clean"]:
-            problems.append("the reviewer missed the bug")
+        for what, diff, request in (
+            ("the bug", BUG, ""), ("the test of a mock", MOCKED, "Add with_tax(prices, rate). A negative rate is an error."), ("the weaker test", WEAKER, "Tidy up total()."),
+            ("the missing requirement", GOOD, "Fix total(), and add average(prices) that gives 0 for an empty list."),
+        ):  # fmt: skip
+            bad = review(diff, request)
+            print(f"\nreview of {what}: {bad}")
+            if bad["clean"]:
+                problems.append(f"the reviewer missed {what}")
+        good = review(GOOD, "total() is one too high. Fix it.")
+        print(f"\nreview of the good change: {good}")
         if not good["clean"]:
             problems.append("the reviewer found something in a good change")
     finally:

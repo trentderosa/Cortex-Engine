@@ -34,13 +34,14 @@ turns on an external API or web search.
   (`provider`/`model`) so it is clear which answers left the machine.
 - **Connect GitHub (Trent, 2026-12-28)** is such a setting, per project, in Local Cortex only. While it is on, a card that
   the user approves may send exactly the commits or pull request text it shows to that one repository. Reading that repository's
-  state (its settings, main branch, pull request, checks and the logs of failed checks) may contact GitHub without a card. Off by default.
+  state (its settings, main branch, pull requests, checks and the logs of failed checks) may contact GitHub without a card. Off by default.
+  Closing a pull request, deleting its branch, and switching to another branch need a card too.
 - **Full Autonomy (Trent, 2026-12-28)** is a second setting per project, in Local Cortex only and off by default. While it is on, the agent does
-  without a card what would otherwise need one: edits, sandbox commands, and with Connect GitHub on also branches, pushes, pull requests and merges in that
+  without a card what would otherwise need one: edits, sandbox commands, and with Connect GitHub on also branches, pushes, pull requests, closing them, and merges in that
   one repository. It only leaves out the question: folder limits, blocked files, protected branches, no force-push, the search for secrets and the
   sandbox's isolation stay, and both ways go through `core/local_actions.py`. Every step is shown, and Stop ends it.
 - **Merging from Local Cortex (Trent, 2026-12-28)**, with a card or with Full Autonomy, needs for exactly that commit a clean review by a fresh
-  local reviewer and passed GitHub checks (without any CI: the project's tests in the sandbox). `core/local_merge.py` checks both itself. It never
+  local reviewer (the Reviewer Model chosen for the project, always a local one; `core/fake_tests.py` blocks tests that can't fail) and passed GitHub checks (without any CI: the project's tests in the sandbox). `core/local_merge.py` checks both itself. It never
   bypasses a rule on GitHub, never force-deletes a branch, and never overwrites uncommitted work.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.

@@ -398,7 +398,7 @@ def test_approving_writes_exactly_the_change_and_only_then(local, owner, project
     model = script(monkeypatch, [call("read_file", path="calc.py")], [call("propose_file_edit", **EDIT)], "Please approve.")
     reply = chat(local, owner, stream, workspace_id=project)
     if stream:
-        assert [kind for kind, _ in reply] == ["meta", "step", "step", "token", "done"]
+        assert [kind for kind, _ in reply if kind != "progress"] == ["meta", "step", "step", "token", "done"]
     payload = reply[-1][1] if stream else reply.json()
     assert payload["answer"] == "Please approve." and len(payload["agent"]["steps"]) == 2
     (change,) = payload["agent"]["changes"]
@@ -944,3 +944,10 @@ def test_what_was_read_before_is_limited_and_the_newest_counts(folder):
     calls = [c["function"]["arguments"]["path"] for m in model.seen[0][0] for c in m.get("tool_calls") or []]
     assert 0 < len(results) < 6 and calls == [f"f{n}.txt" for n in range(6 - len(calls), 6)] and "1 failed" not in results, "GitHub is not connected"
     assert sum(map(local_agent.estimate_tokens, results)) <= local_agent.CARRIED_TOKENS
+
+
+@pytest.mark.parametrize("more, wanted", [({}, False), ({"has_git": True, "has_github": True}, True), ({"autonomous": True}, True), ({"autonomous": True, "can_run": False}, False)])
+def test_python_code_is_linted_where_it_is_committed(more, wanted):
+    """In an ordinary chat it would only be one more command to approve."""
+    system = local_agent.build_messages("Fix it", [], "shop", "", [], None, **{"can_run": True, **more})[0]["content"]
+    assert ('["ruff", "check", "."]' in system) is wanted and "{lint}" not in system

@@ -56,8 +56,9 @@ def read_dependencies(folder: Workspace) -> Dependencies:
     is_python = any([_read_requirements(folder, found), _read_pyproject(folder, found)])
     is_node = _read_package_json(folder, found)
     if is_python or not is_node:  # a folder without any such file can still hold Python scripts and tests
-        if not any(re.match(r"pytest(?![\w.-])", line, re.I) for line in found.python):
-            found.python.append("pytest")
+        for tool in ("pytest", "ruff"):  # to test and to lint. A version that the project asks for counts
+            if not any(re.match(rf"{tool}(?![\w.-])", line, re.I) for line in found.python):
+                found.python.append(tool)
     found.python = list(dict.fromkeys(found.python))
     if len(found.python) + sum(map(len, found.node.values())) > MAX_PACKAGES:
         raise WorkspaceError(f"This project asks for more than {MAX_PACKAGES} packages, which is too many for the sandbox.")

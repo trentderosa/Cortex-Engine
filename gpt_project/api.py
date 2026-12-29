@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -64,6 +65,7 @@ from .core.local_commands import Command, CommandRunner, show
 from .core.local_git import GitError, find_repo
 from .core.local_github import GitHub, look_up, repo_name
 from .core.local_merge import Merger
+from .core.local_review import request_text
 from .core.local_store import LocalStore
 from .core.local_workspace import Workspace, WorkspaceError, resolve_root
 from .core.pptx_text import PptxError, extract_pptx_text
@@ -1022,6 +1024,9 @@ def _ask_local_agent(
     waiting = [c for c in changes if c["status"] == "pending" and c["root"] == str(folder.root)]
     github = GitHub(git, connection, {c["path"] for c in waiting}) if connection else None
     merger = Merger(github, store, str(workspace["id"]), runner) if github else None
+    if merger:
+        merger.chosen = store.get_reviewer(str(workspace["id"]))
+        merger.request = request_text([*(m["content"] for m in history if m["role"] == "user"), question])
     messages = build_messages(
         question=question,
         history=chat_service._trim_history(history),
@@ -1069,6 +1074,9 @@ def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversat
     )
 
 
+_closing: set[asyncio.Future] = set()  # asyncio itself doesn't keep them
+
+
 class _TurnStream(StreamingResponse):
     """Ends the turn when the page is closed. By itself the server only stops asking for more, and leaves the turn open until Python cleans up."""
 
@@ -1080,7 +1088,11 @@ class _TurnStream(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            self._events.close()  # not awaited, because this task may be cancelled already. The step that was running has ended by now
+            # In a thread and to its end, also when this task is cancelled already: a step may still be running, and it may take a moment to stop.
+            closing = asyncio.ensure_future(asyncio.to_thread(self._events.close))
+            _closing.add(closing)
+            closing.add_done_callback(_closing.discard)
+            await asyncio.shield(closing)
 
 
 _recovering = threading.Lock()
@@ -2267,8 +2279,14 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
     try:
         agent = None
         if folder:
-            events = _ask_local_agent(folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, effort=effort)
-            agent = next(data for kind, data in events if kind == "done")
+            run_id = uuid.uuid4().hex
+            if not _begin_turn(run_id, str(workspace["id"]), StopSignal()):
+                raise HTTPException(status_code=404, detail=PROJECT_GONE)
+            try:
+                events = _ask_local_agent(folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, effort=effort)
+                agent = next(data for kind, data in events if kind == "done")
+            finally:
+                _agent_runs.pop(run_id, None)
             answer, hits, web_results = agent["answer"], [], []
         else:
             answer, hits, web_results, _profile = chat_service.ask(
@@ -2289,6 +2307,8 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
     except LLMError as exc:
         logger.warning("chat_llm_error type=%s status=%s", type(exc).__name__, exc.status_code)
         raise _llm_http_error(exc) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         # Type name only: exception messages can embed user text.
         logger.error("chat_unexpected_failure type=%s", type(exc).__name__)
@@ -2406,8 +2426,9 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         sent_content = False
         agent = None
         try:
-            if folder:
-                _agent_runs[run_id] = (str(workspace["id"]), signal)
+            if folder and not _begin_turn(run_id, str(workspace["id"]), signal):
+                yield _sse_error(PROJECT_GONE, 404, False)
+                return
             yield f"event: meta\ndata: {json.dumps(meta)}\n\n"
             for event_type, event_data in _ask_local_agent(
                 folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, signal, effort, pilot
@@ -2432,6 +2453,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 elif event_type == "replace":
                     sent_content = True
                     yield f"event: replace\ndata: {json.dumps({'answer': event_data})}\n\n"
+                elif event_type == "progress":  # only to be shown now: it is not saved
+                    yield f"event: progress\ndata: {json.dumps(event_data)}\n\n"
                 elif event_type == "step":
                     yield f"event: step\ndata: {json.dumps(event_data)}\n\n"
                 elif event_type == "done" and folder:
@@ -2560,6 +2583,7 @@ class CreateWorkspaceRequest(BaseModel):
 class UpdateWorkspaceRequest(BaseModel):
     """Only the settings that are given change. Empty instructions clear them."""
 
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None  # only in Local Cortex
     sources_only: bool | None = None
     instructions: Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_INSTRUCTIONS_CHARS)] | None = None
 
@@ -2629,7 +2653,7 @@ def _describe_local_folder(workspace_id: str) -> dict | None:
         problem = ""
         name = repo_name(repo) if repo else None
         if name:
-            github = {"github": {"repo": name, "connection": store.get_github(workspace_id, path)}}
+            github = {"github": {"repo": name, "connection": store.get_github(workspace_id, path)}, "reviewer": store.get_reviewer(workspace_id)}
     except GitError:
         problem = ""  # only git doesn't work
     except WorkspaceError as exc:
@@ -2687,6 +2711,26 @@ def set_autonomy(workspace_id: str, body: AutonomyRequest, request: Request) -> 
     if not path:
         raise HTTPException(status_code=409, detail="Attach a folder first.")
     _local_store().set_autonomy(workspace_id, path if body.on else None)
+    return {"local_folder": _describe_local_folder(workspace_id)}
+
+
+class ReviewerRequest(BaseModel):
+    model: str | None = Field(default=None, max_length=200)
+
+
+@app.put("/workspaces/{workspace_id}/reviewer", dependencies=[Depends(_check_local_request)])
+def set_reviewer(workspace_id: str, body: ReviewerRequest, request: Request) -> dict:
+    """Which installed model reviews this project's pull requests. None: the one that writes the code."""
+    _own_local_project(workspace_id, request)
+    model = (body.model or "").strip() or None
+    if model:
+        try:
+            installed = llm.list_models()  # without cloud models
+        except LLMError as exc:
+            raise _llm_http_error(exc) from exc
+        if model not in installed:
+            raise HTTPException(status_code=400, detail="This model is not installed in Ollama on this computer.")
+    _local_store().set_reviewer(workspace_id, model)
     return {"local_folder": _describe_local_folder(workspace_id)}
 
 
@@ -2765,10 +2809,14 @@ def _remove_sandbox(workspace_id: str) -> None:
     old = _local_store().get_sandbox(workspace_id)
     _local_store().set_sandbox(workspace_id, None)
     if old:
-        try:
-            Sandbox().remove(old["volume"])
-        except SandboxError as exc:
-            logger.warning("sandbox_volume_left volume=%s reason=%s", old["volume"], exc)
+        _free_sandbox(old)
+
+
+def _free_sandbox(old: dict) -> None:
+    try:
+        Sandbox().remove(old["volume"])
+    except SandboxError as exc:
+        logger.warning("sandbox_volume_left volume=%s reason=%s", old["volume"], exc)
 
 
 def _sandbox_folder(workspace_id: str, request: Request) -> tuple[Workspace, Dependencies]:
@@ -2828,6 +2876,18 @@ def remove_sandbox(workspace_id: str, request: Request) -> dict:
     return {"local_folder": _describe_local_folder(workspace_id)}
 
 
+PROJECT_GONE = "This project was deleted."
+
+
+def _begin_turn(run_id: str, workspace_id: str, signal: StopSignal) -> bool:
+    """Whether the agent may start: from now on the project can't be deleted until the turn is out of _agent_runs again."""
+    with _running_lock:
+        if not storage.get_workspace(workspace_id):
+            return False
+        _agent_runs[run_id] = (workspace_id, signal)
+        return True
+
+
 _agent_runs: dict[str, tuple[str, StopSignal]] = {}  # the agent turns that are being answered now, by run id: (project, signal)
 
 
@@ -2843,7 +2903,7 @@ def stop_agent_run(workspace_id: str, run_id: str, request: Request) -> dict:
 
 
 _running_commands: set[int] = set()  # only here and not in the database: after a crash a command simply waits again
-_running_lock = threading.Lock()
+_running_lock = threading.Lock()  # for what begins in a project, and for deleting one
 
 
 @app.post("/workspaces/{workspace_id}/commands/{command_id}/{decision}", dependencies=[Depends(_check_local_request)])
@@ -2914,11 +2974,53 @@ def update_workspace(workspace_id: str, body: UpdateWorkspaceRequest, request: R
     if workspace["role"] != "owner":
         # They shape every member's answers.
         raise HTTPException(status_code=403, detail="Only the project owner can change its settings.")
+    name = None
+    if body.name is not None:
+        _check_local_request(request)
+        name = " ".join(CONTROL_CHAR_PATTERN.sub("", body.name).split())
+        if not name:
+            raise HTTPException(status_code=400, detail="A project needs a name.")
     instructions = None if body.instructions is None else CONTROL_CHAR_PATTERN.sub("", body.instructions).strip()
-    updated = storage.update_workspace(workspace_id, body.sources_only, instructions)
+    updated = storage.update_workspace(workspace_id, body.sources_only, instructions, name)
     if not updated:
         raise HTTPException(status_code=404, detail="Workspace not found.")
     return {**updated, "role": workspace["role"]}
+
+
+@app.delete("/workspaces/{workspace_id}", dependencies=[Depends(_check_local_request)])
+def delete_workspace(workspace_id: str, request: Request) -> dict:
+    """Delete a project with its chats, files, memory and settings. Its folder on this computer and GitHub are not touched."""
+    if _workspace_access_check(workspace_id, _current_user(request))["role"] != "owner":
+        raise HTTPException(status_code=403, detail="Only the project owner can delete it.")
+    with _running_lock:  # nothing begins in it until it is gone
+        sandbox = _delete_project(workspace_id)
+    if sandbox:
+        _free_sandbox(sandbox)  # this may take a while, and nothing else has to wait for it
+    return {"deleted": True, "workspace_id": workspace_id}
+
+
+def _delete_project(workspace_id: str) -> dict | None:
+    """Returns the sandbox it had. Its volume is still there."""
+    if any(project == workspace_id for project, _ in list(_agent_runs.values())):
+        raise HTTPException(status_code=409, detail="Cortex is working in this project. Stop it or wait until it is done, then delete the project.")
+    if any(_local_store().get_command(workspace_id, command_id) for command_id in list(_running_commands)):
+        raise HTTPException(status_code=409, detail="A command is running in this project. Wait until it is done, then delete the project.")
+    if not _installing.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A sandbox is being set up. Wait until it is done.")
+    try:
+        sandbox = _local_store().get_sandbox(workspace_id)
+        if not using_git.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail=GIT_BUSY)
+        try:
+            with changing_files:
+                chats = storage.delete_workspace(workspace_id, lambda conn: LocalStore.forget_workspace(conn, workspace_id))
+        finally:
+            using_git.release()
+        for chat_id in chats:
+            _carried.pop(chat_id, None)
+        return sandbox
+    finally:
+        _installing.release()
 
 
 def _can_change_memory(workspace: dict, user: dict, item: dict) -> bool:

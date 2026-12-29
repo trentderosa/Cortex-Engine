@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from . import local_git, local_review
+from . import fake_tests, local_git, local_review
 from .local_commands import Command, CommandRunner, show, summarize
 from .local_git import GitError, one_line, split_paths
 from .local_github import MAX_CHECKS, GitAction, GitHub, gh, gh_json
@@ -35,7 +35,6 @@ POLL_SECONDS = 8
 STATE_TRIES, STATE_SECONDS = 6, 2  # GitHub works out in the background whether a pull request can be merged
 
 _CI_FILES = re.compile(r"\.github/workflows/[^/]+\.ya?ml|\.circleci/.+|\.travis\.yml|\.gitlab-ci\.yml|azure-pipelines\.ya?ml|Jenkinsfile|\.buildkite/.+", re.IGNORECASE)
-_PYTHON_TEST = re.compile(r"(?:.*/)?(?:test_[^/]+|[^/]+_test)\.py")
 _METHODS = (("squashMergeAllowed", "squash"), ("mergeCommitAllowed", "merge"), ("rebaseMergeAllowed", "rebase"))
 _NOT_READY = {
     "DIRTY": "It has conflicts with the main branch. The user has to solve them.",
@@ -59,6 +58,10 @@ class Merger:
         self.runner = runner
         self.ask: Callable[[list[dict]], str] | None = None
         self.part_tokens = local_review.MAX_PART_TOKENS
+        self.choose: Callable[[], local_review.Reviewer] | None = None  # sets the two above, just before a review
+        self.chosen: str | None = None  # the user's Reviewer Model
+        self.request = ""  # what the user asked for in this chat, for the reviewer
+        self.tell: Callable[[str], None] = lambda text: None  # gets what is happening now
         self.reviews = 0
 
     def _stop(self) -> StopSignal:
@@ -109,15 +112,34 @@ class Merger:
         self._all_committed(files)
         result = self.store.get_review(self.workspace_id, self.name, base, head)
         if result is None:  # the same commit is never reviewed again, or asking often enough would make every review clean
+            reviewer = self.choose() if self.choose else None
+            if reviewer:
+                self.ask, self.part_tokens = reviewer.ask, reviewer.part_tokens
             if self.ask is None:
                 raise GitError("There is no model to review this.")
             if self.reviews >= MAX_REVIEWS:
                 raise GitError(f"There were {MAX_REVIEWS} reviews for this message already. Tell the user what is still open.")
             self.reviews += 1
-            result = local_review.review(self._material(pr, base, head, files), self.part_tokens, self.ask)
+            self.tell(f"Commit {head[:9]}, {len(files)} files" + (f", reviewer: {reviewer.model}" if reviewer else ""))
+            material, tests = self._material(pr, base, head, files), self._test_files(base, head, files)
+            material.request, material.facts = self.request, tests.facts
+            result = local_review.review(material, self.part_tokens, self.ask, tests.problems, self.tell)
+            if reviewer:
+                result.update(model=reviewer.model, note=reviewer.note)
             if result["clean"] or result["findings"]:  # else only something could not be read, and with other settings it might
                 self.store.save_review(self.workspace_id, self.name, base, head, result)
+        elif self.chosen and result.get("model") not in (None, self.chosen) and self.chosen not in (result.get("note") or ""):
+            text, summary = local_review.report(result, pr["number"], head)
+            return f"{text}\nThis commit was reviewed before. The Reviewer Model {self.chosen} that is chosen now reviews from the next commit on.", summary
         return local_review.report(result, pr["number"], head)
+
+    def _test_files(self, base: str, head: str, files: dict[str, str]) -> fake_tests.Found:
+        """What can be said for certain about the tests in this change."""
+
+        def text(commit: str, path: str) -> str | None:
+            return self.repo.git("cat-file", "blob", f"{commit}:{path}") if self.github._is_text(commit, path) else None
+
+        return fake_tests.look({path: (text(base, path), text(head, path)) for path in files if fake_tests.is_test(path) and local_git.may_show(path)})
 
     def _material(self, pr: dict, base: str, head: str, files: dict[str, str]) -> local_review.Material:
         names = [name for name in split_paths(self.repo.git("ls-tree", "-r", "--name-only", "-z", head)) if local_git.may_show(name)]
@@ -175,6 +197,7 @@ class Merger:
         waited, has_ci = 0, None
         while True:
             text, summary = self.github.pr_checks()
+            self.tell(summary + (f", waiting for {waited} seconds" if waited else ""))
             none_yet = summary.endswith("no checks yet")
             if none_yet and wait and has_ci is None:
                 has_ci = self._has_ci("HEAD", self.github.look())
@@ -209,7 +232,7 @@ class Merger:
     def _test_commands(self, head: str) -> list[list[str]]:
         """How this project is tested. Found here, so that the model can't choose something that always passes."""
         names = split_paths(self.repo.git("ls-tree", "-r", "--name-only", "-z", head))
-        commands = [["python", "-m", "pytest", "-q"]] if any(_PYTHON_TEST.fullmatch(name) for name in names) else []
+        commands = [["python", "-m", "pytest", "-q"]] if any(fake_tests.PYTHON_TEST.fullmatch(name) for name in names) else []
         if "package.json" in names:
             try:
                 script = json.loads(self.repo.git("cat-file", "blob", f"{head}:package.json"))["scripts"]["test"]
@@ -234,8 +257,9 @@ class Merger:
             self.repo.run(["read-tree", head], extra=index)
             # Links become small text files, so that nothing leads out of this copy.
             self.repo.run(["-c", "core.symlinks=false", "checkout-index", "--all", "--quiet", f"--prefix={files}/"], extra=index, seconds=60)
-            runner = CommandRunner(Workspace(str(files)), self.runner.volume, self.runner.fingerprint, stop=self.repo.stop)
+            runner = CommandRunner(Workspace(str(files)), self.runner.volume, self.runner.fingerprint, stop=self.repo.stop, on_output=self.runner.on_output)
             for argv in commands:
+                self.tell(f"Running the tests of this commit in the sandbox: {show(argv)}")
                 result = runner.run(Command(argv, "", MAX_SECONDS, False))
                 if "pytest" in argv and result["exit_code"] and "No module named pytest" in result["output"]:
                     argv = ["python", "-m", "unittest"]
@@ -270,7 +294,7 @@ class Merger:
         if pr["mergeStateStatus"] not in ("CLEAN", "HAS_HOOKS"):
             raise GitError(f"Pull request #{pr['number']} can't be merged now. {_NOT_READY.get(pr['mergeStateStatus'], 'GitHub does not say why.')}")
         optional = [f"{f['file']}: {f['problem']}" for f in found["findings"]]
-        return {"checks": checks or [], "tests": None if checks else tests, "remarks": optional}
+        return {"checks": checks or [], "tests": None if checks else tests, "remarks": optional, "reviewer": found.get("model") or ""}
 
     def _method(self) -> str:
         allowed = gh_json(["repo", "view", self.name, f"--json={','.join(name for name, _ in _METHODS)}"], self.repo.stop)
@@ -325,6 +349,7 @@ class Merger:
             base, files = self._changed(now, head)
             self._all_committed(files)
             self._ready(now, base, head, pr, details["tests"])
+            self.tell("Merging on GitHub")
             self._stop().check()
             self.repo.stop = None  # from here it takes seconds, and half a merge or half a checkout would be worse than waiting
             pr = self._merge_on_github(number, head, details["method"])
@@ -378,26 +403,9 @@ class Merger:
         except GitError:
             said.append(f"Your folder is on {base}, which could not be brought up to date, because it has commits or uncommitted work of its own.")
         if self.repo.find("rev-parse", "--verify", "-q", f"refs/heads/{branch}") == head:
-            said.append(self._delete_branch(branch, head, gone=not on_github))
+            said.append(self.github.delete_here(branch, head, gone=not on_github))
         return said
 
     def _has_merge(self, pr: dict) -> bool:
         commit = (pr.get("mergeCommit") or {}).get("oid") or ""
         return bool(re.fullmatch(r"[0-9a-f]{40,64}", commit)) and self.repo.run(["merge-base", "--is-ancestor", commit, "HEAD"], ok=(0, 1, 128))[0] == 0
-
-    def _delete_branch(self, branch: str, head: str, gone: bool) -> str:
-        """The caller has checked that the branch is at exactly the commit that was merged: that is what protects its work. -d and not -D, so
-        that git also refuses if the branch is not what this repository knows from GitHub."""
-        remote = f"refs/remotes/origin/{branch}"
-        try:
-            if self.repo.find("rev-parse", "--verify", "-q", remote) == head:
-                self.repo.git("branch", "--quiet", f"--set-upstream-to=origin/{branch}", branch)
-            self.repo.git("branch", "--quiet", "-d", branch)
-        except GitError:
-            return f"The branch {branch} was kept on this computer, because git could not tell that all of it is merged."
-        if gone:
-            try:
-                self.repo.git("update-ref", "-d", remote, head)
-            except GitError:
-                pass  # only a note of what GitHub had
-        return f"The branch {branch} was deleted here too (its last commit was {head[:9]})."

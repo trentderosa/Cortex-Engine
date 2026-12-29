@@ -376,6 +376,8 @@ class ChatStorage:
         also(conn, answer's id) saves whatever else belongs to the turn, in the same transaction.
         """
         with self._connect() as conn:
+            if not conn.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone():
+                raise LookupError("The chat was deleted while it was being answered.")  # SQLite would keep the messages of a deleted chat
             question_id = self._add_message(conn, conversation_id, "user", question)
             answer_id = self._add_message(conn, conversation_id, "assistant", answer, citations, sources_only)
             if also:
@@ -1318,14 +1320,33 @@ class ChatStorage:
             ).fetchone()
         return _workspace_row(row) if row else None
 
-    def update_workspace(self, workspace_id: str, sources_only: bool | None = None, instructions: str | None = None) -> dict | None:
+    def update_workspace(self, workspace_id: str, sources_only: bool | None = None, instructions: str | None = None, name: str | None = None) -> dict | None:
         """Change the settings that are given and leave the others."""
         with self._connect() as conn:
             conn.execute(
-                "UPDATE workspaces SET sources_only = COALESCE(?, sources_only), instructions = COALESCE(?, instructions) WHERE id = ?",
-                (None if sources_only is None else int(sources_only), instructions, workspace_id),
+                "UPDATE workspaces SET sources_only = COALESCE(?, sources_only), instructions = COALESCE(?, instructions), name = COALESCE(?, name) WHERE id = ?",
+                (None if sources_only is None else int(sources_only), instructions, name, workspace_id),
             )
         return self.get_workspace(workspace_id)
+
+    def delete_workspace(self, workspace_id: str, also: Callable[[object], None] = lambda conn: None) -> list[str]:
+        """Delete a project with its chats, files and memory, all or nothing. Returns the ids of its chats. also: runs first, on the same connection."""
+        chats = "SELECT id FROM conversations WHERE workspace_id = ?"
+        with self._connect() as conn:
+            also(conn)
+            found = [row["id"] for row in conn.execute(chats, (workspace_id,)).fetchall()]
+            conn.execute("DELETE FROM workspace_memory_items WHERE workspace_id = ?", (workspace_id,))
+            for source, table, where in (
+                ("knowledge", "user_knowledge_files", "workspace_id = ?"), ("upload", "uploaded_files", f"conversation_id IN ({chats})"),
+            ):  # fmt: skip
+                conn.execute(f"DELETE FROM document_chunks WHERE source = '{source}' AND file_id IN (SELECT id FROM {table} WHERE {where})", (workspace_id,))
+                conn.execute(f"DELETE FROM {table} WHERE {where}", (workspace_id,))
+            for table in ("messages", "user_profiles"):
+                conn.execute(f"DELETE FROM {table} WHERE conversation_id IN ({chats})", (workspace_id,))
+            conn.execute("DELETE FROM conversations WHERE workspace_id = ?", (workspace_id,))
+            conn.execute("DELETE FROM workspace_members WHERE workspace_id = ?", (workspace_id,))
+            conn.execute("DELETE FROM workspaces WHERE id = ?", (workspace_id,))
+        return found
 
     def list_user_workspaces(self, user_id: int) -> list[dict]:
         with self._connect() as conn:

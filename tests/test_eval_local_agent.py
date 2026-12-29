@@ -252,7 +252,7 @@ def test_results_are_not_in_git():
 def world(monkeypatch, tmp_path, local):  # noqa: F811
     """(evaluate a task with these replies of the model, the stand-in for GitHub)"""
 
-    def run(self, source, argv, seconds, volume=None, stop=None):
+    def run(self, source, argv, seconds, volume=None, stop=None, on_output=None):
         code, output = run_here(source, argv)
         return Result(code, False, 0.1, output, False)
 

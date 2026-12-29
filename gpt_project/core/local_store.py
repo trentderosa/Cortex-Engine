@@ -115,6 +115,8 @@ _TABLES = (
         PRIMARY KEY (workspace_id, repo, base, head)
     )
     """,
+    # The model that reviews a project's pull requests, if it is not the one that writes the code.
+    "CREATE TABLE IF NOT EXISTS local_reviewers (workspace_id TEXT PRIMARY KEY, model TEXT NOT NULL)",
     # Projects where the agent works without asking (Full Autonomy), and the folder this was switched on for.
     """
     CREATE TABLE IF NOT EXISTS local_autonomy (
@@ -256,6 +258,17 @@ class LocalStore:
             conn.execute("DELETE FROM local_autonomy WHERE workspace_id = ?", (workspace_id,))
             if root:
                 conn.execute("INSERT INTO local_autonomy (workspace_id, root) VALUES (?, ?)", (workspace_id, root))
+
+    def get_reviewer(self, workspace_id: str) -> str | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT model FROM local_reviewers WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        return row["model"] if row else None
+
+    def set_reviewer(self, workspace_id: str, model: str | None) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_reviewers WHERE workspace_id = ?", (workspace_id,))
+            if model:
+                conn.execute("INSERT INTO local_reviewers (workspace_id, model) VALUES (?, ?)", (workspace_id, model))
 
     def begin_run(self, workspace_id: str, conversation_id: str, root: str, question: str) -> int:
         with self.db.connect() as conn:
@@ -432,3 +445,15 @@ class LocalStore:
             conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE conversation_id = ?)", (conversation_id,))
             for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps", "local_runs"):
                 conn.execute(f"DELETE FROM {table} WHERE conversation_id = ?", (conversation_id,))
+
+    @staticmethod
+    def forget_workspace(conn, workspace_id: str) -> None:
+        """Everything about a project. Runs on the connection that deletes the project itself, so that both happen or neither."""
+        conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE workspace_id = ?)", (workspace_id,))
+        # Before the chats are deleted: the steps only know their chat.
+        conn.execute("DELETE FROM local_agent_steps WHERE conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)", (workspace_id,))
+        for table in (
+            "local_folders", "local_changes", "local_sandboxes", "local_commands", "local_allowed_commands", "local_github", "local_git_actions",
+            "local_pr_reviews", "local_reviewers", "local_autonomy", "local_runs",
+        ):  # fmt: skip
+            conn.execute(f"DELETE FROM {table} WHERE workspace_id = ?", (workspace_id,))

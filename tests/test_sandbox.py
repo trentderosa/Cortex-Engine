@@ -258,7 +258,7 @@ def test_python_packages_come_from_the_usual_files(tmp_path):
         },
     )
     assert found.left_out == []
-    for line in ("six", "seven", "flask==3.0", "attrs>=23,<25 ; python_version >= '3.8'", "uvicorn[standard]~=0.30", "b==1", "rich", "pytest-cov", "pytest"):
+    for line in ("six", "seven", "flask==3.0", "attrs>=23,<25 ; python_version >= '3.8'", "uvicorn[standard]~=0.30", "b==1", "rich", "pytest-cov", "pytest", "ruff"):
         assert found.python.count(line) == 1
     assert "sphinx" not in found.python and found.kinds == ["python"]
 
@@ -267,13 +267,13 @@ def test_addresses_options_and_paths_are_left_out_without_their_secrets(tmp_path
     lines = ["--index-url https://user:hunter2@host/", "git+https://hunter2@host/x", "x @ https://hunter2@host/x.whl", "-e .", "./local.whl", "--pre", "../up", "a;b|c&d", "$(id)"]
     npm = {"ok": "^1.2.3", "git": "git+https://hunter2@h/x", "f": "file:../x", "--flag": "1"}
     found = packages(tmp_path, {"requirements.txt": "\n".join(lines), "package.json": json.dumps({"dependencies": npm})})
-    assert found.python == ["pytest"] and found.node == {"dependencies": {"ok": "^1.2.3"}, "devDependencies": {}}
+    assert found.python == ["pytest", "ruff"] and found.node == {"dependencies": {"ok": "^1.2.3"}, "devDependencies": {}}
     assert len(found.left_out) == len(lines) + 3 and "hunter2" not in json.dumps(found.describe())
 
 
 def test_requirements_outside_the_folder_are_not_read(tmp_path):
     (tmp_path / "secret.txt").write_text("private-name\n")
-    assert packages(tmp_path, {"requirements.txt": "-r ../secret.txt\n"}).python == ["pytest"]
+    assert packages(tmp_path, {"requirements.txt": "-r ../secret.txt\n"}).python == ["pytest", "ruff"]
 
 
 def test_the_npm_lock_is_only_used_when_it_is_public_and_complete(tmp_path):
@@ -292,8 +292,8 @@ def test_hostile_package_files_do_not_hold_up_the_server(tmp_path, line):
     started = time.monotonic()
     files = {"requirements.txt": line, "pyproject.toml": f"[project]\ndependencies = [{json.dumps(line)}]", "package.json": json.dumps({"dependencies": {line: line}})}
     found = packages(tmp_path, files)
-    assert found.python == ["pytest"] and len(json.dumps(found.describe())) < 2000
-    assert packages(tmp_path, {**files, "package.json": line, "pyproject.toml": "a = " + line}).python == ["pytest"]
+    assert found.python == ["pytest", "ruff"] and len(json.dumps(found.describe())) < 2000
+    assert packages(tmp_path, {**files, "package.json": line, "pyproject.toml": "a = " + line}).python == ["pytest", "ruff"]
     assert time.monotonic() - started < 5
 
 
@@ -301,14 +301,14 @@ def test_an_entry_can_not_smuggle_in_another_line(tmp_path):
     entries = ["six; python_version>'1'\nextrapkg\n.", "a\rb", "a >=1\n", "ok\t>= 1"]
     npm = {"a": "1\n2", "b": "1 || 2"}
     found = packages(tmp_path, {"pyproject.toml": f"[project]\ndependencies = {json.dumps(entries)}", "package.json": json.dumps({"dependencies": npm})})
-    assert found.python == ["a >=1", "ok >= 1", "pytest"]  # spaces around an entry mean nothing
+    assert found.python == ["a >=1", "ok >= 1", "pytest", "ruff"]  # spaces around an entry mean nothing
     assert found.node["dependencies"] == {"b": "1 || 2"} and len(found.left_out) == 3
 
 
 def test_endless_includes_are_cut_short(tmp_path):
     lines = "".join(f"-r f{n}.txt\n" for n in range(60_000))
     found = packages(tmp_path, {"requirements.txt": lines, **{f"f{n}.txt": lines for n in range(20)}})
-    assert found.python == ["pytest"] and "too many included files" in found.left_out[0]
+    assert found.python == ["pytest", "ruff"] and "too many included files" in found.left_out[0]
 
 
 def test_a_long_list_of_left_out_lines_is_cut(tmp_path):
@@ -317,9 +317,9 @@ def test_a_long_list_of_left_out_lines_is_cut(tmp_path):
 
 
 def test_broken_or_missing_files_still_give_a_usable_sandbox(tmp_path):
-    assert packages(tmp_path, {}).python == ["pytest"]
+    assert packages(tmp_path, {}).python == ["pytest", "ruff"]
     found = packages(tmp_path, {"package.json": "[1]", "pyproject.toml": "= nope"})
-    assert found.python == ["pytest"] and len(found.left_out) == 2
+    assert found.python == ["pytest", "ruff"] and len(found.left_out) == 2
 
 
 def test_setup_installs_without_running_package_code_and_sees_only_the_list(tool):
@@ -378,7 +378,7 @@ def set_up(client, user, url):
 def test_the_list_is_shown_first_and_exactly_that_is_installed(tool, local, owner, project, folder, url):  # noqa: F811
     (folder / "requirements.txt").write_text("six\n")
     shown = local.get(url, headers=owner.headers).json()
-    assert shown["ready"] == "no" and shown["available"] and shown["packages"]["python"] == ["six", "pytest"]
+    assert shown["ready"] == "no" and shown["available"] and shown["packages"]["python"] == ["six", "pytest", "ruff"]
     assert tool.calls == []  # looking starts nothing
     (folder / "requirements.txt").write_text("other\n")
     response = local.post(url, json={"fingerprint": shown["packages"]["fingerprint"]}, headers=owner.headers)

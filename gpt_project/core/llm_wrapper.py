@@ -113,6 +113,13 @@ def thinking_tokens(num_ctx: int) -> int:
     return min(4096, num_ctx // 8)
 
 
+def _read_context(info: dict) -> int | None:
+    """The most tokens the model itself can take, from /api/show. None if it doesn't say."""
+    about = info.get("model_info")
+    found = [value for key, value in about.items() if key.endswith(".context_length") and type(value) is int and value > 0] if isinstance(about, dict) else []
+    return min(found, default=None)
+
+
 def _read_efforts(info: dict) -> tuple[tuple[str, ...], str | None]:
     """(levels, default) from /api/show. No levels when a model can't think, can only switch it on or off, or doesn't say."""
     thinking = info.get("thinking")
@@ -146,6 +153,7 @@ class OllamaBackend:
         )
         self._verified_models: set[str] = set()
         self._efforts: dict[str, tuple[tuple[str, ...], str | None]] = {}
+        self._contexts: dict[str, int | None] = {}
 
     # -- helpers -------------------------------------------------------------------------------
     def _post(self, path: str, payload: dict, timeout=httpx.USE_CLIENT_DEFAULT) -> httpx.Response:
@@ -209,11 +217,17 @@ class OllamaBackend:
             raise LLMRemoteModelRefused(model)
         self._verified_models.add(model)
         self._efforts[model] = _read_efforts(info)
+        self._contexts[model] = _read_context(info)
 
     def efforts(self, model: str) -> tuple[tuple[str, ...], str | None]:
         """(levels of thinking that the model offers, its default). ((), None) if there is nothing to choose."""
         self._ensure_model(model, timeout=10)
         return self._efforts.get(model, ((), None))
+
+    def context(self, model: str) -> int:
+        """How many tokens a prompt and its answer can have. Ollama silently cuts off the start of a longer prompt."""
+        self._ensure_model(model, timeout=10)
+        return min(self._settings.ollama_num_ctx, self._contexts.get(model) or self._settings.ollama_num_ctx)
 
     def _think(self, model: str, effort: str | None) -> str | bool:
         """The value for Ollama. It takes any text and ignores what it doesn't know, so an unknown level is refused here."""
@@ -559,6 +573,9 @@ class LLMWrapper:
     def efforts(self, model: str | None = None) -> tuple[tuple[str, ...], str | None]:
         """(levels of thinking that the model offers, its default), or ((), None)."""
         return self._backend.efforts(model or self.model) if self.has_efforts else ((), None)
+
+    def context(self, model: str) -> int:
+        return self._backend.context(model) if isinstance(self._backend, OllamaBackend) else self.settings.ollama_num_ctx
 
     def _extra(self, effort: str | None) -> dict:
         return {"effort": effort} if effort and self.has_efforts else {}
