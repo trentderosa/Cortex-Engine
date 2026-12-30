@@ -487,6 +487,40 @@ def test_what_closes_before_a_card_could_be_clicked_is_left_to_the_user(control,
     assert hand.actions == [] and mac.done == []
 
 
+SAFARI = App(21, "Safari", "com.apple.Safari")
+
+
+@pytest.mark.parametrize("app, act, asks", [
+    (SAFARI, lambda h: h.mac_key("Enter"), True), (SAFARI, lambda h: h.mac_key("Space"), True), (SAFARI, lambda h: h.mac_type("see you\n"), True), (SAFARI, lambda h: h.mac_type("see you"), False), (SAFARI, lambda h: h.mac_key("Cmd+Z"), False),
+    (SPOTLIGHT, lambda h: h.mac_key("Enter"), False),
+])  # fmt: skip
+def test_an_app_that_does_not_tell_what_has_the_focus(control, mac, app, act, asks):
+    shows(mac, app)
+    mac.focused = Element(app, unread=True)
+    hand = fresh(control)
+    act(hand)
+    assert bool(hand.actions) is asks and bool(mac.done) is not asks
+
+
+@pytest.mark.parametrize("answers", ["nothing", "the app"])
+def test_a_focus_that_macos_does_not_tell_is_marked(quartz, monkeypatch, answers):
+    native = MacNative()
+    monkeypatch.setattr(native, "windows", lambda: [Window(SAFARI, "Mail", WHOLE, 0)])
+    monkeypatch.setattr(native, "_app", lambda pid, name="": SAFARI)
+    ax = quartz.ax
+    ax.AXUIElementCreateSystemWide, ax.AXUIElementSetMessagingTimeout, ax.AXUIElementCreateApplication, ax.AXUIElementGetPid = lambda: "all", lambda *a: 0, lambda pid: "app", lambda element, out: (0, 21)
+    ax.AXUIElementCopyAttributeValue = lambda element, name, out: (0, "app") if answers == "the app" and name == "AXFocusedApplication" else (-25211, None)
+    assert native.focus() == Element(SAFARI, unread=True)
+
+
+def test_a_window_of_an_app_that_refuses_lies_over_its_own_page(control, mac):
+    mac.shown = [Window(FINDER, "Documents", WHOLE, 0), Window(CHROME, "Cortex Engine - Created by x", WHOLE, 0)]
+    mac.element = Element()
+    hand = fresh(control)
+    hand.mac_click(50, 60)
+    assert "does not tell" in hand.actions[0]["details"]["why"] and mac.done == []
+
+
 def test_harmless_items_of_the_finders_menus(control, mac):
     shows(mac, FINDER)
     mac.element = Element(FINDER, ("New Folder",), role="AXMenuItem")
@@ -684,6 +718,11 @@ def test_a_popup_of_the_app_does_not_hide_its_window_from_the_card(control, mac,
     with pytest.raises(NotDone, match="has changed"):
         mc.do_approved(control, 1, hand.actions[0]["details"])
     assert mac.done == []
+
+
+def test_the_window_with_exactly_that_title():
+    windows = [Window(NOTES, "report", (0, 0, 9, 9), 0), Window(NOTES, "report.txt", (20, 20, 90, 90), 0)]
+    assert mc._window_box(windows, Element(NOTES, window="report.txt")) == (20, 20, 90, 90) and mc._window_box(windows, Element(CHROME)) is None
 
 
 def test_a_card_can_be_tried_again_until_something_was_done(control, mac):

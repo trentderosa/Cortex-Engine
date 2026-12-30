@@ -58,6 +58,7 @@ class Element:
     secure: bool = False  # a field for a password
     role: str = ""  # of the button, link or menu item there
     window: str = ""  # the title of its window
+    unread: bool = False  # only for the focus: macOS did not tell what it is
     default: str = ""  # only for the focus: the button of its window that Enter presses
 
 
@@ -93,7 +94,7 @@ class MacNative:
         """Whether accessibility really works. macOS can say that this process is trusted and still refuse everything, until the permission is given again or the app is restarted."""
         import ApplicationServices as ax
 
-        pids = list(dict.fromkeys(window.app.pid for window in self.windows() if window.layer == 0))[:5]
+        pids = list(dict.fromkeys(window.app.pid for window in self.windows() if window.layer == 0))[:30]
         for pid in pids:
             app = ax.AXUIElementCreateApplication(pid)
             ax.AXUIElementSetMessagingTimeout(app, 0.5)
@@ -238,12 +239,12 @@ class MacNative:
         app = self._ask(whole, "AXFocusedApplication")
         if app is None:
             front = next((window.app for window in self.windows() if window.layer == 0), None)
-            return Element(front)
+            return Element(front, unread=True)
         error, pid = ax.AXUIElementGetPid(app, None)
         if error:
-            return Element()
+            return Element(unread=True)
         known = self._app(int(pid))
-        return Element(known, window=self._title(self._ask(app, "AXFocusedWindow")), default=self._default_button(known))
+        return Element(known, unread=True, window=self._title(self._ask(app, "AXFocusedWindow")), default=self._default_button(known))
 
     def bring_to_front(self, pid: int) -> None:
         import ApplicationServices as ax

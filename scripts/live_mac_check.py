@@ -65,7 +65,7 @@ if not problem:
     refuse = [app.name for pid, app in apps.items() if ax.AXUIElementCopyAttributeValue(ax.AXUIElementCreateApplication(pid), "AXRole", None)[0] == API_DISABLED]
     check("accessibility works for an app that is open", len(refuse) < len(apps), f"{len(apps) - len(refuse)} of {len(apps)}")
     if refuse:
-        print("NOTE these refuse it, so everything in them needs a card:", ", ".join(refuse), "| Try again after a restart of them and of the app that runs this.")
+        print("NOTE these refuse it, so clicks, Enter and Space in them need a card:", ", ".join(refuse), "| Try again after a restart of them and of the app that runs this.")
     if native.at(x, y).app is None:
         print("NOTE macOS does not tell what lies under the mouse now, so a click there would ask first.")
     began = time.monotonic()

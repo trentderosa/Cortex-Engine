@@ -495,7 +495,8 @@ def target(native: MacNative, request: dict) -> dict:
         window = next((w for w in windows if w.layer == 0 and w.holds(x, y)), None)
         apps += [element.app, *([window.app] if window else [])]
         # Small windows without a title (a popup, the line with an address) can lie over the real one, so without a sure title all of them count.
-        titles += [element.window] if element.window else [w.title for w in windows if w.layer == 0 and w.holds(x, y) and (element.app is None or w.app.pid == element.app.pid)]
+        owner = element.app or (window.app if window else None)
+        titles += [element.window] if element.window else [w.title for w in windows if w.layer == 0 and w.holds(x, y) and owner and w.app.pid == owner.pid]
     if not elements:  # it goes to what has the focus
         elements = [focus]
         titles = [focus.window] if focus.window else [w.title for w in windows if w.layer == 0 and focus.app and w.app.pid == focus.app.pid]
@@ -511,7 +512,7 @@ def target(native: MacNative, request: dict) -> dict:
 def _window_box(windows: list[Window], focus: Element) -> tuple[float, float, float, float] | None:
     """Where the window with the focus is. If its title doesn't tell which one it is, everything of that app: a popup of it can be listed first."""
     own = [w for w in windows if w.layer == 0 and focus.app and w.app.pid == focus.app.pid]
-    named = [w for w in own if w.title and focus.window and (w.title in focus.window or focus.window in w.title)]
+    named = [w for w in own if w.title and w.title == focus.window] or [w for w in own if w.title and focus.window and (w.title in focus.window or focus.window in w.title)]
     boxes = [w.box for w in named[:1] or own]
     return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)) if boxes else None
 
@@ -552,6 +553,8 @@ def risks(request: dict, found: dict) -> str:
     if presses:
         if word := next((label for label in (*focus.labels, focus.default) if _ACTS.search(label) or _SENDS.search(label) and not request.get("key", "").endswith("Space")), None):
             return f"Enter or Space can send, change or delete something here: {_line(word, 60)}"
+        if focus.unread and not spotlight:  # there Enter only opens what was typed, and what sends is refused before it is typed
+            return "macOS does not tell what Enter or Space would press here."
         if focus.role == "AXButton" and not focus.labels:
             return "It is not clear which button this presses."
     if spotlight and (how == "key" and request["key"] == "Tab" or how == "type" and (_ACTS.search(request["text"]) or re.search(r"\b(?:messages?|e?mail|text)\s+\S", request["text"], re.IGNORECASE) or _RUNS.search(request["text"]))):
