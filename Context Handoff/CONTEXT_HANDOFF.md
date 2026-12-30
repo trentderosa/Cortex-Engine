@@ -1021,6 +1021,19 @@ On the card, "Fill in and sign in" is the main button and Enter presses it; "Onl
 
 **Checked** with qwen4: `live_autonomy_check.py --large` (a feature in several places of an 898-line file, with tests, pull request and review: 17 steps, `tickets.py` read once), `live_autonomy_check.py`, `live_reliability_check.py`, `live_agent_commands_check.py`, and both halves of `live_browser_check.py` with Auto sign-in on the public test login. **Not tried: JMU's real sign-in.**
 
+## 0.34 Projects as folders in the sidebar, Cortex and Cortex Code (2026-12-29, branch `feat/project-tree-code-mode`)
+
+**The sidebar, on both pages.** Every project is a folder that opens and closes (kept in this browser, `cortex_open_projects`) and lists its 5 newest chats, with "Show more" up to 200. On the row: "+" for a new chat in it, and "..." with
+Project settings, Rename and Delete. Members who don't own the project only have the settings. Opening a folder only shows its chats; the chat on the right stays. "Chats" below always lists the chats without a project (`GET /conversations?general=true`).
+**New chat** at the top now always starts a general chat; before, it stayed in the active project. "All chats" is gone, because nothing is hidden any more.
+- **New on cortex-engine.com:** the owner of a project can rename and delete it (`PATCH` and `DELETE /workspaces/{id}`). Deleting takes everyone's chats in it, its files and its memory, after a question that says so. No new setting on Render, no new table.
+
+**The modes, in Local Cortex only** (header, kept in this browser, `cortex_mode`). **Cortex**: chats, notes, web, desktop, Vault. **Cortex Code**: also the folder, Create New Repo, sandboxes, GitHub, Reviewer Model and Full Autonomy. Until the first choice, a project with a folder is in Cortex Code.
+Both modes list the same projects and chats, so nothing disappears. In Cortex, the page sends `code: false` with a message and the server doesn't open the folder; the project's panel says so in one line, with a button to Cortex Code. An approved command or git step goes on in Cortex Code, because its work needs the folder.
+An agent that is still at work when the mode changes goes on, with its Stop button and its Full Autonomy badge.
+
+**Checked:** tests in `tests/test_page_sidebar.py` (most of them on both pages) and `tests/test_local_projects.py`; looked at in Chromium in light, dark and narrow, in local and hosted mode.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -1081,6 +1094,7 @@ On the card, "Fill in and sign in" is the main button and Enter presses it; "Onl
 
 ## Changelog (newest first)
 
+- **2026-12-29 (ar)**: Projects as folders in the sidebar, rename and delete also on the hosted service, Cortex and Cortex Code. Suite **2,864 passed** (SQLite; Postgres in CI). See section 0.34.
 - **2026-12-29 (aq)**: The agent keeps files in view during long work and doesn't stop halfway; Auto sign-in per login. Suite **2,841 passed** (SQLite; Postgres in CI). See section 0.33.
 - **2026-12-29 (ap)**: Phase 3, slice 3: Vault in the macOS Keychain, sign-ins, drafts and clicks behind cards, and a reviewer that reads whole pull requests. Suite **2,757 passed** (SQLite; Postgres in CI). See section 0.32.
 - **2026-12-29 (ao)**: Phase 3, slice 2: read-only browser tools for the agent in the desktop VM. Suite **2,633 passed** (SQLite; Postgres in CI). See section 0.31.

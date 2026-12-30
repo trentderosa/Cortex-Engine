@@ -432,6 +432,7 @@ class ChatRequest(BaseModel):
     user_location_label: str | None = None
     model: str | None = None
     effort: str | None = Field(default=None, max_length=20)  # how much a local model thinks. None: its default
+    code: bool = True  # False in the Cortex mode of Local Cortex: an ordinary answer, also in a project with a folder. Means nothing on the hosted service
 
 
 class ChatResponse(BaseModel):
@@ -997,7 +998,7 @@ def _open_local_folder(
 ) -> Workspace | None:
     """The folder this turn works in, or None for an ordinary answer. Sources-Only answers never use it."""
     workspace_id = str(workspace["id"]) if workspace else None
-    if not _owns_local_project(user, workspace_id) or chat_request.sources_only or workspace["sources_only"]:
+    if not chat_request.code or not _owns_local_project(user, workspace_id) or chat_request.sources_only or workspace["sources_only"]:
         return None
     path = _local_store().get_folder(workspace_id)
     if not path:
@@ -2148,7 +2149,9 @@ def list_conversations(
     limit: int = 30,
     workspace_id: str | None = None,
     include_ids: str | None = None,
+    general: bool = False,
 ) -> ConversationListResponse:
+    """The user's chats, or those of one project. general: without the chats of projects."""
     user = _current_user(request)
     limit = min(max(limit, 1), MAX_LIST_ITEMS)
     if user is None:
@@ -2163,6 +2166,7 @@ def list_conversations(
             limit=limit,
             user_id=int(user["id"]),
             include_conversation_ids=extra_ids,
+            general_only=general,
         )
     return ConversationListResponse(conversations=conversations)
 
@@ -2711,7 +2715,7 @@ class CreateWorkspaceRequest(BaseModel):
 class UpdateWorkspaceRequest(BaseModel):
     """Only the settings that are given change. Empty instructions clear them."""
 
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None  # only in Local Cortex
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
     sources_only: bool | None = None
     instructions: Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_INSTRUCTIONS_CHARS)] | None = None
 
@@ -3172,7 +3176,8 @@ def update_workspace(workspace_id: str, body: UpdateWorkspaceRequest, request: R
         raise HTTPException(status_code=403, detail="Only the project owner can change its settings.")
     name = None
     if body.name is not None:
-        _check_local_request(request)
+        if LLM_SETTINGS.local_only:
+            _check_local_request(request)
         name = " ".join(CONTROL_CHAR_PATTERN.sub("", body.name).split())
         if not name:
             raise HTTPException(status_code=400, detail="A project needs a name.")
@@ -3183,11 +3188,16 @@ def update_workspace(workspace_id: str, body: UpdateWorkspaceRequest, request: R
     return {**updated, "role": workspace["role"]}
 
 
-@app.delete("/workspaces/{workspace_id}", dependencies=[Depends(_check_local_request)])
+@app.delete("/workspaces/{workspace_id}")
 def delete_workspace(workspace_id: str, request: Request) -> dict:
-    """Delete a project with its chats, files, memory and settings. Its folder on this computer and GitHub are not touched."""
+    """Delete a project with everyone's chats in it, its files, memory and settings. Its folder on this computer and GitHub are not touched."""
+    if LLM_SETTINGS.local_only:
+        _check_local_request(request)
     if _workspace_access_check(workspace_id, _current_user(request))["role"] != "owner":
         raise HTTPException(status_code=403, detail="Only the project owner can delete it.")
+    if not LLM_SETTINGS.local_only:  # no folder, no sandbox, and none of their tables
+        storage.delete_workspace(workspace_id)
+        return {"deleted": True, "workspace_id": workspace_id}
     with _running_lock:  # nothing begins in it until it is gone
         sandbox = _delete_project(workspace_id)
     if sandbox:
