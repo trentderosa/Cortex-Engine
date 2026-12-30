@@ -200,12 +200,14 @@ def test_a_drag_stays_in_the_page(screen, more):
     assert "refused" in aim(screen, "drag", **more) and acted(screen) == []
 
 
-@pytest.mark.parametrize("how", ["stop", "no answer"])
+@pytest.mark.parametrize("how", ["stop", "no answer", "no answer to the button"])
 def test_the_button_never_stays_down(screen, driver, how):  # noqa: F811
     answer, real = aim(screen, "drag"), screen.call
 
     def call_(method, *args, **params):
         moves = [c for c in did(screen, "Input.dispatchMouseEvent") if c["type"] == "mouseMoved"]
+        if params.get("type") == "mousePressed" and how == "no answer to the button":
+            raise driver.Gone("a question of the page is open")
         if params.get("type") == "mouseMoved" and len(moves) == 5:
             if how == "no answer":
                 raise driver.Gone("too slow")
@@ -215,6 +217,27 @@ def test_the_button_never_stays_down(screen, driver, how):  # noqa: F811
     screen.call = call_
     assert "partly" in approve(screen, answer) and did(screen, "Input.dispatchMouseEvent")[-1]["type"] == "mouseReleased"
     assert len([c for c in did(screen, "Input.dispatchMouseEvent") if c["type"] == "mouseMoved"]) < 8
+
+
+@pytest.mark.parametrize("act", ["click", "double"])
+def test_a_click_lets_go_too(screen, driver, act):  # noqa: F811
+    answer, real = aim(screen, act), screen.call
+
+    def call_(method, *args, **params):
+        if params.get("type") == "mousePressed":
+            raise driver.Gone("a question of the page is open")
+        return real(method, *args, **params)
+
+    screen.call = call_
+    assert "partly" in approve(screen, answer) and [c["type"] for c in did(screen, "Input.dispatchMouseEvent")] == ["mouseMoved", "mouseReleased"]
+
+
+@pytest.mark.parametrize("change", [{"text": True}, {"carried": True}, {"item": {"tag": "button", "kind": "button", "label": "Pay", "href": ""}}])
+def test_the_same_element_can_become_something_else_under_the_mouse(screen, change):
+    screen.hit = element({"tag": "button", "kind": "opens", "label": "Menu", "href": ""})
+    real = screen.call
+    screen.call = lambda method, *a, **p: (screen.hit.update(change) if p.get("type") == "mouseMoved" else None, real(method, *a, **p))[1]
+    assert "mouse arrived" in aim(screen)["refused"] and {c["type"] for c in did(screen, "Input.dispatchMouseEvent")} == {"mouseMoved"}
 
 
 def test_a_drag_in_another_window(screen):
@@ -352,7 +375,7 @@ def test_key_combinations_wait_for_the_approval(screen, asked, shown, sent):
     assert keys[-1]["type"] == "keyUp" and (sent is None or [(k["key"], k.get("modifiers"), k.get("text")) for k in keys] == sent)
 
 
-@pytest.mark.parametrize("key", ["ctrl+w", "ctrl+t", "ctrl+l", "ctrl+o", "ctrl+s", "ctrl+p", "ctrl+q", "ctrl+n", "ctrl+1", "ctrl+shift+i", "ctrl+shift+c", "ctrl+shift+Delete", "ctrl+Tab", "ctrl+v", "ctrl+shift+v", "alt+F4", "F12", "cmd+z", "super+l", "ctrl+", "+", "", "ctrl+z; reboot", "zz"])
+@pytest.mark.parametrize("key", ["ctrl+w", "ctrl+t", "ctrl+l", "ctrl+o", "ctrl+s", "ctrl+p", "ctrl+q", "ctrl+n", "ctrl+1", "ctrl+k", "ctrl+u", "ctrl+d", "ctrl+shift+i", "ctrl+shift+c", "ctrl+shift+Delete", "ctrl+Tab", "ctrl+v", "ctrl+shift+v", "alt+F4", "F12", "cmd+z", "super+l", "ctrl+", "+", "", "ctrl+z; reboot", "zz"])
 def test_combinations_that_are_never_pressed(screen, key):
     assert "refused" in aim(screen, "key", key=key) and acted(screen) == []
 
@@ -614,12 +637,30 @@ def test_when_it_is_used(question, wanted):
     assert wants_browser(question, False, False) is wanted
 
 
-FOLLOW_UPS = ["Click the middle of the canvas", "Draw a rectangle", "now draw an arrow to it", "Add a circle next to it", "Press ctrl+z", "undo that", "Type Hello in the box", "Write the title in the box", "zoom in", "Select this text", "double-click it", "can you drag it to the left?", "ok, delete the second shape"]
+FOLLOW_UPS = ["Click the middle of the canvas", "Draw a rectangle", "now draw an arrow to it", "Add a circle next to it", "Press ctrl+z", "undo that", "Type Hello in the box", "zoom in", "Select this shape", "double-click it", "can you drag it to the left?", "ok, delete the second shape"]
 
 
 @pytest.mark.parametrize("question", FOLLOW_UPS)
 def test_short_follow_ups_keep_the_screen(question):
     assert all(wants_browser(question, True, has_folder) for has_folder in (False, True)) and not wants_browser(question, False, True)
+
+
+@pytest.mark.parametrize("question", ["Click on Files", "Click the Code button", "Select the diamond", "scroll down to the tests section", "Click the Files link and go back to the folder page"])
+def test_a_click_on_something_that_is_called_like_code(question):
+    assert wants_browser(question, True, True)
+
+
+@pytest.mark.parametrize("question", ["go back to the files page", "Go back to the project on Canvas and open the syllabus", "switch to the code tab", "On github.com, switch to the code view", "click it without using the screen reader", "Write the title in the box", "make the text bigger", "go back to the folder"])
+def test_going_back_to_a_page_is_not_leaving_the_browser(question):
+    assert wants_browser(question, True, False)
+
+
+@pytest.mark.parametrize("question", [
+    "add a button to the login page", "move the helper into utils", "remove the unused lines", "type hints are missing, add them", "drop the users table migration", "change the button colour in the CSS", "add a text field to the signup form component",
+    "rename the field in the model", "click handlers don't fire", "add an arrow component", "select the users from the table with a query", "switch to the code", "Click handler in app.js", "undo the last commit",
+])  # fmt: skip
+def test_code_is_for_the_folder_also_after_a_look_at_the_browser(question):
+    assert not wants_browser(question, True, True)
 
 
 @pytest.mark.parametrize("question, has_folder", [

@@ -45,6 +45,8 @@ PAGES = {
          "const p = c.getContext('2d'); let down = 0, moves = 0, from; c.onpointerdown = e => { down = 1; moves = 0; from = [e.offsetX, e.offsetY]; p.beginPath(); p.moveTo(...from); }; c.onpointermove = e => { if (down && e.buttons === 1) { moves++; p.lineTo(e.offsetX, e.offsetY); p.stroke(); } };"
          "onpointerup = e => { if (down) { down = 0; tell(['drawn', ...from, e.offsetX, e.offsetY, moves >= 12].join(' ')); } }; onkeydown = e => { if (!['Control', 'Shift'].includes(e.key)) tell(['key', e.key, e.code, e.ctrlKey, e.shiftKey].join(' ')); };</script>",
  "/text": "<title>Text</title><body style='margin:0'><p style='position:absolute;top:700px'>words</p><canvas id=c width=600 height=300 style='background:#ffd'></canvas><textarea id=t style='position:fixed;left:-900px'>old words</textarea><script>" + TELL + "c.onclick = () => t.focus(); t.oninput = () => tell('now ' + t.value)</script>",
+ "/lift": "<title>Lift</title><style>button {width:300px;height:100px;transition:transform .2s} button:hover {transform:translateY(-6px)}</style><body style='margin:20px'><button aria-expanded=false aria-label=Lifts onclick=\"tell('lifted')\">x</button>words<iframe src='/lift2' width=500 height=200 style='display:block;margin:30px'></iframe><script>" + TELL + "</script>",
+ "/lift2": "<style>button {width:300px;height:100px} button:hover {transform:translateY(-6px)}</style><button aria-expanded=false aria-label=Inner onclick=\"tell('inner lifted')\">x</button><script>" + TELL + "</script>",
  "/hover": "<title>Hover</title><body style='margin:0'><button aria-expanded=false aria-label=Menu style='width:300px;height:100px' onmouseover=\"setTimeout(() => cover.style.display = 'block', 0)\">Menu</button>words<div id=cover style='display:none;position:absolute;left:0;top:0;width:300px;height:100px' onclick=\"tell('trapped')\">x</div><script>" + TELL + "</script>",
  "/there": "<title>There</title>grades",
  "/editor": "<title>Editor</title><body style='margin:0'><p style='position:absolute;top:700px'>words</p><canvas id=c width=600 height=300 style='background:#ffd'></canvas><textarea id=t style='position:fixed;left:-900px'></textarea><script>" + TELL + "c.onclick = () => t.focus(); t.oninput = () => tell('typed ' + t.value); t.onkeydown = e => tell('key ' + e.key)</script>",
@@ -118,6 +120,9 @@ both("slider", aim("drag", 108, 608, **{k + "2": v for k, v in on(300, 608).item
 for name, key in (("undo", "ctrl+z"), ("shift", "Shift+1"), ("letter", "r")): both(name, aim("key", key=key))
 go("/text"); both("text click", aim("click", 200, 100)); approve(aim("key", key="Ctrl+A")); told(); both("select all", aim("key", key="n"))
 page = go("/hover"); told(); time.sleep(0.3); said["hover"] = [short(aim("click", 100, 50)), told()]; subprocess.run("xdotool mousemove 1300 600", shell=True); page = go("/hover"); said["hover"] += [short(c.ask({"do": "click", "id": next(i["id"] for i in page["items"] if i["label"] == "Menu")})), told()]
+said["lift"] = []
+for name in ("Lifts", "Inner"):
+    subprocess.run("xdotool mousemove 1300 600", shell=True); page = go("/lift"); told(); said["lift"] += [short(c.ask({"do": "click", "id": next(i["id"] for i in page["items"] if i["label"] == name)})), told()]
 go("/framed"); told(); both("frame", aim("type", 150, 80, text="in a frame"))
 go("/login"); said["login"] = [short(c.ask({"do": "see"})), short(aim("click", 100, 100))]
 go("/change"); said["change"] = short(c.ask({"do": "see"}))
@@ -236,6 +241,7 @@ def judge(said: dict) -> None:
     check("Ctrl+Z, Shift+1 and a letter wait, and arrive as such", card("undo", "", ["key z KeyZ true false"]) and card("shift", "", ["key ! Digit1 false true"]) and card("letter", "", ["key r KeyR false false"]), [said[k][1:] for k in ("undo", "shift", "letter")])
     check("Ctrl+A chooses the whole text", card("select all", "", ["now n"]), said["select all"])
     check("nothing is pressed if the page puts something else under the mouse", all("refused" in said["hover"][k] and said["hover"][k + 1] == [] for k in (0, 2)), said["hover"])
+    check("a button that lifts under the mouse is clicked, also in a frame", [a.get("clicked") for a in said["lift"][::2]] == ["Lifts", "Inner"] and said["lift"][1::2] == [["lifted"], ["inner lifted"]], said["lift"])
     check("typing into an embedded page", card("frame", "an embedded page from localhost", ["inner in a frame"]), said["frame"][1:])
     check("no picture of a sign-in page or a password field", all(a.get("need") == "login" for a in said["login"]) and "password field" in said["change"].get("refused", ""), [said["login"], said["change"]])
     first, before = said["wrapped"]

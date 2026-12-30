@@ -122,30 +122,46 @@ _CODE = re.compile(
 _NAMED = re.compile(rf"\b{_MAIL}|" r"\b(?:in|on|with|using|through) (?:the |my |your )?(?:desktop(?:'s)?(?: browser)?|browser|chromium)\b|\bmy ?madison\b|\bjmu\b.{0,40}\bcanvas\b", re.IGNORECASE | re.DOTALL)
 
 
-# After a turn with the browser, these are about what the user sees in the desktop. The second group only with something to draw or a place to put it.
+# After a turn with the browser, these are about what the user sees in the desktop. In a project with a folder only the first two groups are:
+# using the mouse, whatever the thing is called, and drawing or typing, unless code is named.
+_START = r"^\W*(?:(?:now|then|ok(?:ay)?|please|and|next|also|great|good|yes|again|can you|could you|try to)\W+)*"
+_POINTER = re.compile(_START + r"(?:(?:(?:double|right|left)[- ]?)?click|tap|drag|scroll|zoom)\b(?![- ]?(?:handlers?|listeners?|events?)\b)", re.IGNORECASE)
+_DRAWS = re.compile(
+    _START + r"(?:(?:draw|sketch|paint|erase|undo|redo|select|press|hit)\b|type\b(?! (?:hints?|errors?|annotations?|checks?|checking)\b)[^.?!\n]{1,80}\b(?:in|into|on|there|here)\b"
+    r"|(?:add|write|put|delete|remove|move|rename|connect|label|fill|make|change|edit)\b[^.?!\n]{0,60}\b(?:circle|ellipse|rectangle|square|triangle|diamond|arrow|shape|drawing|canvas|diagram|sticky note|in the box)\b)",
+    re.IGNORECASE,
+)
 _HANDS = re.compile(
-    r"^\W*(?:(?:now|then|ok(?:ay)?|please|and|next|also|great|good|yes|again|can you|could you|try to)\W+)*"
-    r"(?:(?:(?:double|right|left)[- ]?)?click|tap|draw|sketch|paint|drag|drop|scroll|press|hit|type|select|zoom|undo|redo|pan|resize|rotate|erase|move"
-    r"|(?:add|write|put|delete|remove|rename|connect|label|fill|make|change|edit)\b[^.?!\n]{0,60}\b(?:circle|ellipse|rectangle|square|triangle|diamond|box(?:es)?|arrows?|lines?|shapes?|drawing|canvas|diagram|text|title|colou?r|screen|page|field|button|sticky note))\b",
+    _START + r"(?:type|drop|pan|resize|rotate|move|(?:add|write|put|delete|remove|rename|connect|label|fill|make|change|edit)\b[^.?!\n]{0,60}\b(?:box(?:es)?|arrows?|lines?|text|title|colou?r|screen|page|field|button))\b",
     re.IGNORECASE,
 )
-# These name code or a file, whatever the verb is.
+_CHANGES = re.compile(_START + r"(?:click|scroll|drag|draw|select|type|drop|move|add|write|put|delete|remove|rename|connect|label|fill|make|change|edit)\b", re.IGNORECASE)
+_CODE_FILE = r"\b[\w-]+\.(?:py|js|ts|tsx|jsx|java|c|h|cpp|html|css|json|md|txt|toml|ya?ml|sh|sql|ipynb)\b"
+_NAMES_FILE = re.compile(_CODE_FILE, re.IGNORECASE)
 _SURELY_CODE = re.compile(
-    r"\b(?:code|coding|functions?|pytest|tests?|bugs?|refactor|implement|commit|push|branch|merge|pull request|repo(?:sitory)?|folder|files?|script|module|variables?|imports?|lint|compile|endpoint|readme|docstring)\b"
-    r"|\b[\w-]+\.(?:py|js|ts|tsx|jsx|java|c|h|cpp|html|css|json|md|txt|toml|ya?ml|sh|sql|ipynb)\b",
+    r"\b(?:code|coding|functions?|pytest|tests?|bugs?|refactor|implement|commit|push|branch|merge|pull request|repo(?:sitory)?|folder|files?|scripts?|modules?|variables?|imports?|lint|compile|endpoint|readme|docstring"
+    r"|unused|handlers?|listeners?|components?|templates?|models?|tables?|quer(?:y|ies)|migrations?|helpers?|utils?|class(?:es)?|methods?|css|html|logs?|logging|config(?:uration)?|schema|database|props?|hooks?)\b|" + _CODE_FILE,
     re.IGNORECASE,
 )
-_AWAY = re.compile(r"\b(?:without|stop using|don't use|do not use|no longer need|done with|forget) (?:using )?(?:the |my )?(?:desktop(?:'s)?(?: browser)?|browser|chromium|screen)\b|\b(?:back|switch|return) to (?:the |my |our )?(?:code|coding|files?|folder|project)\b", re.IGNORECASE)
+_NO_BROWSER = re.compile(r"\b(?:without|stop using|don't use|do not use|no longer need|done with|forget) (?:using )?(?:the |my )?(?:desktop(?:'s)?(?: browser)?|browser|chromium|screen(?! reader))\b", re.IGNORECASE)
+_TO_CODE = re.compile(r"\b(?:back|switch|return) to (?:the |my |our )?(?:code|coding|files?|folder|project)\b(?!\s*(?:page|tab|view|button|link|section|menu|list|site|on|in|at)\b)", re.IGNORECASE)
 
 
 def wants_browser(question: str, went_on: bool, has_folder: bool) -> bool:
     """Whether this message is about a website or the desktop's screen. went_on: the turn before it had the browser. has_folder: without the browser, the coding agent answers."""
     if question.startswith(BY_CARD):
         return went_on
-    if _AWAY.search(question):
+    if _NO_BROWSER.search(question) or (has_folder and _TO_CODE.search(question)):
         return False
-    if went_on and _HANDS.search(question) and not _SURELY_CODE.search(question) and not _UPLOADED.search(question):
-        return True
+    if went_on and not _UPLOADED.search(question):
+        if _POINTER.search(question) and not (has_folder and _NAMES_FILE.search(question)):
+            return True
+        if _DRAWS.search(question) and not (has_folder and _SURELY_CODE.search(question)):
+            return True
+        if _HANDS.search(question) and not has_folder:
+            return True
+        if has_folder and _CHANGES.search(question) and _SURELY_CODE.search(question):
+            return False
     if has_folder and _CODE.search(re.sub(r"https?://\S+", "", question)) and not (_NAMED.search(question) and not re.search(r"\b(?:fix|commit|implement|refactor)\b", question, re.IGNORECASE)):
         return False
     return bool(_STRONG.search(question)) or ((went_on or bool(_POINTS.search(question))) and not _OWN.search(question))

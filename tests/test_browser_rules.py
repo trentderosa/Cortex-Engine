@@ -253,6 +253,27 @@ def test_a_menu_is_clicked_only_if_nothing_covers_it(chromium, free, clicks):
     assert len(did(chromium, "Input.dispatchMouseEvent")) == clicks
 
 
+def test_a_menu_that_is_covered_when_the_mouse_arrives(chromium):
+    """What may move a little is checked at the place of the mouse, without scrolling again."""
+    menu = {"tag": "button", "kind": "opens", "label": "Courses", "href": ""}
+    chromium.page["items"], chromium.now = [menu], menu
+    chromium.answer({"do": "look"})
+    real, asked = chromium.call, []
+
+    def call(method, *args, **params):
+        if params.get("type") == "mouseMoved":
+            chromium.spot = {"x": 1, "y": 0.5, "free": lift}
+        if "at[0]" in params.get("functionDeclaration", ""):
+            asked.append([a.get("value") for a in params["arguments"]][1:])
+        return real(method, *args, **params)
+
+    chromium.call, lift = call, False
+    assert "covers" in chromium.answer({"do": "click", "id": 1})["refused"] and len(did(chromium, "Input.dispatchMouseEvent")) == 1
+    chromium.spot, lift = {"x": 1, "y": 2, "free": True}, True
+    assert "refused" not in chromium.answer({"do": "click", "id": 1}) and [(c["x"], c["y"]) for c in did(chromium, "Input.dispatchMouseEvent")] == [(1, 2)] * 4
+    assert asked == [[], [[1, 2]]] * 2
+
+
 @pytest.mark.parametrize("icons, clicks", [([], 0), ([{"backendNodeId": 7}], 0), ([{"backendNodeId": 6}], 3)])
 def test_a_menu_that_hides_something_is_not_clicked(chromium, icons, clicks):
     """A closed shadow root can hold another website's page, which the scripts can't see. An icon that the style draws is nothing of its own."""

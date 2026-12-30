@@ -48,7 +48,7 @@ KEYS.update({c: (c, f"Key{c.upper()}", ord(c.upper()), c, c) for c in "abcdefghi
 # What can be held down: (its bit in an event, key, code, number). And what may be pressed with Ctrl: nothing that opens, closes or saves something in Chromium itself.
 HELD = {"Ctrl": (2, "Control", "ControlLeft", 17), "Shift": (8, "Shift", "ShiftLeft", 16)}
 AROUND = {"Home", "End", "Up", "Down", "Left", "Right"}
-WITH_CTRL, WITH_BOTH = {*"abcdgikuxyz", "Backspace", "Delete", "Enter", *AROUND}, {"g", "z", *AROUND}
+WITH_CTRL, WITH_BOTH = {*"abcgixyz", "Backspace", "Delete", "Enter", *AROUND}, {"g", "z", *AROUND}
 
 
 def read_key(text):
@@ -178,21 +178,24 @@ SNAPSHOT = r"""(maxText) => {""" + FIELDS + r"""
     passwords, fields, frames, captcha, length: all, at: Math.round(100 * root.scrollTop / Math.max(1, root.scrollHeight - innerHeight)), scrolls: root.scrollHeight > innerHeight + 5 } };
 }"""
 # Where to click, if the element is really what lies on top there: a page can put something else over it.
-PLACE = r"""function (i) {
+PLACE = r"""function (i, at) {
   const el = this.elements[i];
   if (!el?.isConnected) return null;
-  el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-  const box = el.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+  if (!at) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  let dx = 0, dy = 0, open = true;
+  const frames = [];
+  for (let view = el.ownerDocument.defaultView; view !== window && view.frameElement; view = view.parent) {
+    const frame = view.frameElement, b = frame.getBoundingClientRect();
+    dx += b.left + frame.clientLeft; dy += b.top + frame.clientTop;
+    frames.push([frame, dx, dy]);
+  }
+  // at: the mouse is there already. A button may move a little under it, as long as it is still what lies there.
+  const box = el.getBoundingClientRect(), x = at ? at[0] - dx : box.left + box.width / 2, y = at ? at[1] - dy : box.top + box.height / 2;
   let top = el.ownerDocument.elementFromPoint(x, y);
   while (top?.shadowRoot && top.shadowRoot.elementFromPoint(x, y) && top.shadowRoot.elementFromPoint(x, y) !== top) top = top.shadowRoot.elementFromPoint(x, y);
   this.top = top;
   const inner = top?.closest?.("a, button, input, select, textarea, [role=button]");
-  let dx = 0, dy = 0, open = true;
-  for (let view = el.ownerDocument.defaultView; view !== window && view.frameElement; view = view.parent) {
-    const frame = view.frameElement, b = frame.getBoundingClientRect();
-    dx += b.left + frame.clientLeft; dy += b.top + frame.clientTop;
-    open &&= frame.getRootNode().elementFromPoint(x + dx, y + dy) === frame;
-  }
+  for (const [frame, right, down] of frames) open &&= frame.getRootNode().elementFromPoint(x + right, y + down) === frame;
   return { x: x + dx, y: y + dy, free: open && !!top && !["iframe", "frame", "object", "embed"].includes(top.localName) && (el === top || el.contains(top)) && (!inner || inner === el || !el.contains(inner)) };
 }"""
 # Text goes into the element itself and not to whatever has the focus, so a page can't lead it into another field or frame.
@@ -783,8 +786,8 @@ class Chromium:
         return {"done": True}
 
     def press(self, session, kept, place, once=False):
-        def free():
-            spot = self.call("Runtime.callFunctionOn", session, objectId=kept, arguments=[{"value": place}], returnByValue=True, functionDeclaration=PLACE)["result"].get("value")
+        def free(*at):
+            spot = self.call("Runtime.callFunctionOn", session, objectId=kept, arguments=[{"value": place}, *({"value": point} for point in at)], returnByValue=True, functionDeclaration=PLACE)["result"].get("value")
             if not spot or not spot["free"]:
                 raise rules.Refused("Something else covers this item, so it was not clicked.")
             if not self.really(session, kept, spot["x"], spot["y"]):
@@ -797,12 +800,16 @@ class Chromium:
             self.snapshot = None  # one approval is one click, whatever happens now
         self.call("Input.dispatchMouseEvent", session, type="mouseMoved", **spot)
         self.stop.wait(0.05)
-        if free() != spot:  # a page can put something else there when the mouse arrives
-            raise rules.Refused("The page moved this item away from the mouse, so it was not clicked.")
+        free([spot["x"], spot["y"]])  # a page can put something else there when the mouse arrives
         self.check()
-        for kind in ("mousePressed", "mouseReleased"):
-            self.call("Input.dispatchMouseEvent", session, type=kind, **spot, button="left", clickCount=1)
+        self.click_here(session, spot["x"], spot["y"])
         self.stop.wait(0.3)
+
+    def click_here(self, session, x, y, count=1):
+        try:
+            self.call("Input.dispatchMouseEvent", session, type="mousePressed", x=x, y=y, button="left", clickCount=count)
+        finally:  # also if the page gave no answer, because the button may be down
+            self.call("Input.dispatchMouseEvent", session, type="mouseReleased", x=x, y=y, button="left", clickCount=count)
 
     def really(self, session, kept, x, y):
         """Whether what the page's scripts can see at this point (.top) is what a click reaches. A closed shadow root can hide another website's page there."""
@@ -1144,15 +1151,17 @@ class Chromium:
         self.call("Input.dispatchMouseEvent", session, type="mouseMoved", x=found["x"], y=found["y"])
         self.stop.wait(0.05)
         now = self.call("Runtime.callFunctionOn", session, objectId=found["kept"], functionDeclaration=HIT, arguments=[{"value": v} for v in (found["x"], found["y"], "card", False)], returnByValue=True)["result"].get("value")
-        if not now or not now["same"] or any(now[key] != found["hit"][key] for key in ("tag", "host", "secret", "file")) or not hidden and not self.really(session, found["kept"], found["x"], found["y"]):
+        before = found["hit"]
+        other = not now or not now["same"] or any(now[key] != before[key] for key in ("tag", "host", "secret", "file", "text", "carried", "plain")) or any((now["item"] or {}).get(key) != (before["item"] or {}).get(key) for key in ("kind", "label", "href", "submits", "inside"))
+        if other or not hidden and not self.really(session, found["kept"], found["x"], found["y"]):
             raise rules.Refused("The page put something else there when the mouse arrived, so nothing was pressed. Look at the screen again.")
         self.check()
 
     def drag(self, session, found):
         self.arrive(session, found)
         x, y = found["x"], found["y"]
-        self.call("Input.dispatchMouseEvent", session, type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=1)
         try:
+            self.call("Input.dispatchMouseEvent", session, type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=1)
             for x, y in self.way((x, y), found["end"]):
                 self.halfway(0.012)
                 self.call("Input.dispatchMouseEvent", session, type="mouseMoved", x=x, y=y, button="left", buttons=1)
@@ -1164,8 +1173,7 @@ class Chromium:
         self.arrive(session, found, hidden)
         x, y = found["x"], found["y"]
         for count in (1, 2) if twice else (1,):
-            for kind in ("mousePressed", "mouseReleased"):
-                self.call("Input.dispatchMouseEvent", session, type=kind, x=x, y=y, button="left", clickCount=count)
+            self.click_here(session, x, y, count)
         self.stop.wait(0.3)
 
     def keys(self, session, name):
@@ -1186,7 +1194,10 @@ class Chromium:
         finally:
             for one in reversed(down):
                 bits &= ~HELD[one][0]
-                self.call("Input.dispatchKeyEvent", session, type="keyUp", key=HELD[one][1], code=HELD[one][2], windowsVirtualKeyCode=HELD[one][3], modifiers=bits)
+                try:
+                    self.call("Input.dispatchKeyEvent", session, type="keyUp", key=HELD[one][1], code=HELD[one][2], windowsVirtualKeyCode=HELD[one][3], modifiers=bits)
+                except Gone:
+                    pass  # the other one still has to be let go
 
     def ask(self, request):
         """One request after the other. A stop ends its own run, also if that still waits."""
