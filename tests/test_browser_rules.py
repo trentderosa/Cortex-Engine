@@ -264,6 +264,20 @@ def test_the_vm_refuses_addresses_too(chromium, url):
     assert "refused" in chromium.answer({"do": "open", "url": url}) and not did(chromium, "Page.navigate")
 
 
+@pytest.mark.parametrize("cut_off, opened", [(1, True), (9, False)])
+def test_a_page_is_opened_again_if_the_network_was_not_ready(chromium, cut_off, opened):
+    real, tries = chromium.call, []
+
+    def call(method, *args, **params):
+        if method == "Page.navigate":
+            tries.append(1)
+            return {"errorText": "net::ERR_NETWORK_CHANGED"} if len(tries) <= cut_off else {}
+        return real(method, *args, **params)
+
+    chromium.call = call
+    assert ("url" in chromium.answer({"do": "open", "url": "https://example.com"})) is opened and len(tries) == (2 if opened else 3)
+
+
 def test_downloads_are_off_while_the_agent_reads(chromium):
     chromium.answer({"do": "open", "url": "https://example.com"})
     assert [p["behavior"] for p in did(chromium, "Browser.setDownloadBehavior")] == ["deny", "default"]

@@ -169,7 +169,7 @@ PLACE = r"""function (i) {
     dx += b.left + frame.clientLeft; dy += b.top + frame.clientTop;
     open &&= frame.getRootNode().elementFromPoint(x + dx, y + dy) === frame;
   }
-  return { x: x + dx, y: y + dy, free: open && !!top && (el === top || el.contains(top)) && (!inner || inner === el || !el.contains(inner)) };
+  return { x: x + dx, y: y + dy, free: open && !!top && !["iframe", "frame", "object", "embed"].includes(top.localName) && (el === top || el.contains(top)) && (!inner || inner === el || !el.contains(inner)) };
 }"""
 # Text goes into the element itself and not to whatever has the focus, so a page can't lead it into another field or frame.
 TYPE = r"""function (i, text) {
@@ -269,6 +269,24 @@ SHOWS = r"""(secrets) => {
   look(document, 0, 0);
   return found;
 }"""
+# In every frame, also those of other websites: whether a password could be seen there, also one that the page shows as text, or a login that was filled in.
+GUARD = r"""(secrets) => {
+  if (!innerWidth || !innerHeight) return "";
+  let found = "";
+  const low = secrets.map(s => s.toLowerCase()), has = s => !!s && low.some(secret => s.toLowerCase().includes(secret));
+  const look = root => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot) look(el.shadowRoot);
+      if (el.localName !== "input" || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || !el.getClientRects().length) continue;
+      const names = [el.getAttribute("autocomplete"), el.name, el.id, el.getAttribute("aria-label"), el.placeholder].join(" ");
+      if (el.type === "password" || ["text", ""].includes(el.type) && el.value && /pass-?_?(word|wd|phrase|code)|\bpwd\b/i.test(names)) found = "password";
+      if (window !== window.parent && has(el.value)) found ||= "login";
+    }
+    if (window !== window.parent && has(root.textContent || root.body?.textContent)) found ||= "login";
+  };
+  look(document);
+  return found;
+}"""
 # Where the page is on the screen: its window, the page in it, and how much it is enlarged.
 VIEW = "() => [screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight, devicePixelRatio]"
 # What lies on top at a point, and what a click there would use. It also says whether that is still the same as the last time.
@@ -298,7 +316,8 @@ HIT = r"""function (x, y) {
   const text = !!act && (act.isContentEditable || act.localName === "textarea" || act.localName === "input" && !["submit", "button", "image", "reset", "checkbox", "radio", "range", "color", "file"].includes(act.type));
   const item = act ? this.describe(act) : null;
   return { same, tag: top.localName, host, secret, text, file: act?.localName === "input" && act.type === "file", item,
-    plain: !!act && (["a", "button", "summary"].includes(act.localName) || ["tab", "button", "menuitem"].includes(act.getAttribute("role"))),
+    // Never what holds something that can't be looked into: a click would reach that and not the button around it.
+    plain: !!act && !["iframe", "frame", "object", "embed", "canvas"].includes(top.localName) && !(top.localName.includes("-") && !top.shadowRoot) && (["a", "button", "summary"].includes(act.localName) || ["tab", "button", "menuitem"].includes(act.getAttribute("role"))),
     words: (top.innerText || top.getAttribute("aria-label") || top.getAttribute("alt") || top.title || "").replace(/\s+/g, " ").trim().slice(0, 90) };
 }"""
 # What the keys go to.
@@ -407,7 +426,7 @@ class Chromium:
         self.secrets = []
         self.reading = None  # the session that the agent uses now: at other times its dialogs are the user's
         self.born = os.urandom(8).hex()  # goes onto the cards: after a new start, old numbers mean nothing
-        self.asked = None  # what the latest card about the screen shows: {id, act, ...}. It is used up by one click
+        self.asked = None  # what the latest card about the screen shows: {id, how, ...}. It is used up by one click
         self.number, self.snapshot = 0, None  # (session, the object that keeps the elements, {number: place in it})
 
     def listen(self):
@@ -511,7 +530,12 @@ class Chromium:
         self.check()
         self.loading = session
         try:
-            result = self.call("Page.navigate", session, LOAD_SECONDS + 5, url=url)
+            for _ in range(3):
+                result = self.call("Page.navigate", session, LOAD_SECONDS + 5, url=url)
+                if result.get("errorText") != "net::ERR_NETWORK_CHANGED":  # the VM's network is ready only seconds after its start
+                    break
+                self.stop.wait(1)
+                self.check()
         finally:
             self.loading = None
         self.check()
@@ -766,13 +790,24 @@ class Chromium:
 
     def private(self, session):
         """(what a sign-in page on the screen needs, or None; the areas that show a login). Refused if a password could be on the screen."""
-        areas, shown = [], [session]
-        for other in list(self.sessions.values()):
-            try:
-                if other != session and self.call("Runtime.evaluate", other, 3, expression="document.visibilityState", returnByValue=True)["result"].get("value") == "visible":
-                    shown.append(other)
-            except Gone:
+        areas, shown, frames = [], [session], []
+        for found in self.call("Target.getTargets")["targetInfos"]:
+            if found["url"].startswith("devtools:"):
+                raise rules.Refused("The developer tools are open, so no picture of the screen is made.")
+            if found["type"] not in ("page", "iframe"):
                 continue
+            target = found["targetId"]
+            try:
+                if target not in self.sessions:
+                    self.sessions[target] = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+                one = self.sessions[target]
+                if one != session and self.call("Runtime.evaluate", one, 3, expression="document.visibilityState", returnByValue=True)["result"].get("value") == "visible":
+                    (shown if found["type"] == "page" else frames).append(one)
+            except Gone as exc:  # it can be on the screen, and nobody knows what it shows
+                if found["type"] == "iframe" and target not in [t["targetId"] for t in self.call("Target.getTargets")["targetInfos"]]:
+                    continue
+                raise rules.Refused("Another tab or window does not respond, so no picture of the screen is made. The user has to close it or answer its question.") from exc
+        guarded = [self.guard(one) for one in shown + frames]
         for one in shown:
             world = self.apart(one)
             page = self.call("Runtime.evaluate", one, expression=f"({SNAPSHOT})(0).data", contextId=world, returnByValue=True)["result"].get("value")
@@ -786,7 +821,7 @@ class Chromium:
                 if one != session:
                     raise rules.Refused("Another window shows a sign-in page, so no picture of the screen is made.")
                 return {**{key: page[key] for key in ("url", "title")}, **self.needs(one, page), "sign_in": True}, []
-            if page["passwords"]:
+            if page["passwords"] or "password" in guarded:
                 raise rules.Refused("This page has a password field, so no picture of it is made. Use browser_snapshot.")
             if self.secrets:
                 left, top, zoom, wide, high, _ = self.view(one)
@@ -794,7 +829,24 @@ class Chromium:
         if self.secrets and any(self.without_secrets(text) != text for t in self.call("Target.getTargets")["targetInfos"] for text in (t["url"], t["title"])):
             left, top, _, wide, high, _ = self.view(session)  # it can be in the address bar, on a tab and in the bar at the bottom
             areas += [(0, 0, 1 << 14, top), (0, top + high, 1 << 14, 1 << 14), (0, 0, left, 1 << 14), (left + wide, 0, 1 << 14, 1 << 14)]
+        if "login" in guarded:
+            raise rules.Refused("An embedded page shows a login, so no picture of the screen is made. Use browser_snapshot.")
         return None, areas
+
+    def guard(self, session):
+        """What GUARD finds in the frames of this page that are not a target of their own."""
+        def all_in(tree):
+            return [tree["frame"]["id"], *(number for child in tree.get("childFrames", []) for number in all_in(child))]
+
+        found = ""
+        for frame in all_in(self.call("Page.getFrameTree", session)["frameTree"]):
+            try:
+                world = self.call("Page.createIsolatedWorld", session, frameId=frame, worldName="cortex")["executionContextId"]
+                found = max(found, self.run(session, GUARD, self.secrets, context=world), key=("", "login", "password").index)
+            except Gone:
+                if frame in all_in(self.call("Page.getFrameTree", session)["frameTree"]):
+                    raise
+        return found
 
     def picture(self, session, *point):
         """(what a sign-in page needs, or None; the screen without logins). Looked at before and after, because the page can change in between."""
@@ -818,7 +870,7 @@ class Chromium:
 
     def aim(self, session, target, request):
         """The mouse or a key at a place that the agent chose on a picture. What only reads is done. Everything else is only described, for a card."""
-        act, x, y = request["act"], request.get("x"), request.get("y")
+        act, x, y = request["how"], request.get("x"), request.get("y")
         self.asked = None
         need, made = self.picture(session, *(() if act == "key" else (x, y)))
         if need:
@@ -858,20 +910,28 @@ class Chromium:
                 rules.needs_card({**item, "label": item["label"] or "x", "inside": False})
         self.number += 1
         box = (x - 170, y - 80, x + 170, y + 80) if act != "key" else None
-        shown = {"id": self.number, "act": act, "where": found["where"], "label": found["label"], **{key: request[key] for key in ("x", "y", "text", "key") if key in request}}
-        self.asked = {"shown": shown, "found": found, "part": made.part((x - 80, y - 40, x + 80, y + 40)) if act != "key" else b"", "session": session}
+        shown = {"id": self.number, "how": act, "where": found["where"], "label": found["label"], "href": found.get("href", ""), "seen": found.get("seen", ""), **{key: request[key] for key in ("x", "y", "text", "key") if key in request}}
+        self.asked = {"shown": shown, "found": found, "part": made.part(self.area(found, box)), "session": session}
         return {"ask": {**shown, "picture": made.png(box, mark=(x, y)) if box else made.png(step=3)}, **self.status(session, target, None), "start": self.born}
+
+    @staticmethod
+    def area(found, box):
+        """What has to look the same at the approval: all that the card shows, but only the page or the window, because there is a clock beside them."""
+        whole = found["area"]
+        return (max(box[0], whole[0]), max(box[1], whole[1]), min(box[2], whole[2]), min(box[3], whole[3])) if box else whole
 
     def find(self, session, made, act, x, y, kept=None):
         """What is at this place, or for a key what has the focus: {where: page or window, label, ...}. Refused for what is never used."""
         left, top, zoom, wide, high, window = self.view(session)
         chain = made.focus if act == "key" else made.at
         if act != "key" and not (0 <= x < made.width and 0 <= y < made.height):
-            raise rules.Refused(f"The screen is only {made.width} x {made.height}.")
+            raise rules.Refused(f"This is outside of the screen, which has {made.width} x {made.height} points. Scroll it into view first.")
         ours = not chain and act == "key" or any(all(abs(a - b) <= 2 for a, b in zip(entry[1:5], window)) for entry in chain)
         if not ours:
             names = [entry[5] for entry in chain if entry[5]]
-            return {"where": "window", "label": names[-1] if names else "the desktop outside of the page", "window": chain[0][0] if chain else 0}
+            return {"where": "window", "label": names[-1] if names else "the desktop outside of the page", "window": [entry[0] for entry in chain],
+                    "area": (lambda e: (e[1], e[2], e[1] + e[3], e[2] + e[4]))(chain[-1] if act == "key" else chain[0]) if chain else (0, 0, made.width, made.height)}
+        area = (left, top, left + wide, top + high)
         if not kept:
             self.call("Runtime.releaseObjectGroup", session, objectGroup="cortex-screen")
         kept = kept or self.call("Runtime.evaluate", session, expression=f"({SNAPSHOT})(0)", contextId=self.apart(session), objectGroup="cortex-screen")["result"]["objectId"]
@@ -884,7 +944,7 @@ class Chromium:
             focus = ask(FOCUS)
             if focus["secret"]:
                 raise private
-            return {"where": "page", "label": focus["label"], "free": focus["free"], "same": focus["same"], "kept": kept}
+            return {"where": "page", "label": focus["label"], "free": focus["free"], "area": area, "same": focus["same"], "kept": kept}
         if not (left <= x < left + wide and top <= y < top + high):
             raise rules.Refused("This is a part of the browser itself and not of the page. Use browser_open_url and browser_back, or leave it to the user.")
         point = (x - left) / zoom, (y - top) / zoom
@@ -899,26 +959,33 @@ class Chromium:
             raise rules.Refused("This is a field for text. Call browser_snapshot, and then browser_type with its number.")
         label = (hit["item"] or {}).get("label") or hit["words"]
         kind = {"canvas": "a place in a picture that the page draws itself", "iframe": f"a place in an embedded page from {hit['host'] or 'an unknown website'}"}.get(hit["tag"])
-        return {"where": "page", "label": kind or label or f"something without a name ({hit['tag']})", "hit": hit, "same": hit["same"], "x": point[0], "y": point[1], "kept": kept}
+        item = hit["item"] if hit["item"] and not kind else {}
+        seen = item.get("seen") or hit["words"]
+        return {"where": "page", "href": item.get("href", ""), "seen": "" if kind or seen == label else seen, "area": area, "label": kind or label or f"something without a name ({hit['tag']})", "hit": hit, "same": hit["same"], "x": point[0], "y": point[1], "kept": kept}
 
     def point(self, session, target, request):
         """What the user approved on a card about the screen, if it is all still as the card showed it."""
         self.same_start(request)
         asked = self.asked
-        if not asked or asked["session"] != session or any(self.without_secrets(asked["shown"].get(key)) != request.get(key) for key in ("id", "act", "where", "label", "x", "y", "text", "key")):
+        if not asked or asked["session"] != session or any(self.without_secrets(asked["shown"].get(key)) != request.get(key) for key in ("id", "how", "where", "label", "href", "seen", "x", "y", "text", "key")):
             raise rules.Refused(MOVED)
         self.same_host(session, request)
-        act, x, y, before = request["act"], request.get("x"), request.get("y"), asked["found"]
-        need, made = self.picture(session, *(() if act == "key" else (x, y)))
-        if need:
-            raise rules.Refused("A sign-in page is open now, so nothing was done.")
-        try:
-            now = self.find(session, made, act, x, y, before.get("kept"))
-        except Gone as exc:
-            raise rules.Refused(MOVED) from exc
-        if now["where"] != before["where"] or now["label"] != before["label"] or now.get("window") != before.get("window") or not now.get("same", True):
-            raise rules.Refused(MOVED)
-        if act != "key" and made.part((x - 80, y - 40, x + 80, y + 40)) != asked["part"]:
+        act, x, y, before = request["how"], request.get("x"), request.get("y"), asked["found"]
+        box = (x - 170, y - 80, x + 170, y + 80) if act != "key" else None
+        for _ in range(8):  # a cursor in a field for text blinks
+            need, made = self.picture(session, *(() if act == "key" else (x, y)))
+            if need:
+                raise rules.Refused("A sign-in page is open now, so nothing was done.")
+            try:
+                now = self.find(session, made, act, x, y, before.get("kept"))
+            except Gone as exc:
+                raise rules.Refused(MOVED) from exc
+            if any(now.get(key) != before.get(key) for key in ("where", "label", "href", "seen", "window", "area")) or not now.get("same", True):
+                raise rules.Refused(MOVED)
+            if made.part(self.area(now, box)) == asked["part"]:
+                break
+            self.stop.wait(0.15)
+        else:
             raise rules.Refused(MOVED)
         self.check()
         self.asked = self.snapshot = None  # one approval is one click, whatever happens now
@@ -931,8 +998,12 @@ class Chromium:
                 self.mouse(session, now["x"], now["y"], twice=act == "double")
                 if act == "type":
                     self.stop.wait(0.3)
-                    if self.call("Runtime.callFunctionOn", session, objectId=now["kept"], functionDeclaration=FOCUS, returnByValue=True)["result"]["value"]["secret"]:
-                        return {"partly": "It was clicked, but nothing was typed: the page put the cursor into a field for a login."}
+                    try:
+                        login = self.private(session)[0] or self.call("Runtime.callFunctionOn", session, objectId=now["kept"], functionDeclaration=FOCUS, returnByValue=True)["result"]["value"]["secret"]
+                    except rules.Refused:
+                        login = True
+                    if login:
+                        return {"partly": "It was clicked, but nothing was typed: a login field is open now."}
                     self.call("Input.insertText", session, text=request["text"])
         except Gone:
             return {"partly": "The page did not answer. It may have been done."}

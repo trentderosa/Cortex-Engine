@@ -2030,7 +2030,7 @@
         return part;
       };
       const heads = { login: ["Sign in to this website?", "Sign-in"], draft: ["Fill in this text?", "Text for a website"], click: ["Click this button?", "Click on a website"],
-        screen: { click: ["Click here?", "Click on the screen"], double: ["Double-click here?", "Double-click on the screen"], type: ["Click here and type this?", "Text on the screen"], key: ["Press this key?", "Key press"] }[details.act] };
+        screen: { click: ["Click here?", "Click on the screen"], double: ["Double-click here?", "Double-click on the screen"], type: ["Click here and type this?", "Text on the screen"], key: ["Press this key?", "Key press"] }[details.how] };
       add("change-head", heads[kind][waiting ? 0 : 1]);
       add("command-line", details.where === "window" ? "In the desktop, outside of the web page" : details.host ? showHidden(`https://${details.host}`) : "In the desktop's browser");
       if (kind === "click") add("command-line", showHidden(`${details.href ? "Link" : "Button"}: ${details.label}`));
@@ -2038,13 +2038,13 @@
       if (details.href) add("change-reason", showHidden(`Leads to: ${details.href}`));
       if (kind === "click" && waiting) add("change-reason", "This can send, change or delete something. Look at the Desktop panel before you approve it.");
       if (kind === "screen") {
-        if (details.act === "key") add("command-line", showHidden(`Key: ${details.key}`));
+        if (details.how === "key") add("command-line", showHidden(`Key: ${details.key}`));
         if (details.text) add("command-line", showHidden(details.text));
-        if (details.label) add("change-reason", showHidden(`${details.act === "key" ? "It goes to" : "There is"}: ${details.label}`));
+        if (details.label) add("change-reason", showHidden(`${details.how === "key" ? "It goes to" : "There is"}: ${details.label}`));
         if (/^[A-Za-z0-9+/=]+$/.test(details.picture || "")) {
           const picture = document.createElement("img");
           picture.className = "screen-part";
-          picture.alt = details.act === "key" ? "The screen of the desktop" : "This place on the screen, marked with a red cross";
+          picture.alt = details.how === "key" ? "The screen of the desktop" : "This place on the screen, marked with a red cross";
           picture.src = `data:image/png;base64,${details.picture}`;
           card.appendChild(picture);
         }
@@ -2064,7 +2064,7 @@
       problem.className = "change-problem";
       problem.setAttribute("role", "alert");
       const choices = !waiting ? [] : kind === "login" ? [["approve", "Fill in and sign in", true], ["reject", "Reject"], ["approve", "Only fill in", false]]
-        : [["approve", kind === "draft" ? "Fill in" : kind === "screen" && details.act === "type" ? "Type it" : kind === "screen" && details.act === "key" ? "Press it" : "Click it"], ["reject", "Reject"]];
+        : [["approve", kind === "draft" ? "Fill in" : kind === "screen" && details.how === "type" ? "Type it" : kind === "screen" && details.how === "key" ? "Press it" : "Click it"], ["reject", "Reject"]];
       const buttons = choices.map(([decision, label, submit]) => {
         const button = document.createElement("button");
         button.type = "button";

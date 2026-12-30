@@ -95,7 +95,8 @@ _STRONG = re.compile(
     rf"|(?:{_GO}|\b(?:check|look at|look (?:in|on)|see)) (?:my |the )?canvas\b{_NO_ELEMENT}|\bmy canvas\b{_NO_ELEMENT}|\b{_SCHOOL}\b.{{0,40}}\b(?:on|in|from) canvas\b{_NO_ELEMENT}|\b(?:on|in|from) canvas\b.{{0,40}}\b{_SCHOOL}\b"
     rf"|(?:^|[.,;:!?\n]\s*|\b(?:please|you|and|then|now) )(?:use|open|check|look|read|find|search|show|go|see|get|do|browse)\b[^.?!\n]{{0,80}}\b(?:in|on|with|using|through|from|at)? ?{_BROWSER}"
     rf"|(?:^|[.,;:!?\n]\s*|\b(?:please|you|and|then|now) )(?:draft|write|compose|reply|answer|check|open|read|search|find|look|show|go|sign|log)\b[^\n]{{0,120}}\b{_MAIL}"
-    r"|\bscreen ?shots? (?:of|from) (?:the |my )?(?:desktop|browser|chromium|linux|page|vm)\b|\b(?:on|at) (?:the |my )?(?:desktop(?:'s)?|linux|vm)(?: desktop)?(?:'s)? screen\b|\bdesktop panel\b"
+    r"|\bscreen ?shots? (?:of|from) (?:the |my )?(?:desktop|browser|chromium|linux|page|vm)\b"
+    r"|\b(?:click|look|see|read|show|find|scroll|type|press|what(?:'s| is))\b[^.?!\n]{0,60}\b(?:on|at) (?:the |my )?(?:linux )?desktop(?:'s)? screen\b"
     rf"|\b(?:open|current|browser) tab\b|\bpage (?:that is|that's|i have) open\b",
     re.IGNORECASE | re.DOTALL,
 )
@@ -283,24 +284,24 @@ class Browser:
         return untrusted(f"URL: {_line(answer.get('url'), 300)}\nTitle: {_line(answer.get('title'), 200)}\nWhat a picture of the screen shows:\n{seen}"), f"{len(rows)} places found"
 
     def screen_click(self, x: int, y: int) -> tuple[str, str]:
-        return self._aim({"act": "click", "x": x, "y": y})
+        return self._aim({"how": "click", "x": x, "y": y})
 
     def screen_double_click(self, x: int, y: int) -> tuple[str, str]:
-        return self._aim({"act": "double", "x": x, "y": y})
+        return self._aim({"how": "double", "x": x, "y": y})
 
     def screen_scroll(self, x: int, y: int, direction: str) -> tuple[str, str]:
         if direction.strip().lower() not in ("up", "down"):
             raise WorkspaceError("screen_scroll: direction must be up or down.")
-        return self._aim({"act": "scroll", "x": x, "y": y, "direction": direction.strip().lower()})
+        return self._aim({"how": "scroll", "x": x, "y": y, "direction": direction.strip().lower()})
 
     def screen_type(self, x: int, y: int, text: str) -> tuple[str, str]:
         text = _clean(text, MAX_SCREEN_TEXT + 1)
         if not text.strip() or len(text) > MAX_SCREEN_TEXT or "\n" in text or "\t" in text:
             raise WorkspaceError(f"screen_type: the text must be one line of 1 to {MAX_SCREEN_TEXT} characters.")
-        return self._aim({"act": "type", "x": x, "y": y, "text": text})
+        return self._aim({"how": "type", "x": x, "y": y, "text": text})
 
     def screen_key(self, key: str) -> tuple[str, str]:
-        return self._aim({"act": "key", "key": key.strip()})
+        return self._aim({"how": "key", "key": key.strip()})
 
     def _aim(self, request: dict) -> tuple[str, str]:
         """The driver does what only reads, and describes the rest for a card."""
@@ -315,7 +316,7 @@ class Browser:
             return "Done. Call screen_look or browser_snapshot to see the screen now.", "done"
         if "ask" not in answer:
             return self._show(answer)
-        details = {"host": _host(str(answer.get("url"))), "start": str(answer.get("start") or ""), **{key: answer["ask"][key] for key in ("id", "act", "where", "label", "x", "y", "text", "key", "picture") if key in answer["ask"]}}
+        details = {"host": _host(str(answer.get("url"))), "start": str(answer.get("start") or ""), **{key: answer["ask"][key] for key in ("id", "how", "where", "label", "href", "seen", "x", "y", "text", "key", "picture") if key in answer["ask"]}}
         self.label = f"{place} {_line(details['label'], 90)}".strip()
         self.actions.append({"kind": "screen", "details": details})
         self.handoff = POINT
@@ -578,9 +579,9 @@ def perform(desktop: Desktop, action: dict) -> dict:
     details = action["details"]
     host = _plain(details["host"])
     if action["kind"] == "screen":
-        _do(desktop, {"do": "point", **{key: details[key] for key in ("host", "start", "id", "act", "where", "label", "x", "y", "text", "key") if key in details}})
+        _do(desktop, {"do": "point", **{key: details[key] for key in ("host", "start", "id", "how", "where", "label", "href", "seen", "x", "y", "text", "key") if key in details}})
         place = "in a window of the desktop" if details["where"] == "window" else f"on {host or 'the page'}"
-        what = {"click": "The place on the card was clicked", "double": "The place on the card was double-clicked", "type": "The text was typed", "key": f"The key {details.get('key')} was pressed"}[details["act"]]
+        what = {"click": "The place on the card was clicked", "double": "The place on the card was double-clicked", "type": "The text was typed", "key": f"The key {details.get('key')} was pressed"}[details["how"]]
         return {"summary": f"{what} {place}.", "go_on": True}
     if action["kind"] == "draft":
         done = _do(desktop, {"do": "draft", "host": details["host"], "start": details["start"], "fields": [{key: field[key] for key in ("id", "label", "text")} for field in details["fields"]]})

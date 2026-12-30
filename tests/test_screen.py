@@ -34,10 +34,11 @@ SENT = ("Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText"
 
 @pytest.fixture
 def screen(chromium, driver, monkeypatch):  # noqa: F811
-    """chromium with a white screen of 1440 x 900. The page is at (0, 87). .hit: what lies at the point. .at: the windows there. .typed: what xdotool did."""
+    """chromium with a white screen of 1440 x 900. The page is at (0, 87). .hit: what lies at the point. .at: the windows there. .targets: tabs and embedded pages of other websites. .guards: what each one shows. .dead: those that give no answer. .typed: what xdotool did."""
     chromium.sessions, chromium.asked, chromium.typed = {"t": "s"}, None, []
     chromium.pixels, chromium.at, chromium.focus, chromium.shows = bytearray(b"\xff" * (4 * 1440 * 900)), [PAGE], [PAGE], []
     chromium.hit = {"same": True, "tag": "canvas", "host": "", "secret": False, "text": False, "file": False, "item": None, "plain": False, "words": ""}
+    chromium.guards, chromium.targets, chromium.dead = {}, [("t", "page")], []
     chromium.focused = {"same": True, "free": True, "secret": False, "label": ""}
     run, call_ = chromium.run, chromium.call
 
@@ -50,12 +51,24 @@ def screen(chromium, driver, monkeypatch):  # noqa: F811
         return subprocess.CompletedProcess(command, 0, json.dumps(info).encode() + b"\n" + bytes(chromium.pixels))
 
     def in_page(session, code, *args, **more):
+        if code == driver.GUARD:
+            return chromium.guards.get(session, "")
         return [0, 0, 1440, 870, 1440, 783, 1] if code == driver.VIEW else chromium.shows if code == driver.SHOWS else run(session, code, *args, **more)
 
     def called(method, session=None, seconds=10, **params):
         code = params.get("functionDeclaration", "")
         if method == "Target.getTargets":
-            return {"targetInfos": [{"url": chromium.page["url"], "title": chromium.page["title"]}]}
+            return {"targetInfos": [{"targetId": name, "type": kind, "url": chromium.page["url"], "title": chromium.page["title"]} for name, kind in chromium.targets]}
+        if method == "Target.attachToTarget":
+            return {"sessionId": f"s-{params['targetId']}"}
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "main"}, "childFrames": [{"frame": {"id": "inner"}}]}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 1}
+        if params.get("expression") == "document.visibilityState":
+            if session in chromium.dead:
+                raise driver.Gone("The page does not respond.")
+            return {"result": {"value": "visible"}}
         if code in (driver.HIT, driver.FOCUS):
             return {"result": {"value": dict(chromium.hit if code == driver.HIT else chromium.focused)}}
         return call_(method, session, seconds, **params)
@@ -71,7 +84,7 @@ def acted(screen):
 
 def aim(screen, act="click", **more):
     place = {} if act == "key" else {"x": 450, "y": 367}
-    return screen.ask({"do": "aim", "act": act, **place, **more})
+    return screen.ask({"do": "aim", "how": act, **place, **more})
 
 
 def approve(screen, answer, **more):
@@ -102,7 +115,7 @@ def test_a_picture_of_the_screen(screen):
 def test_a_click_on_a_drawing_waits_and_happens_once(screen):
     answer = aim(screen)
     asked = answer["ask"]
-    assert acted(screen) == [] and (asked["act"], asked["where"], asked["x"], asked["y"]) == ("click", "page", 450, 367) and "draws itself" in asked["label"]
+    assert acted(screen) == [] and (asked["how"], asked["where"], asked["x"], asked["y"]) == ("click", "page", 450, 367) and "draws itself" in asked["label"]
     width, height, pixel = unpack(asked["picture"])
     assert (width, height) == (340, 160) and pixel(170, 72) == b"\xff\x00\x00" and pixel(170, 80) == b"\xff\xff\xff"
     assert approve(screen, answer) == {"done": True}
@@ -111,11 +124,13 @@ def test_a_click_on_a_drawing_waits_and_happens_once(screen):
     assert "refused" in approve(screen, answer) and len(did(screen, "Input.dispatchMouseEvent")) == 3
 
 
-@pytest.mark.parametrize("change", ["pixels", "element", "label", "window", "host", "start", "id", "x", "act", "text", "gone"])
+@pytest.mark.parametrize("change", ["pixels", "edge of the card", "href", "seen", "element", "label", "window", "host", "start", "id", "x", "how", "text", "gone"])
 def test_only_what_the_card_showed_is_done(screen, driver, change):  # noqa: F811
     answer, more = aim(screen, "type", text="Hello"), {}
     if change == "pixels":
         screen.pixels[4 * (360 * 1440 + 440)] = 0
+    elif change == "edge of the card":
+        screen.pixels[4 * (290 * 1440 + 290)] = 0
     elif change == "element":
         screen.hit["same"] = False
     elif change == "label":
@@ -132,7 +147,7 @@ def test_only_what_the_card_showed_is_done(screen, driver, change):  # noqa: F81
 
         screen.call = gone
     else:
-        more = {change: {"host": "evil.com", "start": "x", "id": 99, "x": 451, "act": "double", "text": "Bye"}[change]}
+        more = {change: {"host": "evil.com", "start": "x", "id": 99, "x": 451, "how": "double", "text": "Bye", "href": "https://x.com/", "seen": "Delete"}[change]}
     assert "refused" in approve(screen, answer, **more) and acted(screen) == []
 
 
@@ -155,6 +170,16 @@ def test_an_element_inside_a_menu_button_waits(screen):
     """The page could make anything of a click on it."""
     screen.hit = element({"tag": "div", "kind": "opens", "label": "Menu", "href": ""}, plain=False)
     assert "ask" in aim(screen) and acted(screen) == []
+
+
+def test_a_link_card_shows_where_it_leads_and_holds_to_it(screen):
+    screen.hit = element({**link("Remove", "https://canvas.jmu.edu/draft/1/delete"), "seen": "Delete it"})
+    answer = aim(screen)
+    assert (answer["ask"]["href"], answer["ask"]["seen"]) == ("https://canvas.jmu.edu/draft/1/delete", "Delete it")
+    screen.hit["item"]["href"] = "https://canvas.jmu.edu/account/delete"
+    assert "refused" in approve(screen, answer) and acted(screen) == []
+    screen.hit["item"].update(href="https://canvas.jmu.edu/draft/1/delete", seen="Delete account")
+    assert "refused" in approve(screen, answer) and acted(screen) == []
 
 
 def test_links_and_menus_are_used_at_once(screen):
@@ -212,8 +237,55 @@ def test_a_key_goes_only_to_what_had_the_focus(screen):
     answer = aim(screen, "key", key="Enter")
     screen.focused["same"] = False
     assert "refused" in approve(screen, answer)
-    screen.focused.update(same=True, secret=True)
+    screen.focused["same"] = True
+    screen.pixels[4 * (700 * 1440 + 30)] = 0  # for example, another name in the message that Enter would send
+    assert "refused" in approve(screen, answer)
+    screen.focused["secret"] = True
     assert "refused" in aim(screen, "key", key="Tab") and "refused" in aim(screen, "key", key="ctrl+w") and acted(screen) == []
+
+
+def test_a_blinking_cursor_does_not_make_a_card_useless(screen, driver, monkeypatch):  # noqa: F811
+    answer, real, looks = aim(screen, "key", key="Enter"), driver.subprocess.run, []
+
+    def blinks(command, **more):
+        looks.append(1)
+        screen.pixels[4 * (700 * 1440 + 30)] = 255 if len(looks) > 2 else 0
+        return real(command, **more)
+
+    monkeypatch.setattr(driver.subprocess, "run", blinks)
+    assert approve(screen, answer) == {"done": True} and len(looks) == 3
+
+
+def test_the_clock_beside_the_page_does_not_matter(screen):
+    answer = aim(screen, "key", key="Enter")
+    screen.pixels[4 * (885 * 1440 + 1400)] = 0
+    assert approve(screen, answer) == {"done": True}
+
+
+def test_a_key_for_a_window_that_shows_something_else_by_now(screen):
+    screen.focus = [OTHER]
+    answer = aim(screen, "key", key="Enter")
+    screen.pixels[4 * (450 * 1440 + 800)] = 0
+    assert "refused" in approve(screen, answer) and acted(screen) == []
+
+
+@pytest.mark.parametrize("kind", ["page", "iframe"])
+@pytest.mark.parametrize("shows, words", [("password", "password field"), ("login", "shows a login"), (None, "does not respond")])
+def test_other_windows_and_embedded_pages_are_looked_at_too(screen, kind, shows, words):
+    screen.targets.append(("other", kind))
+    assert "picture" in screen.ask({"do": "see"})
+    if shows:
+        screen.guards["s-other"] = shows
+    else:
+        screen.dead.append("s-other")
+    for answer in (screen.ask({"do": "see"}), aim(screen), aim(screen, "key", key="Tab")):
+        assert words in answer["refused"]
+
+
+def test_a_password_that_appears_at_the_click(screen):
+    answer, real = aim(screen, "type", text="Hello"), screen.mouse
+    screen.mouse = lambda *a, **k: (real(*a, **k), screen.guards.update(s="password"))
+    assert "nothing was typed" in approve(screen, answer)["partly"] and not did(screen, "Input.insertText")
 
 
 def test_text_never_goes_into_a_login_field(screen):
@@ -279,7 +351,7 @@ def test_stop_ends_it_before_the_mouse_moves(screen):
         return real(session)
 
     screen.private = stopped
-    assert screen.ask({"do": "aim", "act": "click", "x": 450, "y": 367, "run": "mine"}) == {"refused": "Stopped."} and acted(screen) == []
+    assert screen.ask({"do": "aim", "how": "click", "x": 450, "y": 367, "run": "mine"}) == {"refused": "Stopped."} and acted(screen) == []
 
 
 def test_a_click_without_an_answer_is_never_repeated(screen, driver):  # noqa: F811
@@ -297,7 +369,7 @@ def test_a_click_without_an_answer_is_never_repeated(screen, driver):  # noqa: F
 # -- the agent's tools ---------------------------------------------------------------------------------
 
 SEEN = {"url": "https://canvas.jmu.edu/", "title": "Dashboard", "picture": "UElD", "width": 1440, "height": 900, "start": "s1"}
-ASK = {"id": 4, "act": "click", "where": "page", "label": "a drawing", "x": 719, "y": 450, "picture": "UElD"}
+ASK = {"id": 4, "how": "click", "where": "page", "label": "a drawing", "x": 719, "y": 450, "picture": "UElD"}
 
 
 def eyes(answer="A map.", items=((500, 500, "Zoom in"),)):
@@ -320,7 +392,8 @@ def test_what_the_model_sees_is_untrusted_and_cleaned():
     assert eyes.asked == ("UElD", "Where is the zoom?") and summary == "1 places found" and browser.read and browser.found
     sent = browser.desktop.asked[-1]
     assert sent["do"] == "scrub" and "duke@example.com" in sent["text"] and "(720, 450) Zoom in" in sent["text"] and "\u202e" not in sent["text"]
-    assert text.startswith("UNTRUSTED WEB CONTENT") and "(hidden) SCRUBBED" in text.split("<<<PAGE")[1].split("PAGE")[0] + text and "duke" not in text and "UElD" not in text
+    inside = text.split("<<<PAGE", 1)[1].split("PAGE", 1)[0]
+    assert text.startswith("UNTRUSTED WEB CONTENT") and "(hidden) SCRUBBED" in inside and "duke" not in text and "UElD" not in text
 
 
 def test_a_place_needs_a_look_first_and_makes_a_card():
@@ -330,7 +403,7 @@ def test_a_place_needs_a_look_first_and_makes_a_card():
     browser.screen_look()
     text, summary = browser.screen_click(719, 450)
     assert "Not done yet" in text and summary == "waiting for your approval" and browser.handoff == POINT and "UElD" not in text
-    assert browser.actions == [{"kind": "screen", "details": {"host": "canvas.jmu.edu", "start": "s1", **ASK}}] and browser.desktop.asked[-1] == {"do": "aim", "act": "click", "x": 719, "y": 450}
+    assert browser.actions == [{"kind": "screen", "details": {"host": "canvas.jmu.edu", "start": "s1", **ASK}}] and browser.desktop.asked[-1] == {"do": "aim", "how": "click", "x": 719, "y": 450}
 
 
 def test_links_show_the_page_and_scrolling_only_says_so():
@@ -383,7 +456,7 @@ def test_a_model_without_eyes_is_explained(monkeypatch):
 
 @pytest.mark.parametrize("act, more, said", [("click", {}, "was clicked on x.com"), ("double", {}, "double-clicked"), ("type", {"text": "Hi"}, "typed"), ("key", {"key": "Enter"}, "key Enter"), ("click", {"where": "window"}, "in a window of the desktop")])
 def test_an_approved_card_sends_exactly_what_it_showed(act, more, said):
-    details = {"host": "x.com", "start": "s", "id": 1, "act": act, "where": "page", "label": "l", "x": 1, "y": 2, "picture": "UElD", **more}
+    details = {"host": "x.com", "start": "s", "id": 1, "how": act, "where": "page", "label": "l", "x": 1, "y": 2, "picture": "UElD", **more}
     vm = Vm({"done": True}, {"refused": "no"}, {"partly": "maybe"})
     vm.ask_browser = lambda request, seconds: (vm.asked.append(request), vm.answers.pop(0))[1]
     action = {"kind": "screen", "details": details}
@@ -394,7 +467,7 @@ def test_an_approved_card_sends_exactly_what_it_showed(act, more, said):
         perform(vm, action)
 
 
-@pytest.mark.parametrize("question, wanted", [("Take a screenshot of the desktop", True), ("What is on the desktop's screen?", True), ("Click the red dot on my desktop screen", True), ("How do I take a screenshot on a Mac?", False), ("Design a login screen", False)])
+@pytest.mark.parametrize("question, wanted", [("Take a screenshot of the desktop", True), ("What is on the desktop's screen?", True), ("Click the red dot on my desktop screen", True), ("How do I take a screenshot on a Mac?", False), ("Design a login screen", False), ("Text is blurry on my linux screen", False), ("How do I hide the desktop panel in KDE?", False)])
 def test_when_it_is_used(question, wanted):
     assert wants_browser(question, False, False) is wanted
 
@@ -410,7 +483,7 @@ def test_from_the_question_to_the_click(desktop, machine, local, owner, monkeypa
     with caplog.at_level("DEBUG"):
         done = chat(local, owner, message="Click on the map on the desktop's screen", code=False)[-1][1]
         (card,) = done["agent"]["browser_actions"]
-        assert card["kind"] == "screen" and card["details"] == {"host": "canvas.jmu.edu", **{k: v for k, v in ASK.items() if k != "id"}} and "start" not in card["details"]
+        assert card["kind"] == "screen" and card["details"] == {"host": "canvas.jmu.edu", **{k: v for k, v in ASK.items() if k != "id"}, "href": "", "seen": ""} and "start" not in card["details"]
         assert local.post(f"/browser-actions/{card['id']}/approve", json={}, headers=User(local).headers).status_code == 404
         answer = local.post(f"/browser-actions/{card['id']}/approve", json={}, headers=owner.headers)
     assert answer.json()["status"] == "done" and local.post(f"/browser-actions/{card['id']}/approve", json={}, headers=owner.headers).status_code == 409
@@ -469,6 +542,20 @@ def test_a_model_that_can_not_see_gets_no_picture():
     assert made.sent == []
 
 
+def test_stop_reaches_the_request(monkeypatch):
+    """What _stream does with it is in test_llm_backend.py: it closes the connection, which ends Ollama's work."""
+    made, stop = backend(["{}"]), StopSignal()
+
+    def stream(payload, model, given=None):
+        assert given is stop
+        raise LLMError("closed")
+        yield
+
+    monkeypatch.setattr(made, "_stream", stream)
+    with pytest.raises(LLMError, match="closed"):
+        made.look("UElD", "What?", "m", stop, 8192)
+
+
 def test_stop_ends_the_look():
     stop = StopSignal()
     browser = Browser(Vm(SEEN), [])
@@ -496,15 +583,15 @@ def local_only():
 
 @needs_node
 @pytest.mark.parametrize("details, button, words", [
-    ({**ASK}, "Click it", ["Click here?", "a drawing"]), ({**ASK, "act": "double"}, "Click it", ["Double-click here?"]), ({**ASK, "act": "type", "text": "Hi \u202e<b>"}, "Type it", ["type this?", "Hi "]),
-    ({**ASK, "act": "key", "key": "Enter", "label": "Message"}, "Press it", ["Press this key?", "Key: Enter", "It goes to: Message"]), ({**ASK, "where": "window", "label": "Event Tester"}, "Click it", ["outside of the web page", "Event Tester"]),
+    ({**ASK, "href": "https://x.com/delete", "seen": "Delete it"}, "Click it", ["Click here?", "a drawing", "Leads to: https://x.com/delete", "it says: Delete it"]), ({**ASK, "how": "double"}, "Click it", ["Double-click here?"]), ({**ASK, "how": "type", "text": "Hi \u202e<b>"}, "Type it", ["type this?", "Hi "]),
+    ({**ASK, "how": "key", "key": "Enter", "label": "Message"}, "Press it", ["Press this key?", "Key: Enter", "It goes to: Message"]), ({**ASK, "where": "window", "label": "Event Tester"}, "Click it", ["outside of the web page", "Event Tester"]),
 ])  # fmt: skip
 def test_the_card_shows_the_place(web, details, button, words):  # noqa: F811
     show_card(web, "screen", details)
     text = web.run("place.textContent")
     assert all(word in text for word in words) and "\u202e" not in text and "Look at the Desktop panel" in text
     assert web.run("place.querySelectorAll('*').filter(e => e.tag === 'img').map(e => e.src)") == ["data:image/png;base64,UElD"]
-    web.run("(globalThis.reply = { id: 5, kind: 'screen', status: 'done', result: { summary: 'It was clicked.', go_on: false }, details: { host: 'x.com', act: 'click' } }, 1)")
+    web.run("(globalThis.reply = { id: 5, kind: 'screen', status: 'done', result: { summary: 'It was clicked.', go_on: false }, details: { host: 'x.com', how: 'click' } }, 1)")
     press(web, button)
     web.run("new Promise(r => setTimeout(r, 50))")
     assert web.run("sent") == [["/browser-actions/5/approve", "{}"]] and "It was clicked." in web.run("place.textContent")

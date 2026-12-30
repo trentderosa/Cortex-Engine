@@ -1263,7 +1263,8 @@ def _public_browser_action(action: dict) -> dict:
     elif action["kind"] == "draft":
         shown["fields"] = [{key: field[key] for key in ("label", "text", "filled")} for field in details["fields"]]
     elif action["kind"] == "screen":
-        shown.update({key: details[key] for key in ("act", "where", "label", "x", "y", "text", "key", "picture") if key in details})
+        shown.update({key: details[key] for key in ("how", "where", "label", "x", "y", "text", "key", "picture") if key in details})
+        shown.update(href=str(details.get("href") or "")[:300], seen=details.get("seen") or "")
     return {**{key: action[key] for key in ("id", "conversation_id", "kind", "status", "result")}, "details": shown}
 
 

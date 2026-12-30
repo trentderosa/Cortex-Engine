@@ -44,6 +44,13 @@ PAGES = {
  "/editor": "<title>Editor</title><body style='margin:0'><p style='position:absolute;top:700px'>words</p><canvas id=c width=600 height=300 style='background:#ffd'></canvas><textarea id=t style='position:fixed;left:-900px'></textarea><script>" + TELL + "c.onclick = () => t.focus(); t.oninput = () => tell('typed ' + t.value); t.onkeydown = e => tell('key ' + e.key)</script>",
  "/framed": "<title>Framed</title><body style='margin:0'><p style='position:absolute;top:700px'>words</p><iframe src='http://localhost:8098/inner' style='border:0;position:absolute;left:50px;top:50px' width=500 height=200></iframe>",
  "/inner": "<body style='margin:0;background:#cfc'><input id=i style='width:300px;height:60px' oninput=\"tell('inner ' + i.value)\"><script>" + TELL + "</script>",
+ "/wrapped": "<title>Wrapped</title><body style='margin:0'><div role=button aria-expanded=false aria-label=Menu style='width:500px;height:200px'><iframe src='http://localhost:8098/pay' style='border:0' width=500 height=200></iframe></div>words",
+ "/pay": "<body style='margin:0'><button style='width:500px;height:200px' onclick=\"tell('paid')\">Pay</button><script>" + TELL + "</script>",
+ "/bank": "<title>Bank</title><body style='margin:0'><iframe src='http://localhost:8098/secret' width=500 height=200></iframe>words",
+ "/secret": "<input type=password>",
+ "/revealed": "<title>Settings</title>" + "words " * 900 + "<input type=text autocomplete=new-password value=hunter2 style='position:fixed;top:10px;left:10px'>",
+ "/whose": "<title>Whose</title><body style='margin:0'><iframe src='http://localhost:8098/duke' width=500 height=200></iframe>words",
+ "/duke": "signed in as duke@example.com",
  "/login": "<title>Sign in</title><form method=post><input name=user autocomplete=username><input type=password><button>Sign in</button></form>",
  "/change": "<title>Settings</title>" + "words " * 900 + "<input type=password style='position:fixed;top:10px;left:10px'>",
  "/me": "<title>Mine</title><body style='margin:0;background:#0f0;color:#00f;font:30px sans-serif'><p id=a style='position:absolute;left:100px;top:50px;margin:0'>I am duke@example.com</p><p id=b style='position:absolute;left:100px;top:150px;margin:0'><b>du</b><i>ke@exam</i>ple.com</p>"
@@ -67,7 +74,7 @@ def told():
     time.sleep(0.6); found = got[:]; got.clear(); return found
 def on(x, y):  # a place of the page as one of the screen
     left, top, zoom, *_ = c.view(c.tab()[0]); return {"x": round(left + x * zoom), "y": round(top + y * zoom)}
-def aim(act, x=None, y=None, **more): return c.ask({"do": "aim", "act": act, **(on(x, y) if x is not None else {}), **more})
+def aim(act, x=None, y=None, **more): return c.ask({"do": "aim", "how": act, **(on(x, y) if x is not None else {}), **more})
 def approve(answer, **more):
     shown = {key: value for key, value in answer["ask"].items() if key != "picture"}
     return c.ask({"do": "point", "host": "127.0.0.1:8098", "start": answer["start"], **shown, **more})
@@ -85,8 +92,8 @@ said["block"] = [magenta[0] % raw.width, magenta[0] // raw.width, on(400, 260)]
 answer = both("canvas", aim("click", 450, 280)); said["again"] = approve(answer); said["card"] = answer["ask"]["picture"]; said["whole"] = seen["picture"]
 both("double", aim("double", 450, 280))
 answer = aim("click", 450, 280); c.run(c.tab()[0], "() => { p.fillStyle = '#123456'; p.fillRect(320,210,40,20); }"); said["changed"] = [approve(answer), told()]
-answer = aim("click", 450, 280); said["other"] = [approve(answer, x=answer["ask"]["x"] + 1), approve(answer, start="x"), approve(answer, act="double"), told()]
-said["bar"] = short(c.ask({"do": "aim", "act": "click", "x": 500, "y": 50}))
+answer = aim("click", 450, 280); said["other"] = [approve(answer, x=answer["ask"]["x"] + 1), approve(answer, start="x"), approve(answer, how="double"), told()]
+said["bar"] = short(c.ask({"do": "aim", "how": "click", "x": 500, "y": 50}))
 both("scroll", aim("scroll", 450, 280, direction="down")); said["scrolled"] = c.run(c.tab()[0], "() => scrollY")
 both("pagedown", aim("key", key="PageDown")); both("down", aim("key", key="Down")); said["scrolled more"] = c.run(c.tab()[0], "() => scrollY")
 subprocess.run("xdotool key ctrl+plus; sleep 0.3; xdotool key ctrl+plus; sleep 1", shell=True)
@@ -97,7 +104,9 @@ go("/editor"); told(); both("editor", aim("type", 200, 100, text="Hello Duke"));
 go("/framed"); told(); both("frame", aim("type", 150, 80, text="in a frame"))
 go("/login"); said["login"] = [short(c.ask({"do": "see"})), short(aim("click", 100, 100))]
 go("/change"); said["change"] = short(c.ask({"do": "see"}))
+for name in ("wrapped", "revealed", "bank"): go("/" + name); told(); time.sleep(0.5); said[name] = [short(aim("click", 200, 100)), told()]
 c.secrets = ["Duke@example.com"]
+go("/whose"); time.sleep(0.5); said["whose"] = short(c.ask({"do": "see"}))
 go("/me"); own, need = d.Picture(), None; need, hidden = c.picture(c.tab()[0]); left, top, *_ = c.view(c.tab()[0]); said["mine"] = {}
 for name in "abef":
     x, y, w, h = c.run(c.tab()[0], "(id) => { const range = document.createRange(), el = document.getElementById(id); range.selectNodeContents(el); const b = (el.value ? el : range).getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; }", name)
@@ -108,9 +117,9 @@ said["scrub"] = c.ask({"do": "scrub", "text": "It says duke@EXAMPLE.com there"})
 go("/there"); events = open("/tmp/events", "w")  # another program, in a window over the page
 other = subprocess.Popen(["xev", "-geometry", "300x200+700+400", "-event", "button", "-event", "keyboard"], stdout=events); time.sleep(1.5)
 def heard(): time.sleep(0.5); text = open("/tmp/events").read(); return [text.count(kind) for kind in ("ButtonPress", "KeyPress")]
-answer = c.ask({"do": "aim", "act": "click", "x": 850, "y": 520}); said["window"] = [short(answer), heard(), approve(answer), heard()]
-answer = c.ask({"do": "aim", "act": "key", "key": "Down"}); said["window key"] = [short(answer), heard(), approve(answer), heard()]
-answer = c.ask({"do": "aim", "act": "click", "x": 850, "y": 520}); other.terminate(); other.wait(); time.sleep(0.5); said["window gone"] = approve(answer)
+answer = c.ask({"do": "aim", "how": "click", "x": 850, "y": 520}); said["window"] = [short(answer), heard(), approve(answer), heard()]
+answer = c.ask({"do": "aim", "how": "key", "key": "Down"}); said["window key"] = [short(answer), heard(), approve(answer), heard()]
+answer = c.ask({"do": "aim", "how": "click", "x": 850, "y": 520}); other.terminate(); other.wait(); time.sleep(0.5); said["window gone"] = approve(answer)
 c.process.terminate()
 print("RESULT" + json.dumps(said))
 """
@@ -176,7 +185,7 @@ def judge(said: dict) -> None:
     def card(name: str, label: str, came: list[str], where: str = "page") -> bool:
         """It was only described, and done after the approval."""
         first, before, *after = said[name]
-        return first.get("ask", {}).get("where") == where and label in first["ask"]["label"] and before == [] and after == [{"done": True}, came]
+        return first.get("ask", {}).get("where") == where and label in first["ask"]["label"] and before == [] and after[0] == {"done": True} and sorted(after[1]) == sorted(came)
 
     drawn = "a place in a picture that the page draws itself"
     check("a picture of the whole screen", said["see"] == [1440, 900, "Draw"], said["see"])
@@ -196,6 +205,10 @@ def judge(said: dict) -> None:
     check("Enter, and an arrow key in a field, wait", card("enter", "", ["key Enter", "typed Hello Duke\n"]) and card("arrow", "", ["key ArrowLeft"]), [said["enter"][1:], said["arrow"][1:]])
     check("typing into an embedded page", card("frame", "an embedded page from localhost", ["inner in a frame"]), said["frame"][1:])
     check("no picture of a sign-in page or a password field", all(a.get("need") == "login" for a in said["login"]) and "password field" in said["change"].get("refused", ""), [said["login"], said["change"]])
+    first, before = said["wrapped"]
+    check("a button around an embedded page is not used at once", "embedded page from localhost" in first.get("ask", {}).get("label", "") and before == [], said["wrapped"])
+    check("also a password that is shown as text, or in an embedded page", all("password field" in said[k][0].get("refused", "") for k in ("revealed", "bank")), [said["revealed"], said["bank"]])
+    check("also a login in an embedded page", "shows a login" in said["whose"].get("refused", ""), said["whose"])
     check("a login that the page shows is black on the picture", said["mine"] == {"a": 40, "b": 40, "e": 40, "f": 0}, said["mine"])
     check("also in the window's title", said["title"] == [True, True, "00ff00"], said["title"])
     check("and taken out of what was read from it", said["scrub"] == {"text": "It says (hidden) there"}, said["scrub"])
