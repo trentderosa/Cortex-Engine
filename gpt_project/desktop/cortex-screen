@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+"""One picture of this desktop's screen, for cortex-driver: a line of JSON, then the pixels as blue, green, red, unused.
+
+cortex-screen [x y]   with x and y the line also says which windows lie on top of each other at that point
+
+It only looks. A program of its own, because Xlib ends the whole program at an error, and that must not be the one that holds Chromium.
+"""
+import json
+import sys
+from ctypes import CDLL, POINTER, Structure, byref, c_char_p, c_int, c_long, c_uint, c_ulong, c_void_p, string_at
+
+
+class Image(Structure):
+    _fields_ = [("width", c_int), ("height", c_int), ("xoffset", c_int), ("format", c_int), ("data", c_void_p), ("byte_order", c_int), ("unit", c_int),
+                ("bit_order", c_int), ("pad", c_int), ("depth", c_int), ("bytes_per_line", c_int), ("bits_per_pixel", c_int)]  # fmt: skip
+
+
+x11 = CDLL("libX11.so.6")
+x11.XOpenDisplay.restype, x11.XOpenDisplay.argtypes = c_void_p, [c_char_p]
+x11.XDefaultRootWindow.restype, x11.XDefaultRootWindow.argtypes = c_ulong, [c_void_p]
+x11.XGetImage.restype, x11.XGetImage.argtypes = POINTER(Image), [c_void_p, c_ulong, c_int, c_int, c_uint, c_uint, c_ulong, c_int]
+x11.XGetGeometry.argtypes = [c_void_p, c_ulong, POINTER(c_ulong), POINTER(c_int), POINTER(c_int), POINTER(c_uint), POINTER(c_uint), POINTER(c_uint), POINTER(c_uint)]
+x11.XTranslateCoordinates.argtypes = [c_void_p, c_ulong, c_ulong, c_int, c_int, POINTER(c_int), POINTER(c_int), POINTER(c_ulong)]
+x11.XGetInputFocus.argtypes = [c_void_p, POINTER(c_ulong), POINTER(c_int)]
+x11.XQueryTree.argtypes = [c_void_p, c_ulong, POINTER(c_ulong), POINTER(c_ulong), POINTER(POINTER(c_ulong)), POINTER(c_uint)]
+x11.XFetchName.argtypes = [c_void_p, c_ulong, POINTER(c_char_p)]
+x11.XGrabServer.argtypes = x11.XUngrabServer.argtypes = [c_void_p]
+
+display = x11.XOpenDisplay(None)
+if not display:
+    sys.exit("no screen")
+root = x11.XDefaultRootWindow(display)
+
+
+def place(window):
+    """[number, left, top, width, height, name]"""
+    numbers, sizes, top, inside = [c_int(), c_int()], [c_uint() for _ in range(4)], c_ulong(), c_ulong()
+    x11.XGetGeometry(display, window, byref(top), byref(numbers[0]), byref(numbers[1]), *(byref(size) for size in sizes))
+    x11.XTranslateCoordinates(display, window, root, 0, 0, byref(numbers[0]), byref(numbers[1]), byref(inside))
+    name = c_char_p()
+    x11.XFetchName(display, window, byref(name))
+    return [window, numbers[0].value, numbers[1].value, sizes[0].value, sizes[1].value, (name.value or b"").decode("utf-8", "replace")[:80]]
+
+
+def at(x, y):
+    """From the outermost window at this point to the innermost one."""
+    found, window = [], root
+    while len(found) < 20:
+        inside, dx, dy = c_ulong(), c_int(), c_int()
+        x11.XTranslateCoordinates(display, root, window, x, y, byref(dx), byref(dy), byref(inside))
+        if not inside.value:
+            break
+        window = inside.value
+        found.append(place(window))
+    return found
+
+
+def focus():
+    """The window that gets the keys, and those around it."""
+    window, how, found = c_ulong(), c_int(), []
+    x11.XGetInputFocus(display, byref(window), byref(how))
+    now = window.value
+    while now > 1 and now != root and len(found) < 20:  # 0 and 1: none, or the one under the mouse
+        found.append(place(now))
+        top, parent, children, count = c_ulong(), c_ulong(), POINTER(c_ulong)(), c_uint()
+        if not x11.XQueryTree(display, now, byref(top), byref(parent), byref(children), byref(count)):
+            break
+        now = parent.value
+    return found
+
+
+x11.XGrabServer(display)  # so that the windows and the picture belong together
+_, _, _, width, height, _ = place(root)
+image = x11.XGetImage(display, root, 0, 0, width, height, ~0 & 0xFFFFFFFF, 2)
+info = {"width": width, "height": height, "focus": focus(), "at": at(int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) == 3 else []}
+x11.XUngrabServer(display)
+if not image or image.contents.bits_per_pixel != 32 or image.contents.bytes_per_line != 4 * width:
+    sys.exit("no picture")
+sys.stdout.buffer.write(json.dumps(info).encode() + b"\n" + string_at(image.contents.data, 4 * width * height))

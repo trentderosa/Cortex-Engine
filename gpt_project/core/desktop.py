@@ -19,7 +19,7 @@ from .sandbox import SandboxError, _cli_env, _readable, find_container_cli
 from .stop_signal import Stopped, StopSignal
 
 FILES = Path(__file__).resolve().parents[1] / "desktop"
-IMAGE_FILES = ("Dockerfile", "browser_rules.py", "cortex-browser", "cortex-driver", "cortex-paste", "cortex-start", "cortex-view", "menu.xml", "policies.json", "tint2rc")
+IMAGE_FILES = ("Dockerfile", "browser_rules.py", "cortex-browser", "cortex-driver", "cortex-paste", "cortex-screen", "cortex-start", "cortex-view", "menu.xml", "policies.json", "tint2rc")
 BASE_IMAGE = "docker.io/library/debian:trixie-slim"
 NAME = "cortex-desktop-"  # every container and volume of ours; nothing else is ever touched
 LABEL = "cortex-desktop"  # not the sandboxes' label, so that their clean-up never sees the profile

@@ -162,13 +162,18 @@ def chromium(driver, monkeypatch):
     made.born = "start-1"
     made.secrets, made.write = [], 0  # write: the pipe
     made.one, made.turn, made.run_now, made.ended, made.reading = driver.threading.Lock(), driver.threading.Lock(), None, [], None
-    made.typing = ""
+    made.typing, made.there, made.icons = "", 5, []
     made.calls, made.now, made.spot = [], None, {"x": 1, "y": 2, "free": True}
     made.page = {"url": "https://canvas.jmu.edu/", "title": "Dashboard", "text": "Hi", "items": [], "moreItems": 0, "passwords": 0, "fields": 0, "frames": [], "captcha": False, "length": 5000}
 
     def call(method, session=None, seconds=10, **params):
         made.calls.append((method, params))
         script = params.get("functionDeclaration", "")
+        if method == "DOM.getNodeForLocation":  # what a click there really reaches
+            made.looked_at = params["x"], params["y"]
+            return {"backendNodeId": made.there}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": 5, "pseudoElements": made.icons}}
         if params.get("returnByValue") and ".data" in params.get("expression", ""):
             return {"result": {"value": json.loads(json.dumps(made.page))}}
         if script == driver.TYPE:
@@ -188,6 +193,8 @@ def chromium(driver, monkeypatch):
         if script == driver.LOGIN:
             made.calls.append(("LOGIN", args))
             return made.logins.pop(0) if len(made.logins) > 1 else made.logins[0]
+        if "scrollX" in script:
+            return [0, 2000.5]
         return made.page["url"].split("/")[2] if "location.host" in script and "href" not in script else [made.page["url"], "x"]
 
     made.run = run
@@ -246,6 +253,16 @@ def test_a_menu_is_clicked_only_if_nothing_covers_it(chromium, free, clicks):
     assert len(did(chromium, "Input.dispatchMouseEvent")) == clicks
 
 
+@pytest.mark.parametrize("icons, clicks", [([], 0), ([{"backendNodeId": 7}], 0), ([{"backendNodeId": 6}], 3)])
+def test_a_menu_that_hides_something_is_not_clicked(chromium, icons, clicks):
+    """A closed shadow root can hold another website's page, which the scripts can't see. An icon that the style draws is nothing of its own."""
+    menu = {"tag": "button", "kind": "opens", "label": "Courses", "href": ""}
+    chromium.page["items"], chromium.now, chromium.there, chromium.icons = [menu], menu, 6, icons
+    chromium.answer({"do": "look"})
+    assert ("refused" in chromium.answer({"do": "click", "id": 1})) is (clicks == 0) and len(did(chromium, "Input.dispatchMouseEvent")) == clicks
+    assert chromium.looked_at == (1, 2002), "Chromium counts from the start of the page"
+
+
 def test_a_sign_in_page_is_not_passed_on(chromium):
     chromium.page.update(url="https://mylogin.jmu.edu/", title="MyLogin", text="secret")
     chromium.logins = [form(host="mylogin.jmu.edu")]
@@ -262,6 +279,20 @@ def test_a_page_of_the_home_network_is_not_read(chromium, url):
 @pytest.mark.parametrize("url", ["http://10.0.0.1/", "file:///etc/passwd", "https://canvas.jmu.edu/logout"])
 def test_the_vm_refuses_addresses_too(chromium, url):
     assert "refused" in chromium.answer({"do": "open", "url": url}) and not did(chromium, "Page.navigate")
+
+
+@pytest.mark.parametrize("cut_off, opened", [(1, True), (9, False)])
+def test_a_page_is_opened_again_if_the_network_was_not_ready(chromium, cut_off, opened):
+    real, tries = chromium.call, []
+
+    def call(method, *args, **params):
+        if method == "Page.navigate":
+            tries.append(1)
+            return {"errorText": "net::ERR_NETWORK_CHANGED"} if len(tries) <= cut_off else {}
+        return real(method, *args, **params)
+
+    chromium.call = call
+    assert ("url" in chromium.answer({"do": "open", "url": "https://example.com"})) is opened and len(tries) == (2 if opened else 3)
 
 
 def test_downloads_are_off_while_the_agent_reads(chromium):

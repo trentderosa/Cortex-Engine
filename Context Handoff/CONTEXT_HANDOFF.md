@@ -1069,7 +1069,7 @@ Other programs that use the same Ollama make every step wait for theirs.
 
 **Checked:** `tests/test_local_workers.py`, `tests/test_page_local_projects.py`, and with the real model, sandbox and GitHub: `scripts/live_workers_check.py`. On 2026-12-30 a question stayed in the single loop, Stop ended the Planner and nobody came after it, and a feature went through Planner, Coder and Tester to a clean review in about 3 minutes, with one model loaded at a time. **The merge at the end is not verified live yet:** GitHub Actions did not start any job that day, and the gate refused to merge without checks, as it should.
 
-## 0.37 Dictate: speech to text on this Mac (2026-12-30, branch `feat/local-dictation`)
+## 0.37 Dictate: speech to text on this Mac (2026-12-30, PR #41, merged)
 
 Asked for by Trent: a microphone button in the message box, in Cortex and Cortex Code, free and offline. `LOCAL_ONLY=true` only.
 
@@ -1084,6 +1084,28 @@ Asked for by Trent: a microphone button in the message box, in Cortex and Cortex
 - **Limits:** English only. macOS asks once whether the browser may use the microphone.
 - **Checked:** `tests/test_dictation.py`, `tests/test_page_dictation.py` (the tests of the decoder are skipped where `requirements-local.txt` is not installed, as in CI), and `scripts/live_dictation_check.py`: the real model, and the page in Chrome with a
   spoken file as its microphone. There the model also runs once in a process that macOS allows no network at all.
+
+## 0.38 The agent on the desktop's screen (2026-12-30, branch `feat/visual-computer-use`)
+
+Asked for by Trent: visual computer use inside the isolated Linux desktop, next to the fast browser tools. `LOCAL_ONLY=true` only; it adds no route, and the hosted ones for the desktop and the cards stay `403`.
+
+- **Tools** (only in browser turns): `screen_look(question)`, `screen_click`, `screen_double_click`, `screen_scroll`, `screen_type(x, y, text)`, `screen_key`. The prompt says to use the `browser_` tools first and the screen only for drawings, maps,
+  items without a number and windows outside of the page.
+- **Seeing:** `desktop/cortex-screen` (new, reads the X screen through libX11, in a process of its own) -> `cortex-driver` checks and blackens -> PNG -> `OllamaBackend.look`: a request of its own to the chat's model, with nothing of the chat and a fixed
+  JSON answer. The same model and window as the agent, so nothing is loaded again. The answer is taken through the VM once more (`scrub`), which takes out logins, and is wrapped as untrusted. A model without the `vision` capability gets no picture, and the
+  user is told which installed ones can see. Measured on a 1440 x 900 page: `qwen4:35b-a3b` and `gemma4:31b` hit the middle of all buttons within 3 pixels; about 2 to 4 s and 10 s a look.
+- **Doing:** `aim` in the driver looks up the element at the point (also in shadow roots and frames of the same website). What `check_click` allows is done at once, a link by its address, a menu only if Chromium itself says that nothing else lies at the point. Everything else becomes a card of the kind `screen` in
+  `local_browser_actions`, with a 340 x 160 picture and a red cross. After the click on the card, `point` compares start, host, element, label, address of a link, window and the exact pixels of what the card showed (for a key the whole page or window), uses the card up, and only then acts: in the page through Chromium,
+  so it can't hit the browser's own bar, and in other windows with xdotool. Fields for text go to `browser_type`; login and file fields, downloads and the browser's own bar are refused.
+- **No pictures** of a sign-in page, a visible password field (also one whose password is shown as text, and in every frame and window), a file or a page of Chromium itself, or while another tab or window gives no answer. An embedded page of another website
+  that shows a filled-in login is refused too. Not seen by this check: a password field in a closed shadow root, which shows as dots unless the page shows it as text. Known logins are found in the page's text and fields, also if spread over elements; if one is in the title or address, everything around the page is black too.
+- **Limits:** a place that keeps changing (a video, a game) can't be approved, because it never looks the same; for keys that is the whole page. A click on an embedded page always needs a card. Each click on a drawing needs its own card. No dragging and no key combinations. The card's
+  picture stays in the local database until the chat is deleted.
+- **Also fixed:** `browser_click` does not click a button that holds an embedded page any more, also one hidden in a closed shadow root, and a page that is opened in the first seconds after the desktop's start is tried again (`ERR_NETWORK_CHANGED`; it was there before this change).
+- **The desktop is built again once** (a few minutes, logins kept) at its next start after this update.
+- **Checked:** `tests/test_screen.py`; `scripts/live_screen_check.py`, both halves passed: 32 checks with pages of its own in the real VM, and through the app with `qwen4:35b-a3b`, which read a number that a public page only draws, made a card for a click on
+  it, and clicked once after the approval. `scripts/live_browser_check.py --no-model` again, because the driver changed.
+- **Tests:** all tests share one client; `tests/conftest.py` now signs it out after each test, because a test that ran after `test_page_desktop.py` could fail with a 401.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -1145,6 +1167,7 @@ Asked for by Trent: a microphone button in the message box, in Cortex and Cortex
 
 ## Changelog (newest first)
 
+- **2026-12-30 (av)**: The agent can look at the desktop's screen and use the mouse and keyboard in the VM; what is not surely only reading waits for a card with a picture. Suite **3,225 passed**, on SQLite and on Postgres 16. PR #42. See section 0.38.
 - **2026-12-30 (au)**: Dictate: a microphone button in Local Cortex, speech to text on this Mac. Suite **3,114 passed**, on SQLite and on Postgres 16. PR #41. See section 0.37.
 - **2026-12-30 (at)**: Pre-Audit and sequential workers (Planner, Coder, Tester, Reviewer) with a fresh context each, and the Execution mode. Suite **3,052 passed**, on SQLite and on Postgres 16. PR #40. GitHub Actions started no job that day (support ticket filed), so on Trent's order #39 was merged with `--admin` after both suites passed locally (Postgres 16.16 in a local container) and so was #40. **When Actions works again:** check that CI on `main` is green, and run `scripts/live_workers_check.py` through its merge. See section 0.36.
 - **2026-12-30 (as)**: Three small fixes in the sidebar: quick clicks on two chats, the mode of a message, the Retry line of projects. Suite **2,900 passed**, on SQLite and on Postgres 16. PR #39, merged. See section 0.35.

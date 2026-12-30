@@ -99,6 +99,13 @@ def api_client():
 
 
 @pytest.fixture(autouse=True)
+def _signed_out(api_client):
+    """All tests share its cookies too, so one that signs in must not leave the next one signed in, whatever the order."""
+    yield
+    api_client.cookies.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_rate_limiters():
     """All tests share one TestClient IP, so per-minute auth/chat limits would trip across tests.
 

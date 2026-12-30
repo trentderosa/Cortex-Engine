@@ -270,7 +270,7 @@ def test_the_agent_has_no_way_to_approve():
     from gpt_project.core import local_agent, local_browser
 
     source = inspect.getsource(local_browser.Browser).replace(inspect.getsource(local_browser.Browser._sign_in_alone), "") + inspect.getsource(local_agent)
-    assert not any(word in source for word in ('"act"', '"draft", "host": details', '"fill"', "perform(", " fill_login(", ".secret(", "stop_auto", "auto_sign_in"))
+    assert not any(word in source for word in ('"act"', '"point"', '"draft", "host": details', '"fill"', "perform(", " fill_login(", ".secret(", "stop_auto", "auto_sign_in"))
     assert "browser" not in inspect.getsource(api.Autopilot).lower() and "pilot" not in inspect.signature(local_browser.perform).parameters
 
 
