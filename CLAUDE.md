@@ -62,6 +62,8 @@ turns on an external API or web search.
   Full Autonomy is shown, except what is already in a chat: its earlier cards stay and still need a click. The page sends `code: false`, and the server then leaves the folder closed. The desktop and the Vault are in both. The hosted page has no modes and never shows what belongs to them.
 - **Workers (Trent, 2026-12-30)**, in Cortex Code only: large tasks go to a Planner, a Coder, a Tester and a Reviewer, one after the other and never two at a time, each with a context of its own and only its own tools. All rules above
   hold for each of them. Tests count as passed by their exit code, never by what a worker says, and it goes only as far as the user asked (`core/local_workers.py`).
+- **Dictate (Trent, 2026-12-30)**, in Local Cortex only: speech becomes text on this Mac (`core/speech.py`, Whisper on the CPU). The recording stays in memory, is never a file or a log line, and goes to no other
+  service, also not when Dictate is not set up. Only `scripts/setup_dictation.py`, which the user runs, downloads the model. The text goes into the message box, and only the user sends it.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is

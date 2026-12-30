@@ -85,6 +85,7 @@ from .core.search_tool import (
     CompositeWebSearchTool,
     build_search_tool,
 )
+from .core.speech import FORMATS, MAX_BYTES, MAX_SECONDS, BadAudio, Dictation, SpeechError, TooLong
 from .core.sources_only import (
     MAX_INSTRUCTIONS_CHARS,
     SOURCES_ONLY_PROMPT,
@@ -157,6 +158,7 @@ if _ddg_only:
         "Set BRAVE_SEARCH_API_KEY or TAVILY_API_KEY in the environment."
     )
 chat_service = ChatService(llm=llm, chunks=chunks, web_search_tool=search_tool)
+dictation = Dictation()
 embedded_scheduler: BackgroundScheduler | None = None
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
@@ -969,6 +971,17 @@ def _check_local_request(request: HTTPConnection) -> None:
         raise HTTPException(status_code=403, detail="Project folders can only be used from this computer, at http://127.0.0.1.")
 
 
+def _check_dictation(request: Request) -> None:
+    if not LLM_SETTINGS.local_only:
+        raise HTTPException(status_code=403, detail="Dictate is only available when Cortex Engine runs on your own computer (LOCAL_ONLY=true).")
+    try:
+        _check_local_request(request)
+        if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):  # a GET has no origin
+            raise HTTPException(status_code=403)
+    except HTTPException:
+        raise HTTPException(status_code=403, detail="Dictate can only be used from this computer, at http://127.0.0.1.") from None
+
+
 _local_stores: dict[int, LocalStore] = {}
 
 
@@ -1475,7 +1488,8 @@ async def request_context_middleware(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "geolocation=(self), microphone=(), camera=()"
+    microphone = "(self)" if LLM_SETTINGS.local_only else "()"  # for Dictate, which only Local Cortex has
+    response.headers["Permissions-Policy"] = f"geolocation=(self), microphone={microphone}, camera=()"
     response.headers["Cache-Control"] = "no-store"
     logger.info(
         "request_complete request_id=%s method=%s path=%s status=%s duration_ms=%s",
@@ -2093,6 +2107,35 @@ async def upload_file(
         extracted_preview=extracted[:240],
         workspace_id=resolved_workspace_id,
     )
+
+
+@app.get("/api/local/transcribe", dependencies=[Depends(_check_dictation)])
+def dictation_ready() -> dict:
+    """Asked before the page records. The model is loaded while the user speaks."""
+    problem = dictation.problem()
+    if problem is None:
+        threading.Thread(target=dictation.warm_up, daemon=True).start()
+    return {"ready": problem is None, "problem": problem, "max_seconds": MAX_SECONDS}
+
+
+@app.post("/api/local/transcribe", dependencies=[Depends(_check_dictation)])
+async def transcribe(request: Request) -> dict:
+    """Speech to text on this computer. The recording is the request's body, so it stays in memory and never becomes a file."""
+    content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if content_type not in FORMATS:
+        raise HTTPException(status_code=415, detail="Dictate takes WebM, MP4 or WAV recordings.")
+    audio = bytearray()
+    async for part in request.stream():
+        audio += part
+        if len(audio) > MAX_BYTES:
+            raise HTTPException(status_code=413, detail=str(TooLong()))
+    if not audio:
+        raise HTTPException(status_code=400, detail="There is no sound in that recording. Please try again.")
+    try:
+        return {"text": await run_in_threadpool(dictation.transcribe, bytes(audio), content_type)}
+    except SpeechError as exc:
+        status = {BadAudio: 400, TooLong: 413}.get(type(exc), 503)
+        raise HTTPException(status_code=status, detail=str(exc)) from None
 
 
 @app.get("/conversations/{conversation_id}", response_model=ConversationResponse)
