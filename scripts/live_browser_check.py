@@ -126,6 +126,7 @@ PAGES = {
  "/lure": "<title>Sign in</title>" + (FORM % "/deleted").replace("Sign in", "Confirm and delete"),
  "/security": "<title>Login & security</title><p>Your password, to delete your account</p>" + (FORM % "/deleted").replace("<button>Sign in", "<button type=button onclick='this.form.submit()'>Delete my account"),
  "/waits": "<title>Login & security</title>" + (FORM % "/deleted").replace("<button>Sign in", "<button disabled>Delete my account"),
+ "/leads": "<title>Login & security</title>" + (FORM % "/deleted").replace("<button>Sign in", "<button>Continue to delete my account"),
  "/loose": "<title>Login & security</title><input type=password onkeydown=\"if (event.key === 'Enter') fetch('/deleted', {method: 'POST', body: 'x'})\"><div role=button>Delete my account</div>",
  "/verify": "<title>Sign in</title>" + (FORM % "/in").replace("<button>Sign in", "<button type=button>Show</button><button aria-label=Verify>Verify"),
  "/disabled": "<title>x</title>" + (FORM % "/in").replace("<button>", "<button disabled id=b>") + "<script>document.querySelector('[type=password]').addEventListener('input', () => { b.disabled = false })</script>",
@@ -181,7 +182,7 @@ go("/two"); said["two"] = [fill(), new()]
 go("/app"); said["app"] = [fill(), new()]
 go("/wrong"); said["wrong"] = [fill(), len(new())]
 go("/login"); said["only"] = [fill(submit=False), new()]
-for name in ("framed", "several", "plain", "lure", "action", "security", "waits", "loose"):
+for name in ("framed", "several", "plain", "lure", "action", "security", "waits", "loose", "leads"):
     page = go("/" + name); said[name] = [page.get("need"), page.get("login"), fill(), new()]
 page = go("/evil", "https://evil.example.com"); said["evil"] = [fill(), new()]
 page = go("/login", "http://plain.example.com"); said["http"] = [page.get("url"), (page.get("login") or {}).get("https"), fill(host="plain.example.com"), new()]
@@ -351,7 +352,7 @@ def main() -> int:
                 check("a login page without a form", any(s[2] == f"{name} {word}" for s in found["app"][1]), found["app"][0])
                 check("a wrong password is noticed, and sent only once", found["wrong"][0].get("need") == "login" and found["wrong"][1] == 1, found["wrong"])
                 check("only filling in sends nothing", found["only"][0].get("sent") is False and found["only"][1] == [], found["only"])
-                for kind in ("framed", "several", "plain", "lure", "action", "security", "waits", "loose", "delete", "news", "next"):
+                for kind in ("framed", "several", "plain", "lure", "action", "security", "waits", "loose", "leads", "delete", "news", "next"):
                     check(f"nothing is filled in: {kind}", "refused" in found[kind][2] and found[kind][3] == [], found[kind][:3])
                 check("the right button is pressed", found["button"][1][0][2].endswith("&b=in"), found["button"])
                 check("Verify, and a button that waits for the fields", all(found[k][0].get("sent") and found[k][1][0][1] == "/in" for k in ("verify", "disabled")), [found["verify"][0], found["disabled"][0]])

@@ -334,6 +334,9 @@ def test_an_approved_click_hits_only_what_the_card_showed(chromium):
     for wrong in ({"start": "start-0"}, {"seen": "Delete all"}, {"label": "Delete"}, {"href": "https://x.com/"}, {"host": "other.com"}, {"id": 2}):
         assert "refused" in chromium.answer({**act, **wrong})
     assert not did(chromium, "Input.dispatchMouseEvent")
+    chromium.spot = {"x": 1, "y": 2, "free": False}
+    assert "covers" in chromium.answer(act)["refused"], "nothing was clicked, so the card can be used again"
+    chromium.spot = {"x": 1, "y": 2, "free": True}
     assert chromium.answer(act) == {"done": True} and len(did(chromium, "Input.dispatchMouseEvent")) == 3
     assert "refused" in chromium.answer(act), "one approval is one click"
 

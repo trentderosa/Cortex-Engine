@@ -208,7 +208,7 @@ LOGIN = r"""(host, values, submit, called) => {
   const button = sends.find(named) || (called ? sends.find(goesOn) : null);
   // Without such a button Enter has to do it. Then nothing around the fields may say that it does something else.
   const others = [...(form || document).querySelectorAll("button, input[type=submit], input[type=image], input[type=button], [role=button]")];
-  const signs = !!button || called && !others.some(el => form ? !named(el) && says(el).some(s => !/^\W*(show|hide|next|continue|submit|go|enter|verify)\b/i.test(s)) : says(el).some(s => /\b(delet|remov|deactivat|pay|purchas|buy|transfer|send|confirm)/i.test(s)));
+  const signs = !!button || called && !others.some(el => form ? says(el).length && !named(el) && !goesOn(el) && !says(el).every(s => /^\W*(show|hide)( (my |the )?password)?\W*$/i.test(s)) : says(el).some(s => /\b(delet|remov|deactivat|pay|purchas|buy|transfer|send|confirm)/i.test(s)));
   const isHttps = (el, name) => !el?.hasAttribute(name) || new URL(el.getAttribute(name) || location.href, document.baseURI).protocol === "https:";
   let safe = true;
   try { safe = isHttps(form, "action") && isHttps(button, "formaction"); } catch (_) { safe = false; }
@@ -569,9 +569,8 @@ class Chromium:
         if any(found[key] != request[key] for key in ("label", "href", "seen")):
             raise rules.Refused(CHANGED)
         self.same_host(session, request)
-        self.snapshot = None  # one approval is one click, whatever happens now
         try:
-            self.press(session, kept, place)
+            self.press(session, kept, place, once=True)
         except Gone:
             return {"partly": "The page did not answer to the click. It may have been done."}
         try:
@@ -580,11 +579,13 @@ class Chromium:
             pass  # it was clicked, whatever the page does now
         return {"done": True}
 
-    def press(self, session, kept, place):
+    def press(self, session, kept, place, once=False):
         spot = self.call("Runtime.callFunctionOn", session, objectId=kept, arguments=[{"value": place}], returnByValue=True, functionDeclaration=PLACE)["result"].get("value")
         if not spot or not spot["free"]:
             raise rules.Refused("Something else covers this item, so it was not clicked.")
         self.check()
+        if once:
+            self.snapshot = None  # one approval is one click, whatever happens now
         for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
             self.call("Input.dispatchMouseEvent", session, type=kind, x=spot["x"], y=spot["y"], **({} if kind == "mouseMoved" else {"button": "left", "clickCount": 1}))
         self.stop.wait(0.3)
