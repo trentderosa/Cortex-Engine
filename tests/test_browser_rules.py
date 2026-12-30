@@ -162,13 +162,17 @@ def chromium(driver, monkeypatch):
     made.born = "start-1"
     made.secrets, made.write = [], 0  # write: the pipe
     made.one, made.turn, made.run_now, made.ended, made.reading = driver.threading.Lock(), driver.threading.Lock(), None, [], None
-    made.typing = ""
+    made.typing, made.there, made.node = "", 5, {}
     made.calls, made.now, made.spot = [], None, {"x": 1, "y": 2, "free": True}
     made.page = {"url": "https://canvas.jmu.edu/", "title": "Dashboard", "text": "Hi", "items": [], "moreItems": 0, "passwords": 0, "fields": 0, "frames": [], "captcha": False, "length": 5000}
 
     def call(method, session=None, seconds=10, **params):
         made.calls.append((method, params))
         script = params.get("functionDeclaration", "")
+        if method == "DOM.getNodeForLocation":  # what a click there really reaches
+            return {"backendNodeId": made.there}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": params.get("backendNodeId", 5), **made.node}}
         if params.get("returnByValue") and ".data" in params.get("expression", ""):
             return {"result": {"value": json.loads(json.dumps(made.page))}}
         if script == driver.TYPE:
@@ -244,6 +248,15 @@ def test_a_menu_is_clicked_only_if_nothing_covers_it(chromium, free, clicks):
     chromium.answer({"do": "look"})
     assert ("refused" in chromium.answer({"do": "click", "id": 1})) is not free
     assert len(did(chromium, "Input.dispatchMouseEvent")) == clicks
+
+
+@pytest.mark.parametrize("node, clicks", [({}, 0), ({"pseudoType": "before"}, 3)])
+def test_a_menu_that_hides_something_is_not_clicked(chromium, node, clicks):
+    """A closed shadow root can hold another website's page, which the scripts can't see. An icon that the style draws is nothing of its own."""
+    menu = {"tag": "button", "kind": "opens", "label": "Courses", "href": ""}
+    chromium.page["items"], chromium.now, chromium.there, chromium.node = [menu], menu, 6, node
+    chromium.answer({"do": "look"})
+    assert ("refused" in chromium.answer({"do": "click", "id": 1})) is (clicks == 0) and len(did(chromium, "Input.dispatchMouseEvent")) == clicks
 
 
 def test_a_sign_in_page_is_not_passed_on(chromium):

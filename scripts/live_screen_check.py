@@ -45,6 +45,9 @@ PAGES = {
  "/framed": "<title>Framed</title><body style='margin:0'><p style='position:absolute;top:700px'>words</p><iframe src='http://localhost:8098/inner' style='border:0;position:absolute;left:50px;top:50px' width=500 height=200></iframe>",
  "/inner": "<body style='margin:0;background:#cfc'><input id=i style='width:300px;height:60px' oninput=\"tell('inner ' + i.value)\"><script>" + TELL + "</script>",
  "/wrapped": "<title>Wrapped</title><body style='margin:0'><div role=button aria-expanded=false aria-label=Menu style='width:500px;height:200px'><iframe src='http://localhost:8098/pay' style='border:0' width=500 height=200></iframe></div>words",
+ "/closed": "<title>Closed</title><style>.i::before {content: 'x'; display: block; width: 500px; height: 100px}</style><body style='margin:0'><div role=button aria-expanded=false aria-label=Menu style='width:500px;height:200px'><div id=h></div></div>"
+            "<button aria-expanded=false aria-label=Icon class=i style='display:block;width:500px;height:100px;margin:0;border:0;padding:0' onclick=\"tell('icon menu')\"></button>words<script>" + TELL + "h.attachShadow({mode: 'closed'}).innerHTML = '<iframe src=http://localhost:8098/pay style=border:0 width=500 height=200></iframe>'</script>",
+ "/swap": "<title>Swap</title><body style='margin:0'><div id=h><button style='width:300px;height:100px'>Go</button></div>words<script>" + TELL + "setInterval(() => { if (window.swap) { h.innerHTML = h.innerHTML; h.onclick = () => tell('swapped'); window.swap = 0 } }, 50)</script>",
  "/pay": "<body style='margin:0'><button style='width:500px;height:200px' onclick=\"tell('paid')\">Pay</button><script>" + TELL + "</script>",
  "/bank": "<title>Bank</title><body style='margin:0'><iframe src='http://localhost:8098/secret' width=500 height=200></iframe>words",
  "/secret": "<input type=password>",
@@ -105,6 +108,8 @@ go("/framed"); told(); both("frame", aim("type", 150, 80, text="in a frame"))
 go("/login"); said["login"] = [short(c.ask({"do": "see"})), short(aim("click", 100, 100))]
 go("/change"); said["change"] = short(c.ask({"do": "see"}))
 for name in ("wrapped", "revealed", "bank"): go("/" + name); told(); time.sleep(0.5); said[name] = [short(aim("click", 200, 100)), told()]
+page = go("/closed"); told(); time.sleep(0.5); said["closed"] = [short(aim("click", 200, 100)), told(), [c.ask({"do": "click", "id": i["id"]}).get("refused") for i in page["items"] if i["label"] == "Menu"], told(), short(aim("click", 200, 250)), told()]
+go("/swap"); told(); answer = aim("click", 100, 50); c.call("Runtime.evaluate", c.tab()[0], expression="window.swap = 1"); time.sleep(0.5); said["swap"] = [approve(answer), approve(answer), told()]
 c.secrets = ["Duke@example.com"]
 go("/whose"); time.sleep(0.5); said["whose"] = short(c.ask({"do": "see"}))
 go("/me"); own, need = d.Picture(), None; need, hidden = c.picture(c.tab()[0]); left, top, *_ = c.view(c.tab()[0]); said["mine"] = {}
@@ -120,6 +125,9 @@ def heard(): time.sleep(0.5); text = open("/tmp/events").read(); return [text.co
 answer = c.ask({"do": "aim", "how": "click", "x": 850, "y": 520}); said["window"] = [short(answer), heard(), approve(answer), heard()]
 answer = c.ask({"do": "aim", "how": "key", "key": "Down"}); said["window key"] = [short(answer), heard(), approve(answer), heard()]
 answer = c.ask({"do": "aim", "how": "click", "x": 850, "y": 520}); other.terminate(); other.wait(); time.sleep(0.5); said["window gone"] = approve(answer)
+for n in range(3): c.call("Target.createTarget", url="http://127.0.0.1:8098/there"); time.sleep(0.5)
+c.call("Browser.close"); c.process.wait(10); c = d.Chromium(); threading.Thread(target=c.listen, daemon=True).start(); time.sleep(4)  # with the tabs of the last time
+tabs = [t["url"] for t in c.call("Target.getTargets")["targetInfos"] if t["type"] == "page"]; seen = c.ask({"do": "see"}); said["restored"] = [len(tabs), short(seen), "picture" in seen]
 c.process.terminate()
 print("RESULT" + json.dumps(said))
 """
@@ -207,6 +215,10 @@ def judge(said: dict) -> None:
     check("no picture of a sign-in page or a password field", all(a.get("need") == "login" for a in said["login"]) and "password field" in said["change"].get("refused", ""), [said["login"], said["change"]])
     first, before = said["wrapped"]
     check("a button around an embedded page is not used at once", "embedded page from localhost" in first.get("ask", {}).get("label", "") and before == [], said["wrapped"])
+    closed = said["closed"]
+    check("nor if a closed shadow root hides that page, also with browser_click", "ask" in closed[0] and closed[1] == [] and closed[2] and all(closed[2]) and closed[3] == [] and closed[4].get("clicked") == "Icon" and closed[5] == ["icon menu"], closed)
+    check("an element that was replaced is refused each time", all("refused" in a for a in said["swap"][:2]) and said["swap"][2] == [], said["swap"])
+    check("tabs that were open the last time don't hold it up", said["restored"][0] > 1 and said["restored"][2], said["restored"])
     check("also a password that is shown as text, or in an embedded page", all("password field" in said[k][0].get("refused", "") for k in ("revealed", "bank")), [said["revealed"], said["bank"]])
     check("also a login in an embedded page", "shows a login" in said["whose"].get("refused", ""), said["whose"])
     check("a login that the page shows is black on the picture", said["mine"] == {"a": 40, "b": 40, "e": 40, "f": 0}, said["mine"])

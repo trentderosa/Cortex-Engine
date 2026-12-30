@@ -162,6 +162,7 @@ PLACE = r"""function (i) {
   const box = el.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
   let top = el.ownerDocument.elementFromPoint(x, y);
   while (top?.shadowRoot && top.shadowRoot.elementFromPoint(x, y) && top.shadowRoot.elementFromPoint(x, y) !== top) top = top.shadowRoot.elementFromPoint(x, y);
+  this.top = top;
   const inner = top?.closest?.("a, button, input, select, textarea, [role=button]");
   let dx = 0, dy = 0, open = true;
   for (let view = el.ownerDocument.defaultView; view !== window && view.frameElement; view = view.parent) {
@@ -289,8 +290,8 @@ GUARD = r"""(secrets) => {
 }"""
 # Where the page is on the screen: its window, the page in it, and how much it is enlarged.
 VIEW = "() => [screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight, devicePixelRatio]"
-# What lies on top at a point, and what a click there would use. It also says whether that is still the same as the last time.
-HIT = r"""function (x, y) {
+# What lies on top at a point, and what a click there would use. It also says whether that is the same as the first time, which only the look for a card may set.
+HIT = r"""function (x, y, first) {
   let doc = document, dx = 0, dy = 0, top = null, host = "";
   for (;;) {
     top = doc.elementFromPoint(x - dx, y - dy);
@@ -307,8 +308,9 @@ HIT = r"""function (x, y) {
     dx += box.left + top.clientLeft; dy += box.top + top.clientTop; doc = inner;
   }
   if (!top) return null;
-  const same = this.hit === top;
-  this.hit = top;
+  if (first) this.card = top;
+  const same = this.card === top;
+  this.top = top;
   let act = top;
   while (act && !act.matches("a[href], button, input, select, textarea, option, summary, label, [role=button], [role=link], [role=tab], [role=menuitem], [role=switch], [role=checkbox], [role=radio], [role=option], [aria-expanded], [aria-haspopup]") && !act.isContentEditable)
     act = act.assignedSlot || act.parentElement || act.getRootNode().host;
@@ -316,12 +318,11 @@ HIT = r"""function (x, y) {
   const text = !!act && (act.isContentEditable || act.localName === "textarea" || act.localName === "input" && !["submit", "button", "image", "reset", "checkbox", "radio", "range", "color", "file"].includes(act.type));
   const item = act ? this.describe(act) : null;
   return { same, tag: top.localName, host, secret, text, file: act?.localName === "input" && act.type === "file", item,
-    // Never what holds something that can't be looked into: a click would reach that and not the button around it.
-    plain: !!act && !["iframe", "frame", "object", "embed", "canvas"].includes(top.localName) && !(top.localName.includes("-") && !top.shadowRoot) && (["a", "button", "summary"].includes(act.localName) || ["tab", "button", "menuitem"].includes(act.getAttribute("role"))),
+    plain: !!act && !["iframe", "frame", "object", "embed", "canvas"].includes(top.localName) && (["a", "button", "summary"].includes(act.localName) || ["tab", "button", "menuitem"].includes(act.getAttribute("role"))),
     words: (top.innerText || top.getAttribute("aria-label") || top.getAttribute("alt") || top.title || "").replace(/\s+/g, " ").trim().slice(0, 90) };
 }"""
 # What the keys go to.
-FOCUS = r"""function () {
+FOCUS = r"""function (first) {
   let el = document.activeElement;
   for (;;) {
     let inner = el?.shadowRoot?.activeElement;
@@ -329,8 +330,8 @@ FOCUS = r"""function () {
     if (!inner) break;
     el = inner;
   }
+  if (first) this.focus = el;
   const same = this.focus === el;
-  this.focus = el;
   const free = !el || el.localName === "body" || el.localName === "html";
   return { same, free, secret: el?.localName === "input" && (el.type === "password" || /user-?name|password|one-time-code|webauthn|\bcc-/i.test(el.getAttribute("autocomplete") || "")),
     label: free ? "" : (el.getAttribute("aria-label") || el.placeholder || el.innerText || el.title || el.getAttribute("name") || el.localName).replace(/\s+/g, " ").trim().slice(0, 90) };
@@ -746,12 +747,24 @@ class Chromium:
         spot = self.call("Runtime.callFunctionOn", session, objectId=kept, arguments=[{"value": place}], returnByValue=True, functionDeclaration=PLACE)["result"].get("value")
         if not spot or not spot["free"]:
             raise rules.Refused("Something else covers this item, so it was not clicked.")
+        if not self.really(session, kept, spot["x"], spot["y"]):
+            raise rules.Refused("Something that can't be looked into lies on this item, so it was not clicked. The user has to do this.")
         self.check()
         if once:
             self.snapshot = None  # one approval is one click, whatever happens now
         for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
             self.call("Input.dispatchMouseEvent", session, type=kind, x=spot["x"], y=spot["y"], **({} if kind == "mouseMoved" else {"button": "left", "clickCount": 1}))
         self.stop.wait(0.3)
+
+    def really(self, session, kept, x, y):
+        """Whether what the page's scripts can see at this point (.top) is what a click reaches. A closed shadow root can hide another website's page there."""
+        try:
+            there = self.call("DOM.getNodeForLocation", session, x=int(x), y=int(y), ignorePointerEventsNone=False)["backendNodeId"]
+            node = self.call("DOM.describeNode", session, backendNodeId=there)["node"]
+            top = self.call("Runtime.callFunctionOn", session, objectId=kept, functionDeclaration="function () { return this.top; }")["result"].get("objectId")
+            return node.get("pseudoType") is not None or self.call("DOM.describeNode", session, objectId=top)["node"]["backendNodeId"] == there
+        except Gone:
+            return False
 
     def click(self, session, target, request):
         kept, place, found = self.current(session, request["id"])
@@ -893,7 +906,7 @@ class Chromium:
             return {"moved": True}
         elif found["where"] == "page":
             item = found["hit"]["item"]
-            if act == "click" and found["hit"]["plain"]:
+            if act == "click" and found["hit"]["plain"] and self.really(session, found["kept"], found["x"], found["y"]):
                 try:
                     rules.check_click(item)
                 except rules.Refused:
@@ -932,7 +945,8 @@ class Chromium:
             return {"where": "window", "label": names[-1] if names else "the desktop outside of the page", "window": [entry[0] for entry in chain],
                     "area": (lambda e: (e[1], e[2], e[1] + e[3], e[2] + e[4]))(chain[-1] if act == "key" else chain[0]) if chain else (0, 0, made.width, made.height)}
         area = (left, top, left + wide, top + high)
-        if not kept:
+        again = kept is not None
+        if not again:
             self.call("Runtime.releaseObjectGroup", session, objectGroup="cortex-screen")
         kept = kept or self.call("Runtime.evaluate", session, expression=f"({SNAPSHOT})(0)", contextId=self.apart(session), objectGroup="cortex-screen")["result"]["objectId"]
 
@@ -941,14 +955,14 @@ class Chromium:
 
         private = rules.Refused("This is a field for a login or a card. Only the user can use it.")
         if act == "key":
-            focus = ask(FOCUS)
+            focus = ask(FOCUS, not again)
             if focus["secret"]:
                 raise private
             return {"where": "page", "label": focus["label"], "free": focus["free"], "area": area, "same": focus["same"], "kept": kept}
         if not (left <= x < left + wide and top <= y < top + high):
             raise rules.Refused("This is a part of the browser itself and not of the page. Use browser_open_url and browser_back, or leave it to the user.")
         point = (x - left) / zoom, (y - top) / zoom
-        hit = ask(HIT, *point)
+        hit = ask(HIT, *point, not again)
         if not hit:
             raise rules.Refused("There is nothing at this place of the page.")
         if hit["secret"]:
@@ -961,7 +975,7 @@ class Chromium:
         kind = {"canvas": "a place in a picture that the page draws itself", "iframe": f"a place in an embedded page from {hit['host'] or 'an unknown website'}"}.get(hit["tag"])
         item = hit["item"] if hit["item"] and not kind else {}
         seen = item.get("seen") or hit["words"]
-        return {"where": "page", "href": item.get("href", ""), "seen": "" if kind or seen == label else seen, "area": area, "label": kind or label or f"something without a name ({hit['tag']})", "hit": hit, "same": hit["same"], "x": point[0], "y": point[1], "kept": kept}
+        return {"where": "page", "href": (hit["item"] or {}).get("href", ""), "seen": "" if kind or seen == label else seen, "area": area, "label": kind or label or f"something without a name ({hit['tag']})", "hit": hit, "same": hit["same"], "x": point[0], "y": point[1], "kept": kept}
 
     def point(self, session, target, request):
         """What the user approved on a card about the screen, if it is all still as the card showed it."""

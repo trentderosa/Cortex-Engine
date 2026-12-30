@@ -37,9 +37,9 @@ def screen(chromium, driver, monkeypatch):  # noqa: F811
     """chromium with a white screen of 1440 x 900. The page is at (0, 87). .hit: what lies at the point. .at: the windows there. .targets: tabs and embedded pages of other websites. .guards: what each one shows. .dead: those that give no answer. .typed: what xdotool did."""
     chromium.sessions, chromium.asked, chromium.typed = {"t": "s"}, None, []
     chromium.pixels, chromium.at, chromium.focus, chromium.shows = bytearray(b"\xff" * (4 * 1440 * 900)), [PAGE], [PAGE], []
-    chromium.hit = {"same": True, "tag": "canvas", "host": "", "secret": False, "text": False, "file": False, "item": None, "plain": False, "words": ""}
-    chromium.guards, chromium.targets, chromium.dead = {}, [("t", "page")], []
-    chromium.focused = {"same": True, "free": True, "secret": False, "label": ""}
+    chromium.hit = {"element": 1, "tag": "canvas", "host": "", "secret": False, "text": False, "file": False, "item": None, "plain": False, "words": ""}
+    chromium.known, chromium.guards, chromium.targets, chromium.dead = {}, {}, [("t", "page")], []
+    chromium.focused = {"element": 1, "free": True, "secret": False, "label": ""}
     run, call_ = chromium.run, chromium.call
 
     def started(command, **_):
@@ -70,7 +70,10 @@ def screen(chromium, driver, monkeypatch):  # noqa: F811
                 raise driver.Gone("The page does not respond.")
             return {"result": {"value": "visible"}}
         if code in (driver.HIT, driver.FOCUS):
-            return {"result": {"value": dict(chromium.hit if code == driver.HIT else chromium.focused)}}
+            made, name = (chromium.hit, "hit") if code == driver.HIT else (chromium.focused, "focus")
+            if (params.get("arguments") or [{}])[-1].get("value") is True:  # only the look for a card remembers the element
+                chromium.known[name] = made["element"]
+            return {"result": {"value": {**made, "same": chromium.known.get(name) == made["element"]}}}
         return call_(method, session, seconds, **params)
 
     monkeypatch.setattr(driver.subprocess, "run", started)
@@ -92,7 +95,7 @@ def approve(screen, answer, **more):
 
 
 def element(item, **more):
-    return {"same": True, "tag": item["tag"], "host": "", "secret": False, "text": False, "file": False, "item": {"inside": False, **item}, "plain": True, "words": item["label"], **more}
+    return {"element": 1, "tag": item["tag"], "host": "", "secret": False, "text": False, "file": False, "item": {"inside": False, **item}, "plain": True, "words": item["label"], **more}
 
 
 def unpack(picture):
@@ -132,7 +135,7 @@ def test_only_what_the_card_showed_is_done(screen, driver, change):  # noqa: F81
     elif change == "edge of the card":
         screen.pixels[4 * (290 * 1440 + 290)] = 0
     elif change == "element":
-        screen.hit["same"] = False
+        screen.hit["element"] = 2
     elif change == "label":
         screen.hit.update(tag="div", words="Delete")
     elif change == "window":
@@ -149,6 +152,7 @@ def test_only_what_the_card_showed_is_done(screen, driver, change):  # noqa: F81
     else:
         more = {change: {"host": "evil.com", "start": "x", "id": 99, "x": 451, "how": "double", "text": "Bye", "href": "https://x.com/", "seen": "Delete"}[change]}
     assert "refused" in approve(screen, answer, **more) and acted(screen) == []
+    assert "refused" in approve(screen, answer, **more) and acted(screen) == [], "also when it is approved again"
 
 
 def test_a_new_look_makes_the_old_card_void(screen):
@@ -164,6 +168,20 @@ def test_a_new_look_makes_the_old_card_void(screen):
 def test_what_acts_waits(screen, item):
     screen.hit = element(item)
     assert "ask" in aim(screen) and acted(screen) == [] and not did(screen, "Page.navigate")
+
+
+def test_a_menu_that_hides_something_waits(screen):
+    """For example another website's page in a closed shadow root."""
+    screen.hit, screen.there = element({"tag": "button", "kind": "opens", "label": "Menu", "href": ""}), 6
+    assert "ask" in aim(screen) and acted(screen) == []
+
+
+def test_a_drawing_in_a_link_shows_where_it_leads(screen):
+    screen.hit = element(link("Next", "https://canvas.jmu.edu/account/delete"), tag="canvas", plain=False)
+    answer = aim(screen)
+    assert "draws itself" in answer["ask"]["label"] and answer["ask"]["href"] == "https://canvas.jmu.edu/account/delete"
+    screen.hit["item"]["href"] = "https://canvas.jmu.edu/x"
+    assert "refused" in approve(screen, answer)
 
 
 def test_an_element_inside_a_menu_button_waits(screen):
@@ -235,9 +253,9 @@ def test_keys(screen, key, free, waits):
 
 def test_a_key_goes_only_to_what_had_the_focus(screen):
     answer = aim(screen, "key", key="Enter")
-    screen.focused["same"] = False
-    assert "refused" in approve(screen, answer)
-    screen.focused["same"] = True
+    screen.focused["element"] = 2
+    assert "refused" in approve(screen, answer) and "refused" in approve(screen, answer)
+    screen.focused["element"] = 1
     screen.pixels[4 * (700 * 1440 + 30)] = 0  # for example, another name in the message that Enter would send
     assert "refused" in approve(screen, answer)
     screen.focused["secret"] = True
