@@ -1041,6 +1041,7 @@ If a chat that was clicked can't be loaded, the page stays with the one on the s
 The follow-ups from the review of PR #38. All in `gpt_project/web/index.html`.
 - **Quick clicks on two chats:** `conversationId` now changes only when the chat has loaded (`loadConversation(chatId, clicked)`, `openingChat`). Until then, and when it can't be loaded, the next message belongs to the chat on the screen.
   Before, a click moved it at once, and when the second of two chats failed it went back to the first, which was never shown. Who sends a message or starts a new chat while another one is loading stays there. A chat that was clicked during an answer still opens.
+  A chat that is deleted while it loads doesn't come back, and a card's continuation doesn't hold back a user who is on the way to another chat.
 - **The mode of a message** (`code`) is read when it is sent, not after its files are uploaded or the models are loaded, so a switch in between only counts for the next message.
 - **"Could not load your projects" with Retry** stays until the projects have loaded (`projectsFailed`). A switch between Cortex and Cortex Code, or leaving a project, replaced it with "No projects yet".
 
@@ -1106,7 +1107,7 @@ The follow-ups from the review of PR #38. All in `gpt_project/web/index.html`.
 
 ## Changelog (newest first)
 
-- **2026-12-30 (as)**: Three small fixes in the sidebar: quick clicks on two chats, the mode of a message, the Retry line of projects. Suite **2,892 passed** (SQLite; Postgres in CI). See section 0.35.
+- **2026-12-30 (as)**: Three small fixes in the sidebar: quick clicks on two chats, the mode of a message, the Retry line of projects. Suite **2,900 passed** (SQLite; Postgres in CI). See section 0.35.
 - **2026-12-29 (ar)**: Projects as folders in the sidebar, rename and delete also on the hosted service, Cortex and Cortex Code. Suite **2,875 passed** (SQLite; Postgres in CI). See section 0.34.
 - **2026-12-29 (aq)**: The agent keeps files in view during long work and doesn't stop halfway; Auto sign-in per login. Suite **2,841 passed** (SQLite; Postgres in CI). See section 0.33.
 - **2026-12-29 (ap)**: Phase 3, slice 3: Vault in the macOS Keychain, sign-ins, drafts and clicks behind cards, and a reviewer that reads whole pull requests. Suite **2,757 passed** (SQLite; Postgres in CI). See section 0.32.

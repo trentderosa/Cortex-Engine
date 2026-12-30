@@ -2249,6 +2249,7 @@
 
     async function continueAfter(decided, message, coding = false) {
       if (conversationId !== decided.conversation_id || sendEl.disabled) return;
+      if (openingChat && openingChat.id !== conversationId) return; // the user is on the way to another chat
       if (coding && !codeMode()) setMode("code"); // the card's work goes on where the agent has the folder
       addBubble(message, "user");
       await sendMessage(message, true, false); // files chosen for the user's own next message stay where they are
@@ -2488,7 +2489,10 @@
     }
 
     function setAuthState(user) {
-      if (currentUser && !user && liveTurn?.kept) forgetTurn(); // the next person here must not see it
+      if (currentUser && !user) { // the next person here must not see any of it
+        if (liveTurn?.kept) forgetTurn();
+        openingChat = null;
+      }
       currentUser = user || null;
       const loggedIn = !!currentUser;
       renderDesktop();
@@ -3592,6 +3596,7 @@
           return;
         }
         if (liveTurn?.conversationId === convId) forgetTurn();
+        if (openingChat?.id === convId) openingChat = null; // it was still loading, and must not come back
         if (conversationId === convId) {
           setConversationId(null, { keepOpening: true });
           clearChat();
@@ -4336,8 +4341,10 @@
       try {
         const res = await apiFetch("/workspaces").catch(() => null);
         if (!res?.ok) {
-          projectsFailed = true;
-          if (currentUser && !projects.length) renderProjectsList();
+          if (currentUser && !projects.length) {
+            projectsFailed = true;
+            renderProjectsList();
+          }
           return;
         }
         const data = await res.json();

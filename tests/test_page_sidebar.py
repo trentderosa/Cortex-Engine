@@ -226,6 +226,39 @@ def test_a_chat_clicked_during_an_answer_still_opens(either):
     assert [len(api.storage.get_messages(c)) for c in (shown, first)] == [4, 1]
 
 
+@pytest.mark.parametrize("on_screen", [False, True])
+def test_a_chat_deleted_while_it_loads_does_not_come_back(either, on_screen):
+    page = either  # noqa: F811
+    shown, first, _ = three_chats(page)
+    gone = shown if on_screen else first
+    page.run(f"(network.delay = (url, o) => url.endsWith('{gone}') && o?.method !== 'DELETE' ? 200 : 0, 0)")
+    page.run(f"void (globalThis.slow = loadConversation('{gone}', true))")
+    page.run(f"(async () => {{ await new Promise(r => setTimeout(r, 80)); await deleteConversation('{gone}'); }})()")  # the server has answered already
+    page.run("slow")
+    assert page.run("conversationId") == (None if on_screen else shown) and "Question 0" not in page.chat and "could not be opened" not in page.chat
+    assert page.run("localStorage.getItem(KEY)") == (None if on_screen else shown)
+
+
+def test_a_card_does_not_go_on_when_the_user_is_leaving(either):
+    page = either  # noqa: F811
+    shown, first, _ = three_chats(page)
+    page.run(f"(network.delay = (url) => url.endsWith('{first}') ? 150 : 0, 0)")
+    page.run("void (globalThis.slow = " + OPEN.format("Question 0") + ")")
+    page.run(f"continueAfter({{ conversation_id: '{shown}' }}, 'Approved. Continue if there is more to do.')")
+    page.run("slow")
+    assert page.run("conversationId") == first and len(api.storage.get_messages(shown)) == 2
+
+
+def test_a_chat_that_loads_when_the_session_ends_is_not_shown(either):
+    page = either  # noqa: F811
+    _, first, _ = three_chats(page)
+    page.run(f"(network.delay = (url) => url.endsWith('{first}') ? 150 : 0, 0)")
+    page.run("void (globalThis.slow = " + OPEN.format("Question 0") + ")")
+    page.run("endSession()")
+    page.run("slow")
+    assert "Question 0" not in page.chat and "session has ended" in page.chat
+
+
 def test_the_retry_line_of_projects_stays(either):
     page = either  # noqa: F811
     page.run("createProject('Launch')")

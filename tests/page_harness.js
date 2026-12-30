@@ -82,9 +82,9 @@ const localStorage = {
 
 // Like a browser: cookies are kept here and are out of the page's reach.
 const cookies = new Map();
-const network = { fail: null, delay: null }; // tests set these: (url) => status to answer with, (url) => milliseconds
+const network = { fail: null, delay: null }; // tests set these: (url) => status to answer with, (url, options) => milliseconds
 async function pageFetch(url, options = {}) {
-  const wait = network.delay?.(url);
+  const wait = network.delay?.(url, options);
   const headers = { ...options.headers };
   if (options.credentials === "include" && cookies.size) headers.Cookie = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
   const status = network.fail?.(url);
