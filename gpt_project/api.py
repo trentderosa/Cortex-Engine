@@ -1068,6 +1068,7 @@ def _ask_local_agent(
         llm, folder, store, str(workspace["id"]), conversation_id, question, history, memory_context + files_text, workspace["instructions"],
         model, effort, signal, runner, git, github, pilot, merger,
     )  # fmt: skip
+    crew.turn = len(storage.get_messages(conversation_id))
     return local_workers.answer(mode, single, crew)
 
 

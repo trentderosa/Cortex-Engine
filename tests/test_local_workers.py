@@ -9,12 +9,14 @@ from gpt_project import api
 from gpt_project.core import local_agent, local_workers
 from gpt_project.core import local_review as lr
 from gpt_project.core.llm_wrapper import LLMUnavailable
+from gpt_project.core.local_git import GitError
+from gpt_project.core.local_merge import Merger
 from gpt_project.core.local_store import LocalStore
 from gpt_project.core.local_workers import audit, level
 from gpt_project.core.stop_signal import StopSignal
 from tests.test_local_agent import BUGGY, Script, User, call, chat, local, owner, script, stop_url  # noqa: F401
-from tests.test_local_autonomy import BRANCH, FIX, FIXED, PR, TESTS, free, push  # noqa: F401
-from tests.test_local_git import git
+from tests.test_local_autonomy import BRANCH, FIX, FIXED, PR, TESTS, free, push, switch  # noqa: F401
+from tests.test_local_git import commit, git
 from tests.test_local_github import folder, github, pytestmark  # noqa: F401
 from tests.test_local_github_app import click, connect, project  # noqa: F401
 from tests.test_local_merge import BLOCKED, CLEAN, PASSED, branches, merged, shop, tell  # noqa: F401
@@ -56,14 +58,20 @@ def names(tools):
 # -- how far, and which way ---------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("request_, wanted", [
-    ("Add a search and ship it", "merge"), ("Build X, open a PR and merge it when CI is green", "merge"), ("do it all until it is merged", "merge"), ("Fix this, then merge.", "merge"),
-    ("Open a pull request for the fix", "pr"), ("Open a PR but don't merge it", "pr"), ("Open a PR. Do not merge.", "pr"), ("Add shipping costs in a new PR", "pr"),
-    ("Fix it, commit and push", "push"), ("Commit it, but don't push yet and no PR", "push"), ("Work on a new branch", "branch"),
-    ("Merge the two lists in util.py", "none"), ("Write merge(a, b) that merges them", "none"), ("Add ship(order) to shop.py", "none"), ("Fix add()", "none"),
-    ("Push new items onto the stack", "none"), ("Add a commit message parser", "none"), ("Merge it into the other list", "none"), ("Fix it, never commit or push", "none"),
+@pytest.mark.parametrize("wanted, request_", [
+    ("merge", "Add a search and ship it"), ("merge", "Build X, open a PR and merge it when CI is green"), ("merge", "Can you fix add() and ship it?"), ("merge", "Open a PR and get it merged"),
+    ("merge", "Fix it on a branch, go all the way until it is merged"), ("merge", "I want you to fix this and ship it"), ("merge", "Fix it, ship it, but don't touch the README"),
+    ("pr", "Fix add() and open a PR, don't merge it"), ("pr", "Open a PR without merging it"), ("push", "Commit and push, and don't open a PR"), ("pr", "Open a pull request for the fix"), ("pr", "Open a PR but don't merge it"), ("pr", "Open a PR. Do not merge."), ("pr", "Add shipping costs in a new PR"),
+    ("pr", "Add a search and open a PR. I'll merge it myself."), ("pr", "Fix it and open a PR; wait for my review before you merge it"), ("pr", "Open a PR, but don't automatically merge it"),
+    ("none", "I want to look at it before we merge it."), ("none", "don't ever merge it"), ("none", "do not under any circumstances merge it"), ("none", "only I may merge it"),
+    ("none", "no need for you to merge it"), ("none", "Fix add(). Should I merge it?"), ("none", "Update the docs to explain how to merge the PR"), ("none", "Fix the bug where a user is merged twice"),
+    ("push", "Fix it, commit and push"), ("none", "Fix it. Commit it, but don't push yet and no PR"), ("branch", "Fix it on a new branch, but don't push"), ("branch", "Work on a new branch"),
+    ("none", "Merge the two lists in util.py"), ("none", "Write merge(a, b) that merges them"), ("none", "Load both files and merge them"), ("none", "Write a function that loads the parts and merge it"),
+    ("none", "Add ship(order) to shop.py"), ("none", "Push new items onto the stack"), ("none", "Add a commit message parser"), ("none", "Merge it into the other list"),
+    ("none", "Fix it, never commit or push"), ("none", "Add a column for PRs"), ("none", "Fix add()"),
 ])  # fmt: skip
 def test_how_far_the_user_wants_to_go(request_, wanted):
+    """With Full Autonomy this decides whether something is merged, so in doubt it is the smaller step."""
     assert level(request_) == wanted
 
 
@@ -71,7 +79,7 @@ LONG = [{"role": "user", "content": "x " * 20_000}, {"role": "assistant", "conte
 
 
 @pytest.mark.parametrize("question, history, reply, wanted, calls", [
-    ("What does calc.py do?", [], None, False, 0), ("run the tests", [], None, False, 0), ("Add a search and open a PR", [], None, True, 0),
+    ("Create a pull request", [], None, False, 0), ("What does calc.py do?", [], None, False, 0), ("run the tests", [], None, False, 0), ("Add a search and open a PR", [], None, True, 0),
     ("Fix the typo in calc.py", [], "small", False, 1), ("Build a todo app with an API and tests", [], "Large.", True, 1), ("Fix the typo in calc.py", LONG, "small", True, 1),
     ("What does it do?", LONG, "question", False, 1), ("Fix it", [], "hm", False, 1), ("Fix it", [], LLMUnavailable("gone"), False, 1),
 ])  # fmt: skip
@@ -100,7 +108,7 @@ def test_from_one_message_to_the_merge(free, local, owner, folder, shop, tool, w
         [call("read_file", path="calc.py")], ("SECRET THOUGHT", [BRIEF]), [BRANCH], [FIX], "Changed calc.py.", [TESTS], "All passed.", [push("calc.py")], [PR], "Opened #12.", CLEAN, "add() adds now.",
         workspace_id=free,
     )  # fmt: skip
-    assert payload["answer"] == "add() adds now." and model.replies == []
+    assert payload["answer"].startswith("add() adds now.") and model.replies == []
     assert stages(payload) == ["Pre-Audit", "Planner", "Coder", "Tester", "Reviewer"] and all(s["ok"] for s in payload["agent"]["steps"])
     assert [s["tool"] for s in payload["agent"]["steps"] if s["tool"] != "worker"] == [
         "read_file", "save_brief", "git_create_branch", "propose_file_edit", "run_command", "git_commit_and_push", "gh_open_pr", "review_pr_diff", "gh_pr_checks", "gh_merge_pr",
@@ -170,20 +178,42 @@ def test_failing_tests_are_never_shipped(free, local, owner, shop, tool, workers
     workers(free)
     tool.does(code=1, output="1 failed\n")
     model, payload, _ = ask(local, owner, monkeypatch, SHIP, [BRIEF], [BRANCH], [FIX], "Changed.", [TESTS], "Everything passed!", "Everything passed!", "All good.", workspace_id=free)
-    assert "So nothing was committed" in payload["answer"] and shop.branches().keys() == {"main"} and "Reviewer" not in stages(payload)
+    assert "The last command failed" not in payload["answer"] and "So nothing more was committed" in payload["answer"] and shop.branches().keys() == {"main"} and "Reviewer" not in stages(payload)
 
 
-@pytest.mark.parametrize("steps, codes, passed", [
-    ("R", [0], True), ("R", [1], False), ("RR", [1, 0], True), ("RE", [0], False), ("RD", [0], True), ("RL", [0, 0], True), ("L", [0], False), ("", [], False), ("RER", [0, 0], True),
+HAS_TESTS = {"tests/test_calc.py": "from calc import add\n"}
+WHOLE = call("run_command", argv=["python", "-m", "pytest", "-q"], reason="r")
+
+
+@pytest.mark.parametrize("ran, again", [
+    ([["pytest", "-q"]], False), ([["python", "-m", "pytest", "-v"]], False), ([["pytest", "tests/test_calc.py"]], True), ([["pytest", "-k", "add"]], True), ([["ls"]], True), ([], True), ([["pytest"], ["ls"]], False),
 ])  # fmt: skip
-def test_what_counts_as_passed(steps, codes, passed):
-    from types import SimpleNamespace
+def test_only_all_tests_of_the_project_count(free, local, owner, folder, workers, monkeypatch, ran, again):  # noqa: F811
+    """What a worker ran instead doesn't. Then the app runs them itself."""
+    workers(free)
+    commit(folder, HAS_TESTS, "Tests")
+    calls = [[call("run_command", argv=argv, reason="r") for argv in ran]] if ran else ["Nothing to run."]
+    _, payload, _ = ask(local, owner, monkeypatch, "Fix add()", [BRIEF], [FIX], "Changed.", *calls, "All tests passed!", "Done.", workspace_id=free)
+    commands = [s["target"] for s in payload["agent"]["steps"] if s["tool"] == "run_command"]
+    assert len(commands) == len(ran) + again and (not again or commands[-1] == "python -m pytest -q") and "Still open" not in payload["answer"]
 
-    crew = local_workers.Crew.__new__(local_workers.Crew)
-    made = {"R": ("run_command", "pytest"), "L": ("run_command", "ruff"), "E": ("propose_file_edit", "a.py"), "D": ("propose_new_file", "README.md")}
-    crew.work = local_agent.Work(steps=[{"tool": made[s][0], "target": made[s][1], "ok": True} for s in steps])
-    crew.work.commands = [SimpleNamespace(argv=[made[s][1]], result={"exit_code": code, "timed_out": False}) for s, code in zip([s for s in steps if s in "RL"], codes)]
-    assert crew._passed(0, 0) is passed
+
+@pytest.mark.parametrize("then", [[["ls"]], [["pytest", "tests/other.py"]], [["echo", "ok"], ["python", "calc.py"]]])
+def test_another_command_never_covers_a_failure(free, local, owner, folder, shop, tool, workers, monkeypatch, then):  # noqa: F811
+    workers(free)
+    commit(folder, HAS_TESTS, "Tests")
+    before = shop.branches()
+    run, real = [], local_agent.CommandRunner.run
+
+    def result(self, command, proposed=None):
+        run.append(command.argv)
+        done = real(self, command, proposed)
+        return {**done, "exit_code": 1 if command.argv in (["pytest", "-q"], ["python", "-m", "pytest", "-q"]) else 0}
+
+    monkeypatch.setattr(local_agent.CommandRunner, "run", result)
+    others = [[call("run_command", argv=argv, reason="r")] for argv in then]
+    model, payload, _ = ask(local, owner, monkeypatch, SHIP, [BRIEF], [FIX], "Changed.", [TESTS], *others, "It works!", "It still works!", "Done.", workspace_id=free)
+    assert model.replies == [] and "The tests of the project don't pass" in payload["answer"] and shop.branches() == before and stages(payload).count("Tester") == 2
 
 
 @pytest.mark.parametrize("name, arguments", [
@@ -211,14 +241,14 @@ def test_a_brief_that_is_empty_or_too_long_is_refused(free, local, owner, worker
     workers(free)
     bad = [call("save_brief", **{**PLAN, "changes": " "})], [call("save_brief", **{**PLAN, "changes": "x" * 20_000})]
     model, payload, _ = ask(local, owner, monkeypatch, "Fix add()", *bad, [BRIEF], [FIX], "Changed.", [TESTS], "Passed.", "Done.", workspace_id=free)
-    assert [s["ok"] for s in payload["agent"]["steps"] if s["tool"] == "save_brief"] == [False, False, True] and payload["answer"] == "Done."
+    assert [s["ok"] for s in payload["agent"]["steps"] if s["tool"] == "save_brief"] == [False, False, True] and payload["answer"].startswith("Done.")
 
 
 def test_the_planner_hands_over_at_its_last_step(free, local, owner, workers, monkeypatch):  # noqa: F811
     workers(free)
     reads = [[call("search_files", query=f"word{n}")] for n in range(30)]
     model, payload, _ = ask(local, owner, monkeypatch, "Fix add()", *reads, [BRIEF], [FIX], "Changed.", [TESTS], "Passed.", "Done.", workspace_id=free)
-    assert payload["answer"] == "Done." and names(model.seen[30][1]) == {"save_brief"} and "Coder" in stages(payload)
+    assert payload["answer"].startswith("Done.") and names(model.seen[30][1]) == {"save_brief"} and "Coder" in stages(payload)
 
 
 # -- Stop and trouble ---------------------------------------------------------------------------------------
@@ -346,4 +376,118 @@ def test_never_two_at_a_time(free, local, owner, shop, workers, monkeypatch):  #
 
     monkeypatch.setattr(api.llm, "chat_tools", one)
     payload = chat(local, owner, message=SHIP, workspace_id=free)[-1][1]
-    assert merged(shop) and len(calls) == 11 and any(m[0]["content"] == lr.REVIEW_PROMPT for m, _ in model.seen) and payload["answer"] == "Done."
+    assert merged(shop) and len(calls) == 11 and any(m[0]["content"] == lr.REVIEW_PROMPT for m, _ in model.seen) and payload["answer"].startswith("Done.")
+
+
+# -- only what was tested, and only what belongs to the task ------------------------------------------------
+
+
+def test_a_correction_is_tested_before_it_is_committed(free, local, owner, folder, shop, workers, monkeypatch):  # noqa: F811
+    """Interrupted during the correction, it goes on there, and not with the commit."""
+    workers(free)
+    tell(shop, checks=[PASSED])
+    test = call("propose_new_file", path="tests/test_calc.py", content="from calc import add\n", reason="r")
+    model, first, _ = ask(
+        local, owner, monkeypatch, SHIP, [BRIEF], [BRANCH], [FIX], "Changed.", [TESTS], "Passed.", [push("calc.py")], [PR], "Opened.", BLOCKED, [test], LLMUnavailable("gone"), workspace_id=free,
+    )  # fmt: skip
+    talk = first["conversation_id"]
+    assert api._local_store().get_plan(talk, str(folder))["stage"] == "fix" and not merged(shop)
+    model, second, _ = ask(local, owner, monkeypatch, "continue", "It is there already.", [push("tests/test_calc.py")], "Pushed.", CLEAN, "Done.", conversation_id=talk)
+    tools = [s["tool"] for s in second["agent"]["steps"]]
+    assert "add(1, 1) returns 0" in model.seen[0][0][1]["content"] and tools.index("run_command") < tools.index("git_commit_and_push") and merged(shop) and model.replies == []
+
+
+@pytest.fixture
+def waiting(local, owner, project, folder, shop, tool, workers, monkeypatch):  # noqa: F811
+    """With cards: two changes are proposed, and the tests of the project ran on both."""
+    set_up(local, owner, f"/workspaces/{project}/sandbox")
+    connect(local, owner, project)
+    workers(project)
+    commit(folder, HAS_TESTS, "Tests")
+    (folder / "mine.txt").write_text("my own work\n")
+    note = call("propose_new_file", path="extra.py", content="x = 1\n", reason="r")
+    _, first, _ = ask(local, owner, monkeypatch, "Fix add(), commit and push.", [BRIEF], [FIX, note], "Changed.", "Nothing to try.", workspace_id=project)
+    (command,) = first["agent"]["commands"]
+    assert command["status"] == "pending" and command["command"] == "python -m pytest -q" and len(first["agent"]["changes"]) == 2
+    return first, command
+
+
+def settle(local, owner, project, change, how):  # noqa: F811
+    assert local.post(f"/workspaces/{project}/changes/{change['id']}/{how}", headers=owner.headers).status_code == 200
+
+
+def run(local, owner, project, command):  # noqa: F811
+    assert local.post(f"/workspaces/{project}/commands/{command['id']}/run", headers=owner.headers).status_code == 200
+    return "The command has run: exit code 0.\nContinue with its result."
+
+
+def test_with_cards_the_approved_test_run_counts(waiting, local, owner, project, shop, monkeypatch):  # noqa: F811
+    first, command = waiting
+    talk = first["conversation_id"]
+    _, second, _ = ask(local, owner, monkeypatch, run(local, owner, project, command), conversation_id=talk)
+    assert "wait for your approval" in second["answer"] and second["agent"]["commands"] == []
+    for change in first["agent"]["changes"]:
+        settle(local, owner, project, change, "approve")
+    _, third, _ = ask(local, owner, monkeypatch, "continue", [push("calc.py", "mine.txt")], [push("calc.py", "extra.py")], "Please approve.", conversation_id=talk)
+    refused, asked = [s for s in third["agent"]["steps"] if s["tool"] == "git_commit_and_push"]
+    assert not refused["ok"] and "mine.txt" in refused["summary"] and asked["ok"], "the user's own file stays out"
+
+
+def test_a_rejected_change_is_tested_without_it(waiting, local, owner, project, monkeypatch):  # noqa: F811
+    first, command = waiting
+    message = run(local, owner, project, command)
+    settle(local, owner, project, first["agent"]["changes"][0], "approve")
+    settle(local, owner, project, first["agent"]["changes"][1], "reject")
+    model, second, _ = ask(local, owner, monkeypatch, message, "Nothing to try.", conversation_id=first["conversation_id"])
+    assert second["agent"]["commands"][0]["status"] == "pending", "they ran on something else"
+    assert "Don't make those again" in model.seen[0][0][1]["content"] and not any(s["tool"] == "git_commit_and_push" for s in second["agent"]["steps"])
+
+
+@pytest.mark.parametrize("how", ["reject", "undo"])
+def test_nothing_is_committed_when_nothing_is_left(waiting, local, owner, project, folder, shop, monkeypatch, how):  # noqa: F811
+    first, command = waiting
+    before = shop.branches()
+    for change in first["agent"]["changes"]:
+        if how == "undo":
+            settle(local, owner, project, change, "approve")
+        settle(local, owner, project, change, how)
+    model, second, _ = ask(local, owner, monkeypatch, "continue", conversation_id=first["conversation_id"])
+    assert "Nothing of what I had changed" in second["answer"] and model.seen == [] and shop.branches() == before
+    assert api._local_store().get_plan(first["conversation_id"], str(folder)) is None
+
+
+def test_a_coder_that_changes_nothing_ends_it(free, local, owner, folder, shop, workers, monkeypatch):  # noqa: F811
+    workers(free)
+    (folder / "mine.txt").write_text("my own work\n")
+    before = shop.branches()
+    model, payload, _ = ask(local, owner, monkeypatch, "Fix add(), commit and push.", [BRIEF], "I could not.", "Summary.", workspace_id=free)
+    assert "Nothing was changed" in payload["answer"] and stages(payload) == ["Planner", "Coder"] and shop.branches() == before and model.replies == []
+
+
+def test_a_talk_about_something_else_drops_the_plan(waiting, local, owner, monkeypatch):  # noqa: F811
+    first, _ = waiting
+    talk = first["conversation_id"]
+    api.storage.add_message(talk, "user", "In the other mode: hello")
+    api.storage.add_message(talk, "assistant", "Hello")
+    model, payload, _ = ask(local, owner, monkeypatch, "continue", "With what?", conversation_id=talk)
+    assert payload["answer"] == "With what?" and stages(payload) == ["Planner"]
+
+
+def test_full_autonomy_switched_off_between_two_workers(free, local, owner, folder, shop, workers, monkeypatch):  # noqa: F811
+    workers(free)
+    commit(folder, HAS_TESTS, "Tests")
+    before = shop.branches()
+
+    def off():
+        switch(local, owner, free, False)
+        return "Changed."
+
+    _, payload, _ = ask(local, owner, monkeypatch, SHIP, [BRIEF], [FIX], off, "Nothing to try.", workspace_id=free)
+    assert payload["agent"]["commands"][0]["status"] == "pending" and shop.branches() == before and not merged(shop)
+
+
+def test_checks_that_can_not_be_read_are_no_finding(free, local, owner, shop, workers, monkeypatch):  # noqa: F811
+    workers(free)
+    monkeypatch.setattr(Merger, "checks", lambda self, wait=False: (_ for _ in ()).throw(GitError("gh failed: no network")))
+    _, payload, _ = ask(local, owner, monkeypatch, SHIP, [BRIEF], [BRANCH], [FIX], "Changed.", [TESTS], "Passed.", [push("calc.py")], [PR], "Opened.", CLEAN, "Done.", workspace_id=free)
+    assert "could not be read" in payload["answer"] and stages(payload).count("Coder") == 1 and not merged(shop)

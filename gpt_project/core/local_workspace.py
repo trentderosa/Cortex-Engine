@@ -303,6 +303,10 @@ class Workspace:
         """The kinds of files in the folder, such as .py, in lower case."""
         return {os.path.splitext(entry.name)[1].lower() for entry, is_dir in self._walk(self.root) if not is_dir}
 
+    def files(self) -> list[str]:
+        """Every file that may be shown, relative to the folder."""
+        return [Path(entry.path).relative_to(self.root).as_posix() for entry, is_dir in self._walk(self.root) if not is_dir]
+
     def locate(self, path: str) -> str:
         """The path as it really is, relative to the folder. A WorkspaceError if it may not be used. The file may not exist."""
         return self._locate(path)[1]

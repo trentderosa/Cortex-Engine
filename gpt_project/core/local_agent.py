@@ -613,6 +613,7 @@ class Bench:
     most_commands: int = MAX_COMMANDS
     known: dict[str, dict] | None = None
     finish: Finish | None = None
+    files: set[str] | None = None  # the only ones that may be committed, or None for all
 
 
 def _run_tool(bench: Bench, name: str, raw: object) -> tuple[str, dict]:
@@ -650,6 +651,9 @@ def _run_tool(bench: Bench, name: str, raw: object) -> tuple[str, dict]:
             elif name == "gh_view_pr":
                 text, step["summary"] = github.view_pr(**arguments)
             else:
+                if name == "git_commit_and_push" and bench.files is not None:
+                    if others := sorted({workspace.locate(str(path)) for path in arguments["files"]} - bench.files):
+                        raise WorkspaceError(f"These files are not part of this task, so they stay as they are: {', '.join(others)[:200]}. Commit only the files of the task.")
                 if name == "gh_merge_pr":
                     action = merger.propose(**arguments)
                 else:
@@ -814,6 +818,7 @@ def run_agent(
     limits: tuple[int, int] | None = None,
     finish: Finish | None = None,
     nudge: Callable[[], str] | None = None,
+    files: set[str] | None = None,
     remind: bool = True,
 ) -> Generator[tuple[str, object], None, None]:
     """Yields ("token", text), ("step", step), ("progress", news) and at the end ("done", {answer, steps, changes, commands, git_actions, stopped, carry}).
@@ -829,7 +834,7 @@ def run_agent(
 
     For one worker of a turn (local_workers.py):
     work: what the turn has done so far, which this adds to. only: the names of its tools; there are no others. limits: its steps and commands.
-    finish: the tool that ends it ("finished" in "done"). nudge: what it is told, once, when it ends with text (nothing if that is empty). remind: of what it has begun, see _Progress.
+    finish: the tool that ends it ("finished" in "done"). nudge: what it is told, once, when it ends with text (nothing if that is empty). files: the only ones it may commit. remind: of what it has begun, see _Progress.
     """
     signal = signal or StopSignal()
     if runner:
@@ -860,7 +865,7 @@ def run_agent(
     most_steps, most_commands = limits or ((AUTO_STEPS, AUTO_COMMANDS) if pilot else (MAX_STEPS, MAX_COMMANDS))
     most_commands += len(commands)
     known_tools = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools} if only is not None else None
-    bench = Bench(workspace, work, runner, git, github, pilot, merger, browser, most_commands, known_tools, finish)
+    bench = Bench(workspace, work, runner, git, github, pilot, merger, browser, most_commands, known_tools, finish, files)
     budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (400 if browser else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
     if workspace:
         workspace.read_chars = min(MAX_READ_CHARS, max(workspace.read_chars, budget))  # about a third of the prompt
