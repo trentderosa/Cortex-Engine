@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from gpt_project.core.mac_control import MacControl, MacTurn, never, no_picture, png, risks, target  # noqa: E402
-from gpt_project.core.mac_native import MacNative  # noqa: E402
+from gpt_project.core.mac_native import API_DISABLED, MacNative  # noqa: E402
 
 failed = []
 
@@ -59,10 +59,15 @@ else:
     text, name = MacTurn(control).mac_frontmost_app()
     check("mac_frontmost_app", name != "unknown" and "UNTRUSTED" in text, name)
 if not problem:
-    front = native.focus()
-    check("what has the focus is known, with the title of its window", front.app and front.window)
-    under = native.at(x, y)
-    check("what lies under the mouse is known", under.app)
+    import ApplicationServices as ax
+
+    apps = {window.app.pid: window.app for window in native.windows() if window.layer == 0}
+    refuse = [app.name for pid, app in apps.items() if ax.AXUIElementCopyAttributeValue(ax.AXUIElementCreateApplication(pid), "AXRole", None)[0] == API_DISABLED]
+    check("accessibility works for an app that is open", len(refuse) < len(apps), f"{len(apps) - len(refuse)} of {len(apps)}")
+    if refuse:
+        print("NOTE these refuse it, so everything in them needs a card:", ", ".join(refuse), "| Try again after a restart of them and of the app that runs this.")
+    if native.at(x, y).app is None:
+        print("NOTE macOS does not tell what lies under the mouse now, so a click there would ask first.")
     began = time.monotonic()
     found = target(native, {"how": "click", "x": round(x), "y": round(y)})
     check("a look before each action is quick", time.monotonic() - began < 0.5, f"{time.monotonic() - began:.2f} s")

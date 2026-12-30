@@ -94,8 +94,12 @@ class MacNative:
         import ApplicationServices as ax
 
         pids = list(dict.fromkeys(window.app.pid for window in self.windows() if window.layer == 0))[:5]
-        errors = [ax.AXUIElementCopyAttributeValue(ax.AXUIElementCreateApplication(pid), "AXRole", None)[0] for pid in pids]
-        return not errors or any(error != API_DISABLED for error in errors)
+        for pid in pids:
+            app = ax.AXUIElementCreateApplication(pid)
+            ax.AXUIElementSetMessagingTimeout(app, 0.5)
+            if ax.AXUIElementCopyAttributeValue(app, "AXRole", None)[0] != API_DISABLED:
+                return True
+        return not pids
 
     # -- looking -------------------------------------------------------------------------------
     def size(self) -> tuple[int, int]:

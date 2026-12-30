@@ -8,6 +8,7 @@ import types
 import zlib
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -464,8 +465,7 @@ SPOTLIGHT = App(17, "Spotlight", "com.apple.Spotlight")
     (Element(CHROME, ("Delete account",), role="AXButton"), lambda h: h.mac_key("Enter"), True), (Element(CHROME, ("Send",), role="AXButton"), lambda h: h.mac_key("Space"), True), (Element(CHROME, ("Send",), role="AXButton"), lambda h: h.mac_key("Shift+Enter"), True),
     (Element(CHROME, (), role="AXButton"), lambda h: h.mac_key("Enter"), True), (Element(NOTES, ("Name",), default="Delete"), lambda h: h.mac_key("Enter"), True), (Element(NOTES, ("Name",), default="Delete"), lambda h: h.mac_type("a\n"), True), (Element(NOTES, ("Name",), default="Delete"), lambda h: h.mac_type("a"), False),
     (Element(CHROME, ("Type a message",)), lambda h: h.mac_type("hi\n"), True), (Element(CHROME, ("Type a message",)), lambda h: h.mac_key("Space"), False), (Element(CHROME, ("Search",)), lambda h: h.mac_key("Enter"), False), (Element(CHROME, ("Send",)), lambda h: h.mac_key("Cmd+Space"), False),
-    (Element(App(18, "Mitteilungen", "com.apple.notificationcenterui")), lambda h: h.mac_type("ok\n"), True), (Element(SPOTLIGHT), lambda h: h.mac_type("Freeform"), False), (Element(SPOTLIGHT), lambda h: h.mac_key("Enter"), False), (Element(SPOTLIGHT), lambda h: h.mac_type("send message"), True),
-    (Element(SPOTLIGHT), lambda h: h.mac_key("Tab"), True), (Element(SPOTLIGHT), lambda h: h.mac_type("setup.command"), True), (Element(App(19, "PyCharm", "com.jetbrains.pycharm")), lambda h: h.mac_type("ls"), True),
+    (Element(SPOTLIGHT), lambda h: h.mac_type("Freeform"), False), (Element(SPOTLIGHT), lambda h: h.mac_type("Mail"), False), (Element(SPOTLIGHT), lambda h: h.mac_key("Enter"), False), (Element(App(19, "PyCharm", "com.jetbrains.pycharm")), lambda h: h.mac_type("ls"), True),
 ])  # fmt: skip
 def test_keys_that_press_a_button_or_send(control, mac, focus, act, asks):
     mac.focused = focus
@@ -474,12 +474,33 @@ def test_keys_that_press_a_button_or_send(control, mac, focus, act, asks):
     assert bool(hand.actions) is asks and bool(mac.done) is not asks
 
 
-def test_the_finders_menus_ask_in_every_language(control, mac):
+@pytest.mark.parametrize("focus, act", [
+    (Element(App(18, "Mitteilungen", "com.apple.notificationcenterui")), lambda h: h.mac_type("ok\n")), (Element(SPOTLIGHT), lambda h: h.mac_type("send message")), (Element(SPOTLIGHT), lambda h: h.mac_type("message Anna")), (Element(SPOTLIGHT), lambda h: h.mac_key("Tab")),
+    (Element(SPOTLIGHT), lambda h: h.mac_type("setup.command")), (Element(FINDER, ("In den Papierkorb legen",), role="AXMenuItem"), lambda h: h.mac_click(50, 60)), (Element(NOTES, ("Delete",), role="AXMenuItem"), lambda h: h.mac_click(50, 60)), (Element(FINDER, ("Open",), role="AXMenuItem"), lambda h: h.mac_click(50, 60)),
+])  # fmt: skip
+def test_what_closes_before_a_card_could_be_clicked_is_left_to_the_user(control, mac, focus, act):
+    shows(mac, focus.app)
+    mac.focused = mac.element = focus
+    hand = fresh(control)
+    with pytest.raises(WorkspaceError, match="Ask the user to do this step"):
+        act(hand)
+    assert hand.actions == [] and mac.done == []
+
+
+def test_harmless_items_of_the_finders_menus(control, mac):
     shows(mac, FINDER)
-    mac.element = Element(FINDER, ("In den Papierkorb legen",), role="AXMenuItem")
+    mac.element = Element(FINDER, ("New Folder",), role="AXMenuItem")
     hand = fresh(control)
     hand.mac_click(50, 60)
-    assert hand.actions and mac.done == []
+    assert hand.actions == [] and mac.done
+
+
+def test_something_of_another_app_over_its_own_window_can_be_used(control, mac):
+    shows(mac, CHROME, "Cortex Engine - Created by x")
+    mac.element = Element(DOCK, ("Freeform",))
+    hand = fresh(control)
+    hand.mac_click(50, 60)
+    assert mac.done
 
 
 def test_scrolling_ends_when_another_window_comes_up(hand, mac):
@@ -504,7 +525,7 @@ def test_an_app_that_is_not_known_asks(control, mac):
     mac.element = Element()
     hand = fresh(control)
     hand.mac_click(50, 60)
-    assert "not clear" in hand.actions[0]["details"]["why"] and mac.done == []
+    assert "does not tell" in hand.actions[0]["details"]["why"] and mac.done == []
 
 
 def test_a_risky_app_behind_what_has_the_focus(control, mac):
@@ -528,14 +549,24 @@ def test_it_never_uses_cortex_engines_own_window(control, mac, title):
     assert mac.done
 
 
-@pytest.mark.parametrize("how", ["behind a popup", "from accessibility", "its developer tools"])
+def test_the_titles_are_those_of_the_real_pages():
+    folder = Path(api.__file__).parent / "web"
+    for name in ("index.html", "admin.html"):
+        title = (folder / name).read_text(encoding="utf-8").split("<title>")[1].split("</title>")[0]
+        assert mc.OWN_WINDOW.search(title), name
+    assert not mc.OWN_WINDOW.search("Cortex Engine \u2014 -zsh \u2014 80x24")
+
+
+@pytest.mark.parametrize("how", ["behind a popup", "from accessibility", "its developer tools", "with a profile"])
 def test_its_own_window_is_known_in_other_ways_too(control, mac, how):
-    shows(mac, CHROME, "Cortex Engine - x")
+    shows(mac, CHROME, "Cortex Engine - Created by x")
     if how == "behind a popup":
         mac.shown.insert(0, Window(CHROME, "", WHOLE, 0))
     elif how == "from accessibility":
         mac.shown = [Window(CHROME, "", WHOLE, 0)]
-        mac.element, mac.focused = Element(CHROME, window="Cortex Engine - x"), Element(CHROME, window="Cortex Engine - x")
+        mac.element, mac.focused = Element(CHROME, window="Cortex Engine - Created by x"), Element(CHROME, window="Cortex Engine - Created by x")
+    elif how == "with a profile":
+        mac.shown = [Window(CHROME, "Work \u2014 Cortex Engine - Created by Trent DeRosa", WHOLE, 0)]
     else:
         mac.shown = [Window(CHROME, "DevTools - 127.0.0.1:8000/", WHOLE, 0)]
     hand = fresh(control)
@@ -547,7 +578,7 @@ def test_its_own_window_is_known_in_other_ways_too(control, mac, how):
 
 def test_another_window_of_the_same_browser_can_be_used(control, mac):
     shows(mac, CHROME, "Excalidraw")
-    mac.shown.append(Window(CHROME, "Cortex Engine - x", WHOLE, 0))
+    mac.shown.append(Window(CHROME, "Cortex Engine - Created by x", WHOLE, 0))
     mac.element, mac.focused = Element(CHROME, window="Excalidraw"), Element(CHROME, window="Excalidraw")
     hand = fresh(control)
     hand.mac_drag(50, 60, 90, 90)
@@ -574,7 +605,7 @@ def picture(control, card):
 
 def test_an_approved_click_is_done_once(control, mac):
     details = ask(control, mac)
-    mac.shown.insert(1, Window(CHROME, "Cortex Engine - x", WHOLE, 0))
+    mac.shown.insert(1, Window(CHROME, "Cortex Engine - Created by x", WHOLE, 0))
     mac.focused = Element(CHROME)  # the user has just clicked the card
     assert mc.do_approved(control, 1, details) == {"summary": "The place on the card was clicked in Terminal.", "go_on": True}
     assert mac.done[0] == ("front", 13) and [d[0] for d in mac.done[1:]] == ["move", "down", "up"]
@@ -637,6 +668,22 @@ def test_the_card_for_a_key_shows_only_its_window(control, mac):
     hand = fresh(control)
     hand.mac_key("Enter")
     assert pixels_of(picture(control, hand.actions[0]))[:2] == (100, 80)
+
+
+@pytest.mark.parametrize("title", ["", "build - zsh"])
+def test_a_popup_of_the_app_does_not_hide_its_window_from_the_card(control, mac, title):
+    """Listed first, it would be all that the card shows and all that is compared."""
+    shows(mac, TERMINAL)
+    mac.shown = [Window(TERMINAL, "", (0, 0, 80, 20), 0), Window(TERMINAL, "build - zsh", (0, 0, 200, 150), 0)]
+    mac.focused = Element(TERMINAL, window=title)
+    hand = fresh(control)
+    hand.mac_type("rm -rf build")
+    assert pixels_of(picture(control, hand.actions[0]))[:2] == (200, 150)
+    at = 4 * (100 * SIZE[0] + 100)
+    mac.pixels = mac.pixels[:at] + b"\xff" + mac.pixels[at + 1 :]
+    with pytest.raises(NotDone, match="has changed"):
+        mc.do_approved(control, 1, hand.actions[0]["details"])
+    assert mac.done == []
 
 
 def test_a_card_can_be_tried_again_until_something_was_done(control, mac):
@@ -771,6 +818,7 @@ def test_permissions(quartz, monkeypatch, screen, hands, words):
 def test_macos_says_trusted_and_still_refuses(quartz, monkeypatch, errors, works):
     monkeypatch.setattr(MacNative, "windows", lambda self: [Window(App(pid, "x", ""), "", WHOLE, 0) for pid in range(len(errors))])
     quartz.ax.AXUIElementCreateApplication = lambda pid: pid
+    quartz.ax.AXUIElementSetMessagingTimeout = lambda *a: 0
     quartz.ax.AXUIElementCopyAttributeValue = lambda pid, name, out: (errors[pid], None)
     problem = MacNative().problem()
     assert problem is None if works else "Accessibility" in problem and "start Cortex Engine again" in problem
@@ -1023,7 +1071,8 @@ def test_closing_the_page_in_the_middle_ends_the_turn(web, server, app_mac, mac,
 @needs_node
 def test_the_page_keeps_the_key_for_its_cards(web, app_mac):
     web.run("switchMacControl(true)")
-    assert web.run("macKey") == app_mac.key != ""
+    web.run("switchMacControl(true)")
+    assert web.run("macKey") == app_mac.key != "", "it is told only once, and kept"
     web.run("switchMacControl(false)")
     assert web.run("macKey") == ""
 

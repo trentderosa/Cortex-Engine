@@ -29,7 +29,7 @@ CORNER = 5  # points. The mouse in the top left corner stops everything
 WATCH_SECONDS = 0.03
 QUIET_SECONDS = 1.0  # how long after its last input the page's requests may still come from it
 MAX_TEXT = 2000
-OWN_WINDOW = "Cortex Engine"  # the page's title begins with it
+OWN_WINDOW = re.compile(r"Cortex Engine - Created by|Admin - Cortex Engine")  # the titles of its pages. Not only its name: a folder in Terminal can be called that too
 BY_CARD = "Approved. On this Mac: "  # how the page begins the message after a card
 WAITS = "The card below shows what I want to do on your Mac. I go on when you have decided."
 OFF = "Mac Control is off. Switch it on at the top, then send your message again."
@@ -57,6 +57,7 @@ _RUNS = re.compile(r"\.(?:command|terminal|tool|sh|zsh|app|pkg|mpkg|dmg|workflow
 _TOOLS_WINDOW = re.compile(r"^(?:DevTools|Developer Tools|Web Inspector)\b.*(?:127\.0\.0\.1|localhost|\[::1\]|Cortex Engine)", re.IGNORECASE)
 # Wherever they are pressed. Those of the Finder are about files.
 _KEYS_ASK = {"Cmd+Q", "Cmd+Option+Escape", "Cmd+Shift+Q", "Cmd+Option+Shift+Q", "Cmd+Ctrl+Q", "Cmd+Option+Shift+Escape", "Cmd+Enter", "Cmd+Shift+Enter", "Ctrl+Enter", "Cmd+Shift+D"}
+_FINE_IN_FINDER = re.compile(r"(?:New (?:Folder|Finder Window|Tab)|Get Info|Quick Look.*|Copy|as (?:Icons|List|Columns|Gallery)|Sort By|Group By|Use Groups|Clean Up.*|(?:Show|Hide) .*|Select All)", re.IGNORECASE)
 _FINDER_KEYS = {"Cmd+Backspace", "Cmd+Option+Backspace", "Cmd+Shift+Backspace", "Cmd+Option+Shift+Backspace", "Cmd+Delete", "Cmd+Option+V", "Cmd+V", "Cmd+X", "Cmd+O", "Cmd+Down", "Cmd+Shift+Down"}
 _LEAVES = re.compile(r"Cmd\+(?:Tab|Space|T|N|`|[1-9])|Cmd\+Shift\+N|Escape")  # what may be pressed in Cortex Engine's own window: it leads away from it
 
@@ -418,6 +419,8 @@ class MacTurn:
         # Pages in a browser often don't tell macOS what their buttons are, so what the model read there counts too. It can only add a card.
         seen = next((label for x, y, label in self._items for at in _places(request) if abs(x - at[0]) <= 30 and abs(y - at[1]) <= 20 and _ACTS.search(label)), "")
         why = risks(request, found) or (request["how"] in ("click", "double", "drag") and seen and f"This can send, change or delete something: {_line(seen, 60)}")
+        if why and _closes_by_itself(found):
+            raise WorkspaceError(f"{why} It would close before the user could approve it, so it is not done. Ask the user to do this step.")
         if why:
             return self._ask(request, found, why)
         self._try(lambda: act(Hands(self.control, self.stop, self.start), request, found))
@@ -484,7 +487,6 @@ def target(native: MacNative, request: dict) -> dict:
     """What an action would reach. apps: everything it could belong to, because a window can lie over another one."""
     windows, secure, focus = native.windows(), native.secure_input(), native.focus()
     apps: list[App | None] = [focus.app]
-    front = next((w for w in windows if w.layer == 0 and focus.app and w.app.pid == focus.app.pid), None)
     elements: list[Element] = []
     titles = []
     for x, y in _places(request):
@@ -493,22 +495,35 @@ def target(native: MacNative, request: dict) -> dict:
         window = next((w for w in windows if w.layer == 0 and w.holds(x, y)), None)
         apps += [element.app, *([window.app] if window else [])]
         # Small windows without a title (a popup, the line with an address) can lie over the real one, so without a sure title all of them count.
-        titles += [element.window] if element.window else [w.title for w in windows if w.layer == 0 and w.holds(x, y) and (w is window or element.app is None or w.app.pid == element.app.pid)]
+        titles += [element.window] if element.window else [w.title for w in windows if w.layer == 0 and w.holds(x, y) and (element.app is None or w.app.pid == element.app.pid)]
     if not elements:  # it goes to what has the focus
         elements = [focus]
         titles = [focus.window] if focus.window else [w.title for w in windows if w.layer == 0 and focus.app and w.app.pid == focus.app.pid]
     shown = elements[0].app or (apps[2] if len(apps) > 2 else None) or focus.app
     return {
-        "windows": windows, "front": focus.app, "apps": apps, "elements": elements, "titles": titles, "box": front.box if front else None, "name": shown.name if shown else "an unknown app",
+        "windows": windows, "front": focus.app, "apps": apps, "elements": elements, "titles": titles, "box": _window_box(windows, focus), "name": shown.name if shown else "an unknown app",
         "secure": secure or focus.secure or any(element.secure for element in elements),
         "dialog": any(_is(window.app, _DIALOGS, _DIALOG_NAMES) for window in windows) or any(_is(app, _DIALOGS, _DIALOG_NAMES) for app in apps),
         "label": " / ".join(elements[0].labels[:2]), "to": " / ".join(elements[1].labels[:2]) if len(elements) > 1 else "",
     }  # fmt: skip
 
 
+def _window_box(windows: list[Window], focus: Element) -> tuple[float, float, float, float] | None:
+    """Where the window with the focus is. If its title doesn't tell which one it is, everything of that app: a popup of it can be listed first."""
+    own = [w for w in windows if w.layer == 0 and focus.app and w.app.pid == focus.app.pid]
+    named = [w for w in own if w.title and focus.window and (w.title in focus.window or focus.window in w.title)]
+    boxes = [w.box for w in named[:1] or own]
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)) if boxes else None
+
+
+def _closes_by_itself(found: dict) -> bool:
+    """A menu, Spotlight or a notification is gone as soon as the user clicks a card."""
+    return any(element.role == "AXMenuItem" for element in found["elements"]) or any(app is not None and app.bundle.lower() in ("com.apple.spotlight", "com.apple.notificationcenterui") for app in found["apps"])
+
+
 def never(request: dict, found: dict) -> str | None:
     """What is not done with a card either."""
-    if any(title.startswith(OWN_WINDOW) or _TOOLS_WINDOW.search(title) for title in found["titles"]) and not (request["how"] == "key" and _LEAVES.fullmatch(request["key"])):
+    if any(OWN_WINDOW.search(title) or _TOOLS_WINDOW.search(title) for title in found["titles"]) and not (request["how"] == "key" and _LEAVES.fullmatch(request["key"])):
         return "This is the window of Cortex Engine itself, which only the user may use. Switch to another app or window first, for example with Cmd+Tab or Cmd+Space, and look again."
     if request["how"] == "type" and (found["secure"] or found["dialog"] or any(_is(app, _PRIVATE, _PRIVATE_NAMES) for app in found["apps"])):
         return SECURE
@@ -526,7 +541,7 @@ def risks(request: dict, found: dict) -> str:
     if found["secure"]:
         return "A password field is active."
     if apps[0] is None or any(element.app is None for element in found["elements"]):
-        return "It is not clear which app this belongs to."
+        return "macOS does not tell which app or button this is. If that happens often, allow Accessibility again and restart the apps."
     if how in ("click", "double", "drag") and (word := next((label for element in found["elements"] for label in element.labels if _ACTS.search(label)), None)):
         return f"This can send, change or delete something: {_line(word, 60)}"
     if how == "key" and request["key"] in _KEYS_ASK:
@@ -539,12 +554,12 @@ def risks(request: dict, found: dict) -> str:
             return f"Enter or Space can send, change or delete something here: {_line(word, 60)}"
         if focus.role == "AXButton" and not focus.labels:
             return "It is not clear which button this presses."
-    if spotlight and (how == "key" and request["key"] == "Tab" or how == "type" and (_ACTS.search(request["text"]) or _SENDS.search(request["text"]) or _RUNS.search(request["text"]))):
+    if spotlight and (how == "key" and request["key"] == "Tab" or how == "type" and (_ACTS.search(request["text"]) or re.search(r"\b(?:messages?|e?mail|text)\s+\S", request["text"], re.IGNORECASE) or _RUNS.search(request["text"]))):
         return "Spotlight can send or run something with this."
     if any(_finder(app) for app in apps):
         if how == "drag" or how == "key" and request["key"] in _FINDER_KEYS:
             return "This can move or delete files in the Finder."
-        if how in ("click", "double") and (not found["label"] or focus.role == "AXMenuItem"):  # its menus can delete, and have another name in each language
+        if how in ("click", "double") and (not found["label"] or focus.role == "AXMenuItem" and not _FINE_IN_FINDER.fullmatch(focus.labels[0])):  # its menus can delete, and have another name in each language
             return "This can open, move or delete files in the Finder."
         if how == "double" and _RUNS.search(found["label"]):
             return f"This can run a program: {_line(found['label'], 60)}"

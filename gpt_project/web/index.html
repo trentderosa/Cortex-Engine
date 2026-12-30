@@ -1360,7 +1360,7 @@
       const res = await apiFetch(MAC_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
       const data = await res.json();
       if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
-      macKey = data.key || "";
+      macKey = data.key || (data.on ? macKey : ""); // told only once
       setMacOn(data.on);
     }
 
