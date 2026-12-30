@@ -1060,14 +1060,14 @@ Large tasks filled one conversation with files and thoughts that the next step d
     In a project where the app finds no tests, no command that failed may stay failed (`broken`), and the answer says that there are none. Without the sandbox it stops before a commit until the user writes "continue". The gate before a merge wants checks or tests in any case.
   - **Reviewer**: a small worker commits, pushes and opens the pull request. It can commit only files that this task changed (`Bench.files`), so the user's own uncommitted files stay out. Then the app itself runs the independent review (Reviewer Model), waits for the checks and merges through the gate of section 0.22. A finding or a failed check goes to a new Coder, at most twice for one task (`MAX_FIXES`), and what it changes is tested before it is committed.
 - **How far it goes** is read from the user's own words by the app (`level`): changes, branch, push, pull request, or merge ("ship it", "then merge"). Only a clear order counts: "don't merge", "I'll merge it myself", "before you merge" "merge it when Sam approves" or a question limit it, and in doubt it is the smaller step. The only conditions it takes are those the app checks itself, such as "once CI is green". It merges only if everything around the order is known to be harmless, so a longer sentence may end at the open pull request; then "merge it" is enough.
-- **Without Full Autonomy** it stops at each card, as before. The brief and the next stage are kept (table `local_plans`), and the message after the click, or "continue", goes on there. Any other message drops them. The plan also holds exactly which changes were made and tested: if some were rejected, undone or edited by the user, it is all tested again, and if none are left, it ends.
+- **Without Full Autonomy** it stops at each card, as before. Files that the user edits by hand after approving a change card and before "continue" are not noticed, so a push or a pull request can contain them untested; a merge tests the real commit. The brief and the next stage are kept (table `local_plans`), and the message after the click, or "continue", goes on there. Any other message drops them. The plan also holds exactly which changes were made and tested: if some were rejected, undone or edited by the user, it is all tested again, and if none are left, it ends.
 - **On the page:** the stages are headings in the Agent steps, live and saved. Stop ends the worker that is active, and nobody comes after it.
 - The app takes its own steps with `take_step`, the same way as the model's. The answer at the end is written from the workers' reports; what was not reached is added by the app ("Still open").
 
 **Limits:** `/chat` without the stream always uses the single loop. The evaluation (`scripts/eval_local_agent.py`) and the older live checks are pinned to the single loop, so their reports stay comparable; the workers have no evaluation yet.
 Other programs that use the same Ollama make every step wait for theirs.
 
-**Checked:** `tests/test_local_workers.py`, `tests/test_page_local_projects.py`, and with the real model, sandbox and GitHub: `scripts/live_workers_check.py` LIVE_RESULT
+**Checked:** `tests/test_local_workers.py`, `tests/test_page_local_projects.py`, and with the real model, sandbox and GitHub: `scripts/live_workers_check.py`. On 2026-12-30 a question stayed in the single loop, Stop ended the Planner and nobody came after it, and a feature went through Planner, Coder and Tester to a clean review in about 3 minutes, with one model loaded at a time. **The merge at the end is not verified live yet:** GitHub Actions did not start any job that day, and the gate refused to merge without checks, as it should.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -1129,7 +1129,7 @@ Other programs that use the same Ollama make every step wait for theirs.
 
 ## Changelog (newest first)
 
-- **2026-12-30 (at)**: Pre-Audit and sequential workers (Planner, Coder, Tester, Reviewer) with a fresh context each, and the Execution mode. Suite **3,038 passed** (SQLite; Postgres in CI). See section 0.36.
+- **2026-12-30 (at)**: Pre-Audit and sequential workers (Planner, Coder, Tester, Reviewer) with a fresh context each, and the Execution mode. Suite **3,049 passed** (SQLite; Postgres in CI). See section 0.36.
 - **2026-12-30 (as)**: Three small fixes in the sidebar: quick clicks on two chats, the mode of a message, the Retry line of projects. Suite **2,900 passed** (SQLite; Postgres in CI). PR #39. See section 0.35.
 - **2026-12-29 (ar)**: Projects as folders in the sidebar, rename and delete also on the hosted service, Cortex and Cortex Code. Suite **2,875 passed** (SQLite; Postgres in CI). See section 0.34.
 - **2026-12-29 (aq)**: The agent keeps files in view during long work and doesn't stop halfway; Auto sign-in per login. Suite **2,841 passed** (SQLite; Postgres in CI). See section 0.33.

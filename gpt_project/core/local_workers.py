@@ -65,7 +65,9 @@ _AFTER = re.compile(
     rf"|(?:(?:once|when|after|if|as soon as)\s+)?{_CI}|(?:delete|remove|clean up)\s+(?:the\s+)?branch)(?![\w']))*[\s,]*", re.IGNORECASE
 )  # fmt: skip
 _CONDITION = re.compile(rf"\b(?:once|when|whenever|after|if|as soon as|until|till)\b(?!\s+{_CI})(?!\s+it(?:[\u2019']s| is| has been)?\s+merged\b)|\b(?:unless|before|provided|providing|assuming|pending|subject to)\b", re.IGNORECASE)
-_WAIT = re.compile(r"\b(?:wait\w*|hold|yet|later|tomorrow|first|pause|only|not until|not before)\b", re.IGNORECASE)
+# What may be said after the order: "don't touch the README". Everything else could be a reason to wait: "but check with Sam", "actually, don't".
+_HARMLESS = re.compile(r"\s*(?:(?:please\s+)?(?:don[\u2019']?t|do not|never)\s+(?:touch|change|edit|modify|rename|reformat)\s+[^,:]+|without\s+(?:touching|changing|editing|renaming)\s+[^,:]+)?\s*", re.IGNORECASE)
+_WAIT = re.compile(r"\b(?:ask|check with|let|wait\w*|hold|yet|later|tomorrow|first|pause|only|not until|not before)\b", re.IGNORECASE)
 _SOMEBODY = re.compile(r"\bapprov\w*|\bsign(?:s|ed)?[- ]?off\b|\bpermission\b|\bfeedback\b|\bgo-ahead\b", re.IGNORECASE)
 # Somebody else is to do it, or the text is about a program or a document: "Sam can review and merge it", "a script to build and ship it".
 _TOLD = re.compile(
@@ -85,8 +87,9 @@ def level(request: str) -> str:
     """
     wanted, most, branch, ordered = 0, len(LEVELS) - 1, False, False
     for clause in _CLAUSE.split(request):
-        # "Merge it, but only after Sam has looked": what comes later can hold back an order without naming it. To wait counts also when it was said before.
-        if _WAIT.search(clause) or (ordered and (_CONDITION.search(clause) or re.search(r"\b(?:i|we|me)\b", clause, re.IGNORECASE))):
+        # What comes later can hold back an order without naming it. To wait counts also when it was said before.
+        later = ordered and not _ORDER.search(clause) and not _HARMLESS.fullmatch(clause) and not _AFTER.fullmatch(clause)
+        if later or _WAIT.search(clause) or (ordered and _CONDITION.search(clause)):
             most = min(most, 3)
         clause = _WISH.sub("", clause).strip()
         if _HOLD.search(clause) or (clause.endswith("?") and not _WISH.search(request)):
