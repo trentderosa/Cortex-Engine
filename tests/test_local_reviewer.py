@@ -41,7 +41,7 @@ def answer_as(monkeypatch, asked, *agent, review=CLEAN):
     model = script(monkeypatch, *agent)
     real = model.chat_tools
 
-    def chat_tools(messages, tools, max_tokens, model=None, stop=None, effort=None):
+    def chat_tools(messages, tools, max_tokens, model=None, stop=None, effort=None, num_ctx=None):
         if messages[0]["content"] == lr.REVIEW_PROMPT:
             asked.append((model, effort, messages[1]["content"]))
             yield "content", review

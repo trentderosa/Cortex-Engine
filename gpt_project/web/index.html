@@ -714,6 +714,7 @@
     .vault-pane li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14px; }
     .vault-pane li div { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
     .vault-pane li small { display: block; color: var(--muted); }
+    .vault-pane li label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
     .vault-pane .login-fields { margin: 0 0 10px; max-width: none; }
     .vault-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 
@@ -757,6 +758,7 @@
     .change-actions button { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font: inherit; font-weight: 700; cursor: pointer; background: transparent; color: var(--ink); }
     .change-actions .approve { background: var(--brand); border-color: var(--brand); color: #fff; }
     .dark .change-actions .approve { color: #0d1117; }
+    .change-actions .quiet { border-color: transparent; color: var(--muted); font-weight: 500; text-decoration: underline; }
     .change-actions button:disabled { opacity: 0.5; cursor: default; }
     .change-actions span:empty { display: none; }
     .change-actions a { color: var(--link); }
@@ -947,7 +949,8 @@
       </header>
       <dialog id="vaultPane" class="vault-pane" aria-labelledby="vaultTitle">
         <h2 id="vaultTitle">Vault</h2>
-        <p>Logins for the desktop's browser. Passwords are kept in this Mac's Keychain. The model only ever sees the names of the websites, and a login is filled in only after you click a card.</p>
+        <p>Logins for the desktop's browser. Passwords are kept in this Mac's Keychain. The model only ever sees the names of the websites. A login is filled in only on exactly its own https website, after you click a card.</p>
+        <p>With <strong>Auto sign-in</strong>, Local Cortex fills in that login and signs in without the click, when the agent opens that website's sign-in page. Codes, Duo, passkeys and captchas still wait for you. After a wrong password it switches itself off.</p>
         <ul id="vaultList"></ul>
         <form id="vaultForm" autocomplete="off">
           <div class="login-fields">
@@ -1908,12 +1911,12 @@
       const problem = document.createElement("span");
       problem.className = "change-problem";
       problem.setAttribute("role", "alert");
-      const choices = !waiting ? [] : kind === "login" ? [["approve", "Fill in and sign in", true], ["approve", "Only fill in", false], ["reject", "Reject"]]
+      const choices = !waiting ? [] : kind === "login" ? [["approve", "Fill in and sign in", true], ["reject", "Reject"], ["approve", "Only fill in", false]]
         : [["approve", kind === "draft" ? "Fill in" : "Click it"], ["reject", "Reject"]];
       const buttons = choices.map(([decision, label, submit]) => {
         const button = document.createElement("button");
         button.type = "button";
-        button.className = submit === false ? "reject" : decision;
+        button.className = submit === false ? "quiet" : decision;
         button.textContent = label;
         button.addEventListener("click", async () => {
           buttons.forEach(b => (b.disabled = true));
@@ -1939,6 +1942,7 @@
         });
         return button;
       });
+      login?.onEnter(() => { if (!buttons[0].disabled) buttons[0].click(); });
       actions.append(state, ...buttons, problem);
       return card;
     }
@@ -1973,6 +1977,12 @@
         ready,
         read: () => (choice.value ? { login_id: Number(choice.value) } : { username: username.value, password: password.value, save: save.checked }),
         forget: () => { password.value = ""; },
+        onEnter: (act) => [username, password].forEach(el => el.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" || event.isComposing) return;
+          event.preventDefault();
+          if (username.value && password.value) act();
+          else (username.value ? password : username).focus();
+        })),
       };
     }
 
@@ -2549,7 +2559,22 @@
             button.addEventListener("click", act);
             return button;
           });
-          row.append(about, ...buttons);
+          const auto = inputOf("checkbox", { "aria-label": `Auto sign-in on ${login.domain} as ${login.username}` });
+          auto.checked = login.auto_sign_in;
+          auto.addEventListener("change", async () => {
+            auto.disabled = true;
+            try {
+              const { domain, label, username } = login;
+              await vaultRequest(`/${login.id}`, "PUT", { domain, label, username, auto_sign_in: auto.checked });
+              login.auto_sign_in = auto.checked;
+              statusEl.textContent = `Auto sign-in is ${auto.checked ? "on" : "off"} for ${login.domain}.`;
+            } catch (err) {
+              auto.checked = login.auto_sign_in;
+              statusEl.textContent = showHidden(err.message);
+            }
+            auto.disabled = false;
+          });
+          row.append(about, labelled("Auto sign-in", auto, "check"), ...buttons);
           return row;
         }));
         statusEl.textContent = status || (logins.length ? "" : "No logins are saved yet.");

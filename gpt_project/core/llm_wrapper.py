@@ -189,11 +189,11 @@ class OllamaBackend:
             pass
         raise LLMError(f"The local model returned an error (HTTP {resp.status_code}).", detail=detail)
 
-    def _warn_if_context_full(self, data: dict) -> None:
+    def _warn_if_context_full(self, data: dict, num_ctx: int | None = None) -> None:
         # Ollama silently truncates prompts longer than num_ctx (dropping the start, which can
         # include the system prompt). Log counts only, never content.
         prompt_tokens = data.get("prompt_eval_count")
-        num_ctx = self._settings.ollama_num_ctx
+        num_ctx = num_ctx or self._settings.ollama_num_ctx
         if isinstance(prompt_tokens, int) and prompt_tokens >= num_ctx * 0.95:
             logger.warning("ollama_context_nearly_full prompt_tokens=%d num_ctx=%d", prompt_tokens, num_ctx)
 
@@ -228,6 +228,11 @@ class OllamaBackend:
         """How many tokens a prompt and its answer can have. Ollama silently cuts off the start of a longer prompt."""
         self._ensure_model(model, timeout=10)
         return min(self._settings.ollama_num_ctx, self._contexts.get(model) or self._settings.ollama_num_ctx)
+
+    def agent_context(self, model: str) -> int:
+        """The same for the local agent, whose window can be larger."""
+        self._ensure_model(model, timeout=10)
+        return min(self._settings.agent_num_ctx, self._contexts.get(model) or self._settings.agent_num_ctx)
 
     def _think(self, model: str, effort: str | None) -> str | bool:
         """The value for Ollama. It takes any text and ignores what it doesn't know, so an unknown level is refused here."""
@@ -297,17 +302,19 @@ class OllamaBackend:
 
     def chat_tools(
         self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None, stop: StopSignal | None = None,
-        effort: str | None = None,
+        effort: str | None = None, num_ctx: int | None = None,
     ) -> Generator[tuple[str, object], None, None]:
         """One round with native tool calling: ("thinking", text) and ("content", text) as they are written, ("calls", list), then
         ("done", why it ended).
 
         Unlike chat_stream, an empty reply is not an error here. The caller decides what to do about it.
+        num_ctx: how large the window has to be for these messages, if not as usual (agent_context).
         stop closes the connection, also while Ollama still reads the prompt. That ends its work, and is an LLMError here.
         """
         model = model or self._settings.model
         self._ensure_model(model)
         payload = self._payload(messages, 0.2, max_tokens, model, stream=True, think=self._think(model, effort))
+        payload["options"]["num_ctx"] = num_ctx or self._settings.ollama_num_ctx
         if tools:
             payload["tools"] = tools
         reason = ""
@@ -362,7 +369,7 @@ class OllamaBackend:
                         continue
                     self._check_body(obj, model)
                     if obj.get("done"):
-                        self._warn_if_context_full(obj)
+                        self._warn_if_context_full(obj, payload["options"]["num_ctx"])
                     yield obj
                     if obj.get("done"):
                         return
@@ -577,6 +584,9 @@ class LLMWrapper:
     def context(self, model: str) -> int:
         return self._backend.context(model) if isinstance(self._backend, OllamaBackend) else self.settings.ollama_num_ctx
 
+    def agent_context(self, model: str | None) -> int:
+        return self._backend.agent_context(model or self.model) if isinstance(self._backend, OllamaBackend) else self.settings.agent_num_ctx
+
     def _extra(self, effort: str | None) -> dict:
         return {"effort": effort} if effort and self.has_efforts else {}
 
@@ -592,12 +602,12 @@ class LLMWrapper:
 
     def chat_tools(
         self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None, stop: StopSignal | None = None,
-        effort: str | None = None,
+        effort: str | None = None, num_ctx: int | None = None,
     ) -> Generator[tuple[str, object], None, None]:
         """Local-only: the tools read files of this machine, so their results may never go to a hosted model."""
         if not self.settings.local_only or not isinstance(self._backend, OllamaBackend):
             raise LLMUnsupported("The local agent works only with a local model.")
-        yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model, stop, effort)
+        yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model, stop, effort, num_ctx)
 
     def analyze_image(self, image_data_url: str, instruction: str | None = None) -> str:
         return self._backend.analyze_image(image_data_url, instruction, self.model)

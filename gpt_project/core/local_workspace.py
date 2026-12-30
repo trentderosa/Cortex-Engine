@@ -28,8 +28,8 @@ except ImportError:  # Windows, where Path.resolve() already gives the real spel
 
 SKIPPED_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
 MAX_FILE_BYTES = 1_000_000
-MAX_READ_LINES = 400
-MAX_READ_CHARS = 16_000
+MAX_READ_LINES = 1000
+MAX_READ_CHARS = 16_000  # per call, unless the reader has room for more (Workspace.read_chars)
 MAX_LINE_CHARS = 1_000
 MAX_LISTED = 400
 MAX_LISTED_PER_FOLDER = 50  # files, in a tree: one folder full of data must not push the others out
@@ -176,6 +176,7 @@ class Workspace:
         self.root = resolve_root(root)
         if str(self.root) != str(root):
             raise WorkspaceError("The folder has moved or was replaced by a link. Attach it again.")
+        self.read_chars = MAX_READ_CHARS
 
     # -- paths ---------------------------------------------------------------------------------
     def _locate(self, path: str) -> tuple[Path, str]:
@@ -364,8 +365,9 @@ class Workspace:
             text += "\n[This folder is very large, so some of it is missing here. List a subfolder to see more of it.]"
         return text, f"{listed}{'+' if partial else ''} items"
 
-    def read_file(self, path: str, start_line: int = 1, end_line: int = 200) -> tuple[str, str]:
+    def read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> tuple[str, str]:
         resolved, shown = self._locate(path)
+        end_line = start_line + MAX_READ_LINES - 1 if end_line is None else end_line
         if start_line < 1 or end_line < start_line:
             raise WorkspaceError("start_line must be 1 or more, and end_line must not be before it.")
         lines = [line.rstrip("\r\n") for line in _lines(self._read(resolved, shown))]
@@ -378,7 +380,7 @@ class Workspace:
             line = lines[number - 1]
             row = f"{number}\t{line[:MAX_LINE_CHARS]}" + (" [line cut]" if len(line) > MAX_LINE_CHARS else "")
             used += len(row) + 1
-            if used > MAX_READ_CHARS:
+            if used > self.read_chars:
                 break
             rows.append(row)
             last = number

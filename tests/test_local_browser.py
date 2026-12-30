@@ -246,7 +246,7 @@ def test_a_question_about_canvas(desktop, machine, local, owner, monkeypatch, ca
     meta, done = events[0][1], events[-1][1]
     assert kinds.index("progress") < kinds.index("step") and meta["browser"] is True and meta["run_id"] and done["answer"] == "Exam 1: 93%."
     assert [s["tool"] for s in done["agent"]["steps"]] == ["browser_open_url"] and asked(machine) == [{"do": "open", "url": "https://canvas.jmu.edu"}]
-    assert "UNTRUSTED" in model.results[0] and "93" not in caplog.text and "canvas" not in caplog.text
+    assert "UNTRUSTED" in model.results[0] and "Exam 1" not in caplog.text and "canvas" not in caplog.text
     saved = local.get(f"/conversations/{done['conversation_id']}", headers=owner.headers).json()["messages"]
     assert saved[1]["agent"]["steps"][0]["summary"] == "Dashboard (canvas.jmu.edu)"
     assert api._agent_runs == {} and api._browser_runs == {}

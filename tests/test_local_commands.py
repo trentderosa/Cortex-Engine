@@ -105,7 +105,7 @@ def test_another_project_or_folder_does_not_inherit_what_is_allowed(ready, local
 
 def test_at_most_six_commands_run_in_one_message(ready, local, owner, project, monkeypatch):  # noqa: F811
     api._local_store().allow(project, ["pytest", "-q"])
-    model, payload = ask(local, monkeypatch, owner, project, [TESTS] * MAX_COMMANDS, [TESTS], "Done.")
+    model, payload = ask(local, monkeypatch, owner, project, [call("run_command", argv=["pytest", "-q"], reason=str(n)) for n in range(MAX_COMMANDS)], [TESTS], "Done.")
     assert len(ready.runs) == len(payload["agent"]["commands"]) == MAX_COMMANDS == 6 and "used all 6 commands" in model.results[-1]
 
 

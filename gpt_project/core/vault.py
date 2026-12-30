@@ -151,8 +151,8 @@ class Vault:
         """What the model may know: websites and labels."""
         return [{"domain": login["domain"], "label": login["label"]} for login in self.list()]
 
-    def save(self, domain: str, label: str, username: str, password: str | None, login_id: int | None = None) -> dict:
-        """A new login, or a changed one. password None: it stays as it is."""
+    def save(self, domain: str, label: str, username: str, password: str | None, login_id: int | None = None, auto_sign_in: bool | None = None) -> dict:
+        """A new login, or a changed one. password None: it stays as it is. auto_sign_in None: that too, but it is off for a new login and for another website."""
         domain, label, username = clean_domain(domain), " ".join(label.split())[:80], username.strip()
         old = self._own(login_id) if login_id else None
         if not username or (not old and not password):
@@ -166,7 +166,11 @@ class Vault:
         if old:
             if password:
                 self.keychain.set(self._account(login_id), password.encode())
+            if old["domain"] != domain:
+                self.store.set_auto_sign_in(login_id, False)
             self.store.change_login(login_id, domain, label, username)
+            if auto_sign_in is not None:
+                self.store.set_auto_sign_in(login_id, auto_sign_in)
             return self._own(login_id)
         made = self.store.add_login(self.user_id, domain, label, username)
         try:
@@ -174,7 +178,17 @@ class Vault:
         except BaseException:
             self.store.delete_login(made)
             raise
+        if auto_sign_in:
+            self.store.set_auto_sign_in(made, True)
         return self._own(made)
+
+    def auto(self, host: str) -> dict | None:
+        """The login that the user lets the app use on exactly this host without a click. None also if there are two: then the user has to choose."""
+        found = [login for login in self.list(host) if login["auto_sign_in"]]
+        return found[0] if len(found) == 1 else None
+
+    def stop_auto(self, login_id: int) -> None:
+        self.store.set_auto_sign_in(self._own(login_id)["id"], False)
 
     def delete(self, login_id: int) -> None:
         self._own(login_id)
@@ -182,7 +196,7 @@ class Vault:
         self.store.delete_login(login_id)
 
     def secret(self, login_id: int) -> tuple[dict, str]:
-        """(the login, its password). Only for filling it in after the user approved that."""
+        """(the login, its password). Only for filling it in, after the user approved that or switched Auto sign-in on for it."""
         login = self._own(login_id)
         found = self.keychain.get(self._account(login_id))
         if found is None:

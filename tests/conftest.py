@@ -113,6 +113,14 @@ def _reset_rate_limiters():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _agent_context(monkeypatch):
+    """The real one asks Ollama for the model's window. tests/test_llm_backend.py tests it below this."""
+    from gpt_project.core.llm_wrapper import LLMWrapper
+
+    monkeypatch.setattr(LLMWrapper, "agent_context", lambda self, model=None: self.settings.agent_num_ctx)
+
+
 @pytest.fixture()
 def client(api_client):
     # The TestClient is session-scoped, so cookies set by /auth/register or /auth/login in one

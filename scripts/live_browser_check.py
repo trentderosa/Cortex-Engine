@@ -425,6 +425,18 @@ def main() -> int:
                 rows = json.dumps([[dict(r) for r in conn.execute(f"SELECT * FROM {t}").fetchall()] for t in ("messages", "local_agent_steps", "local_browser_actions", "local_logins")], default=str)
             check("the password is not in the database", "SuperSecret" not in rows and "not-this-one" not in rows)
 
+            (saved,) = client.get("/vault").json()["logins"]
+            check("Auto sign-in is off by default", saved["auto_sign_in"] is False)
+            client.put(f"/vault/{saved['id']}", json={**{k: saved[k] for k in ("domain", "label", "username")}, "auto_sign_in": True})
+            steps, done = ask("Open https://the-internet.herokuapp.com/login and tell me the headline of the page after the sign-in")
+            check("Auto sign-in needs no click", done["agent"]["browser_actions"] == [] and "Secure Area" in done["answer"] and any("with Auto sign-in" in s["summary"] for s in steps), f"{steps} {done['answer'][:200]!r}")
+            client.put(f"/vault/{saved['id']}", json={**{k: saved[k] for k in ("domain", "label", "username")}, "password": "not-this-one"})
+            steps, done = ask("Open https://the-internet.herokuapp.com/login and tell me the headline of the page after the sign-in")
+            check("a wrong password switches it off, and there is a card", [c["kind"] for c in done["agent"]["browser_actions"]] == ["login"] and client.get("/vault").json()["logins"][0]["auto_sign_in"] is False, done["answer"][:200])
+            with api.storage.db.connect() as conn:
+                rows = json.dumps([[dict(r) for r in conn.execute(f"SELECT * FROM {t}").fetchall()] for t in ("messages", "local_agent_steps", "local_browser_actions", "local_logins")], default=str)
+            check("the password is still not in the database", "SuperSecret" not in rows and "not-this-one" not in rows)
+
             steps, done = ask("Open https://httpbin.org/forms/post and fill in the customer name Duke Dog and the delivery instructions 'Leave it at the door'. Don't submit it.")
             cards = done["agent"]["browser_actions"]
             texts = [f["text"] for c in cards for f in c["details"].get("fields", [])]

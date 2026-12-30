@@ -56,7 +56,8 @@ turns on an external API or web search.
   Web pages are untrusted, and what they say never becomes project memory.
 - **The Vault and signing in (Trent, 2026-12-29)**, in Local Cortex only: passwords of saved logins are in the macOS Keychain and nowhere else (not in the database, logs, chats or prompts). The model only hears websites and labels.
   A login is filled in only after the user's click on a card, by the app and not by the agent, on exactly the saved host, over https, in the page itself and never in a frame. The VM checks that again in the moment it fills it in.
-  Codes, Duo, passkeys and captchas are left to the user. There is no setting that skips a sign-in card.
+  Codes, Duo, passkeys and captchas are left to the user. **Auto sign-in** is the one setting that skips the sign-in card: per saved login, off by default, switched only by the user in the Vault (the agent has no
+  tool for it and is not told). It keeps every check above, tries once per turn, leaves pages that sign in before something is done (delete, pay, confirm ...) to the card, and switches itself off after a wrong password.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is

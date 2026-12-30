@@ -1318,3 +1318,20 @@ def test_real_config_module_untouched_by_dotenv_tests():
     from gpt_project.core import config as cfg
     from gpt_project.core import llm_wrapper as w
     assert w.LLMConfigError is cfg.LLMConfigError is LLMConfigError
+
+
+def test_the_agents_window_is_the_models_at_most():
+    settings = resolve_llm_settings({})
+    for most, expected in ((1_048_576, 65536), (40_000, 40_000)):
+        def handler(request, most=most):
+            if request.url.path == "/api/show":
+                return httpx.Response(200, json={"model_info": {"x.context_length": most}})
+            sent.append(json.loads(request.content)["options"]["num_ctx"])
+            return httpx.Response(200, content=b'{"message": {"content": "x"}, "done": true}\n')
+
+        sent = []
+        backend = OllamaBackend(settings, transport=httpx.MockTransport(handler))
+        assert backend.agent_context("m") == expected and backend.context("m") == 32768
+        list(backend.chat_tools([], [], 10, "m", num_ctx=expected))
+        list(backend.chat_tools([], [], 10, "m"))
+        assert sent == [expected, 32768]

@@ -36,12 +36,12 @@ def test_add_edit_and_delete_a_login(vault, keychain):
     assert status(vault) == "Saved." and vault.run("byId('vaultPassword').value") == "" and list(keychain.values()) == [WORD.encode()]
     shown = vault.run("byId('vaultList').textContent")
     assert HOST in shown and NAME in shown and WORD not in shown and "\u2022" in shown
-    vault.run("byId('vaultList').children[0].children[1].click()")
+    vault.run("byId('vaultList').children[0].children[2].click()")
     assert vault.run("[byId('vaultUsername').value, byId('vaultPassword').value]") == [NAME, ""]
     vault.run("(byId('vaultLabel').value = 'School', 1)")
     vault.run("byId('vaultForm').fire('submit')")
     assert "School" in vault.run("byId('vaultList').textContent") and list(keychain.values()) == [WORD.encode()]
-    vault.run("byId('vaultList').children[0].children[2].click()")
+    vault.run("byId('vaultList').children[0].children[3].click()")
     assert vault.run("byId('vaultList').children.length") == 0 and keychain == {}
 
 
@@ -90,6 +90,34 @@ def test_a_saved_login_is_offered_only_on_its_own_website(vault):
     vault.run("(globalThis.code = 409, globalThis.reply = { detail: 'x' }, 1)")
     press(vault, "Only fill in")
     assert json.loads(vault.run("sent[0][1]")) == {"login_id": 1, "submit": False}
+
+
+def test_auto_sign_in_is_switched_for_one_login(vault):
+    add(vault)
+    box = "byId('vaultList').children[0].querySelectorAll('*').filter(e => e.type === 'checkbox')[0]"
+    saved = "real('/vault').then(r => r.json()).then(d => d.logins.map(l => l.auto_sign_in))"
+    vault.run("(globalThis.real = apiFetch, 1)")
+    assert vault.run(f"{box}.checked") is False and vault.run(saved) == [False], "off by default"
+    vault.run(f"({box}.checked = true, 1)")
+    vault.run(f"{box}.fire('change')")
+    assert status(vault) == f"Auto sign-in is on for {HOST}." and vault.run(saved) == [True]
+    vault.run("(apiFetch = async () => new Response(JSON.stringify({ detail: 'no' }), { status: 409 }), 1)")
+    vault.run(f"({box}.checked = false, 1)")
+    vault.run(f"{box}.fire('change')")
+    assert status(vault) == "no" and vault.run(f"{box}.checked") is True, "it shows what is saved"
+
+
+def test_signing_in_is_the_main_button_and_enter_presses_it(page):  # noqa: F811
+    action = card(page, "login", {})
+    buttons = "place.querySelectorAll('*').filter(b => b.tag === 'button')"
+    assert page.run(f"{buttons}.map(b => [b.textContent, b.className])") == [["Fill in and sign in", "approve"], ["Reject", "reject"], ["Only fill in", "quiet"]]
+    enter = "fire('keydown', { key: 'Enter', preventDefault() {} })"
+    page.run(f"({INPUTS}[0].value = 'me', globalThis.reply = {json.dumps({**action, 'status': 'done', 'result': {'summary': 'x', 'go_on': False}})}, 1)")
+    page.run(f"{INPUTS}[0].{enter}")
+    assert page.run("sent") == [], "without a password it only goes on to that field"
+    page.run(f"({INPUTS}[1].value = 'word', 1)")
+    page.run(f"{INPUTS}[1].{enter}")
+    assert json.loads(page.run("sent[0][1]"))["submit"] is True and page.run("sent.length") == 1
 
 
 def test_a_draft_and_a_click_show_exactly_what_happens(page):  # noqa: F811

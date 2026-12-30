@@ -187,6 +187,7 @@ class LocalStore:
                 db.create(conn, table)
             for table in ("local_changes", "local_git_actions"):
                 db.add_column(conn, table, "auto", "INTEGER NOT NULL DEFAULT 0")  # 1: done with Full Autonomy, without a click
+            db.add_column(conn, "local_logins", "auto_sign_in", "INTEGER NOT NULL DEFAULT 0")  # 1: the user lets the app sign in there without a click
 
     def get_folder(self, workspace_id: str) -> str | None:
         with self.db.connect() as conn:
@@ -286,8 +287,8 @@ class LocalStore:
 
     def list_logins(self, user_id: int) -> list[dict]:
         with self.db.connect() as conn:
-            rows = conn.execute("SELECT id, domain, label, username FROM local_logins WHERE user_id = ? ORDER BY domain, label, id", (user_id,)).fetchall()
-        return [dict(row) for row in rows]
+            rows = conn.execute("SELECT id, domain, label, username, auto_sign_in FROM local_logins WHERE user_id = ? ORDER BY domain, label, id", (user_id,)).fetchall()
+        return [{**dict(row), "auto_sign_in": row["auto_sign_in"] == 1} for row in rows]
 
     def add_login(self, user_id: int, domain: str, label: str, username: str) -> int:
         with self.db.connect() as conn:
@@ -298,6 +299,10 @@ class LocalStore:
     def change_login(self, login_id: int, domain: str, label: str, username: str) -> None:
         with self.db.connect() as conn:
             conn.execute("UPDATE local_logins SET domain = ?, label = ?, username = ? WHERE id = ?", (domain, label, username, login_id))
+
+    def set_auto_sign_in(self, login_id: int, on: bool) -> None:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE local_logins SET auto_sign_in = ? WHERE id = ?", (int(on), login_id))
 
     def delete_login(self, login_id: int) -> None:
         with self.db.connect() as conn:
