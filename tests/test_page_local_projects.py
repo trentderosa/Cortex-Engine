@@ -82,7 +82,7 @@ def test_the_running_chat_in_the_history_is_not_loaded_again(working):
     count = page.run("chatEl.children.length")
     page.run("loadConversation()")
     assert page.run("chatEl.children.length") == count and "restored" not in page.chat
-    page.run("newChatEl.click()")
+    page.run("startNewChat(activeProjectId)")
     assert "Read calc.py" not in page.chat and "New chat started" in page.chat
     finish(page)
     assert "The answer." not in page.chat
@@ -93,7 +93,7 @@ def test_the_running_chat_in_the_history_is_not_loaded_again(working):
 def test_the_next_message_goes_to_the_open_chat(working, monkeypatch):
     page = working  # noqa: F811
     talk = page.run("conversationId")
-    page.run("newChatEl.click()")
+    page.run("startNewChat(activeProjectId)")
     finish(page)
     ask(page, monkeypatch, "Something new.")
     assert "Something new." in page.chat and "The answer." not in page.chat and page.run("conversationId") != talk and page.run(STRIP)[0] == "none"
@@ -232,8 +232,6 @@ def test_people_are_only_on_the_hosted_page(page, monkeypatch):  # noqa: F811
     assert page.run("byId('peopleSection').style.display") == "none"
     page.run("(async () => { const real = fetch; globalThis.fetch = async () => new Response(JSON.stringify({ local_only: false })); await refreshAuthRuntime(); fetch = real; })()")
     assert page.run("byId('peopleSection').style.display") == ""
-    page.run("(projects = [{ id: 'x', name: 'X', role: 'owner' }], renderProjectsList())")
-    assert page.run(MENU) is None, "and there is no menu"
 
 
 # -- the Reviewer Model --------------------------------------------------------------------------------------------------

@@ -54,6 +54,11 @@ class Page:
         return [" ".join(text.split()) for text in self.run("historyListEl.children.map(li => li.textContent)")]
 
     @property
+    def project_chats(self):
+        """What the open projects list under them."""
+        return [" ".join(text.split()) for text in self.run("workspaceListEl.querySelectorAll('.project-chats').flatMap(ul => ul.children.map(li => li.textContent))")]
+
+    @property
     def status(self):
         return self.run("authStatusEl.textContent")
 
@@ -228,7 +233,7 @@ def test_the_sidebar_follows_the_open_chat_and_not_an_old_project(page):
     """A project used earlier came back at sign-in while a general chat was open, so its replies never showed."""
     page.send()
     page.run("createProject('Launch')")
-    assert page.history == [EMPTY]
+    assert page.project_chats == ["No chats yet."]
     page.run("logoutBtnEl.click()")
     user = api.storage.get_user_by_email(page.email)["id"]
     page.run(f"localStorage.setItem(PROJECT_KEY, {json.dumps(api.storage.list_user_workspaces(user)[0]['id'])})")
@@ -245,7 +250,7 @@ def test_a_reply_moves_the_sidebar_to_its_own_project(page):
     page.run("leaveProject()")
     page.send()
     page.run(f"activateProject({json.dumps(project)}, {{ keepConversation: true }})")
-    assert page.history == [EMPTY]
+    assert page.project_chats == ["No chats yet."]
     page.send("And tomorrow?")
     assert page.history[0].startswith("Weather chat")
 
@@ -253,10 +258,7 @@ def test_a_reply_moves_the_sidebar_to_its_own_project(page):
 def test_project_chats_show_in_the_project_at_once(page):
     page.run("createProject('Launch')")
     page.send()
-    assert page.history[0].startswith("Weather chat")
-    assert page.run("[byId('historyTitle').textContent, leaveWorkspaceBtnEl.style.display]") == ["Chats in Launch", ""]
-    page.run("leaveWorkspaceBtnEl.click()")
-    assert page.run("[byId('historyTitle').textContent, leaveWorkspaceBtnEl.style.display]") == ["Chats", "none"]
+    assert page.project_chats[0].startswith("Weather chat") and page.history == [EMPTY]
 
 
 def test_project_memory_is_listed_and_can_be_forgotten(page):
@@ -292,7 +294,7 @@ def test_opening_the_page_again_restores_the_project_of_the_open_chat(page):
     page.run("(projects = [], activeProjectId = null, openChatProjectId = undefined, localStorage.removeItem(PROJECT_KEY))")
     page.run("(async () => { await loadConversation(); await loadProjects(); await refreshConversationList(); })()")
     assert page.run("activeProjectId") == project
-    assert page.history[0].startswith("Weather chat")
+    assert page.project_chats[0].startswith("Weather chat")
 
 
 def test_a_rejected_provider_key_is_not_an_ended_session(page, monkeypatch):

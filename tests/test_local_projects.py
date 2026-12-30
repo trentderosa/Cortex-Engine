@@ -179,11 +179,23 @@ def test_only_the_owner_on_this_computer(local, owner, project):  # noqa: F811
     assert api.storage.get_workspace(project)["name"] == "Calc"
 
 
-def test_the_hosted_service_has_neither(local, owner, project, monkeypatch):  # noqa: F811
+def test_on_the_hosted_service_only_the_owner_can(local, monkeypatch):  # noqa: F811
+    """It has none of the tables of Local Cortex, so it must not ask for them."""
     monkeypatch.setattr(api, "LLM_SETTINGS", replace(api.LLM_SETTINGS, local_only=False))
-    assert delete(local, owner, project).status_code == 403 and rename(local, owner, project, "New").status_code == 403
-    assert api.storage.get_workspace(project)["name"] == "Calc"
-    assert local.patch(f"/workspaces/{project}", json={"instructions": "Be brief"}, headers=owner.headers).status_code == 200, "what it had still works"
+    monkeypatch.setattr(api, "_local_store", lambda: pytest.fail("the hosted service used Local Cortex's store"))
+    owner, member, stranger = (User(local) for _ in range(3))  # noqa: F811
+    project = local.post("/workspaces", json={"name": "Launch"}, headers=owner.headers).json()["id"]  # noqa: F811
+    api.storage.add_workspace_member(project, member.id)
+    chat_id = api.storage.create_conversation(user_id=member.id, workspace_id=project)
+    api.storage.add_message(chat_id, "user", "Hello")
+    for user in (member, stranger):
+        assert rename(local, user, project, "Mine").status_code == 403 and delete(local, user, project).status_code == 403
+    path = f"/workspaces/{project}"
+    assert local.patch(path, json={"name": "Mine"}).status_code == 401 and local.delete(path).status_code == 401
+    assert rename(local, owner, project, " Launch\x07  2 ").json()["name"] == "Launch 2"
+    assert rename(local, owner, project, "\x07").status_code == 400
+    assert delete(local, owner, project).json() == {"deleted": True, "workspace_id": project}
+    assert api.storage.get_workspace(project) is None and not api.storage.conversation_exists(chat_id) and delete(local, owner, project).status_code == 404
 
 
 def test_a_late_answer_does_not_bring_a_deleted_chat_back(local, owner, project, monkeypatch):  # noqa: F811

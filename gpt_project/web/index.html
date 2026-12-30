@@ -535,6 +535,8 @@
         box-shadow: 4px 0 24px rgba(10, 20, 40, 0.18);
       }
       .sidebar-backdrop { display: block; }
+      header { flex-wrap: wrap; }
+      header > div { min-width: 0; max-width: 100%; }
       #chat { padding-bottom: 18px; }
       .composer-options { margin-left: 0; }
       .autonomy-badge { margin-left: 0; }
@@ -552,7 +554,7 @@
     .legal-links a:hover { text-decoration: underline; }
     .side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding: 0 4px 0 8px; margin-bottom: 4px; }
     .history-title, .knowledge-title { font-size: 13px; color: var(--muted); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .history-list, .knowledge-list, .workspace-proj-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+    .history-list, .knowledge-list, .workspace-proj-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
     .history-item, .workspace-item { position: relative; display: flex; align-items: center; min-width: 0; border-radius: 8px; color: var(--ink); }
     .history-item:hover, .workspace-item:hover { background: var(--hover); }
     .history-item:has(.active), .workspace-item.active { background: var(--brand-soft); }
@@ -569,7 +571,26 @@
       line-height: 1.35;
       cursor: pointer;
     }
-    .workspace-item-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .workspace-item-btn { display: flex; align-items: center; gap: 8px; }
+    .workspace-item-btn .workspace-item-name { flex: 1; }
+    .folder-icon { flex: none; width: 17px; height: 17px; color: var(--muted); }
+    .workspace-item.active .folder-icon, .workspace-item-btn[aria-expanded="true"] .folder-icon { color: var(--link); }
+    /* The chats of an open project, under its folder. */
+    .project-chats { list-style: none; margin: 2px 0 6px 16px; padding: 0 0 0 8px; border-left: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
+    li:has(.history-item-btn.active) > .workspace-item.active:not(:hover) { background: transparent; } /* one highlight is enough: the open chat's */
+    .workspace-item.active .workspace-item-name { font-weight: 700; }
+    .project-chats .history-item-btn { padding: 6px 8px; font-size: 13px; }
+    .project-chats .history-time { display: none; } /* it is in the tooltip */
+    .project-chats .link-btn { justify-self: start; padding: 5px 8px; font-size: 12px; }
+    .workspace-item-btn:focus-visible, .history-item-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+    .mode-switch { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 11px; background: var(--hover); }
+    .mode-switch button { border: 0; border-radius: 8px; padding: 6px 12px; background: transparent; color: var(--muted); font: 700 13px "Space Grotesk", system-ui, sans-serif; white-space: nowrap; cursor: pointer; }
+    .mode-switch button:hover { color: var(--ink); }
+    .mode-switch button[aria-pressed="true"] { background: var(--control); color: var(--ink); box-shadow: 0 1px 3px rgba(10, 20, 40, 0.18); }
+    .dark .mode-switch button[aria-pressed="true"] { background: var(--brand-soft); }
+    .mode-switch button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+    .project-section.code-hint { padding-top: 12px; padding-bottom: 12px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+    .code-hint .link-btn { padding-left: 0; }
     .history-item-btn:focus-visible, .workspace-item-btn:focus-visible, .history-del-btn:focus-visible, .project-section > summary:focus-visible, .link-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
     .history-del-btn, .knowledge-del-btn {
       border: 0;
@@ -735,15 +756,15 @@
     .desktop-screen { flex: 1; min-height: 0; background: #1d2b44; }
     .live-turn { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 18px; border-top: 1px solid var(--line); background: var(--brand-soft); font-size: 13px; }
     .live-turn span { min-width: 0; overflow-wrap: anywhere; }
-    .workspace-menu-btn { border: 0; background: transparent; color: var(--muted); border-radius: 6px; padding: 4px 9px; margin-right: 4px; font-size: 16px; line-height: 1; cursor: pointer; flex-shrink: 0; opacity: 0; }
-    .workspace-item:hover .workspace-menu-btn, .workspace-item.active .workspace-menu-btn, .workspace-menu-btn:focus-visible, .workspace-menu-btn[aria-expanded="true"] { opacity: 1; }
-    @media (hover: none) { .workspace-menu-btn { opacity: 1; } }
-    .workspace-menu-btn:hover { color: var(--ink); }
+    .workspace-menu-btn, .workspace-new-btn { border: 0; background: transparent; color: var(--muted); border-radius: 6px; padding: 4px 7px; margin-right: 2px; font-size: 16px; line-height: 1; cursor: pointer; flex-shrink: 0; opacity: 0; }
+    .workspace-item:hover :is(.workspace-menu-btn, .workspace-new-btn), .workspace-item:focus-within :is(.workspace-menu-btn, .workspace-new-btn), .workspace-menu-btn[aria-expanded="true"] { opacity: 1; }
+    @media (hover: none) { .workspace-menu-btn, .workspace-new-btn { opacity: 1; } }
+    .workspace-menu-btn:hover, .workspace-new-btn:hover { color: var(--ink); background: var(--control); }
     .workspace-menu { position: absolute; top: calc(100% - 4px); right: 4px; z-index: 5; display: grid; min-width: 150px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--input-bg); box-shadow: 0 8px 24px rgba(10, 20, 40, 0.2); }
     .workspace-menu button { border: 0; border-radius: 6px; padding: 8px 10px; background: transparent; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
     .workspace-menu button:hover { background: var(--hover); }
     .workspace-menu .danger { color: var(--error); }
-    .workspace-menu-btn:focus-visible, .workspace-menu button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+    .workspace-menu-btn:focus-visible, .workspace-new-btn:focus-visible, .workspace-menu button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
     .workspace-rename { display: grid; gap: 6px; flex: 1; min-width: 0; padding: 6px 8px; }
     .change-card { border: 1px solid var(--line); border-radius: 10px; margin-top: 10px; overflow: hidden; background: var(--pre-bg); }
     .change-head { padding: 8px 10px 0 10px; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
@@ -893,8 +914,7 @@
         </div>
         <div>
           <div class="side-head">
-            <div id="historyTitle" class="history-title">Chats</div>
-            <button id="leaveWorkspaceBtn" class="link-btn" type="button" style="display:none;">All chats</button>
+            <div class="history-title">Chats</div>
           </div>
           <ul id="historyList" class="history-list"></ul>
         </div>
@@ -936,7 +956,11 @@
     <main>
       <header>
         <div>
-          <div class="title">Conversation</div>
+          <div id="modeSwitch" class="mode-switch" role="group" aria-label="Mode" style="display:none;">
+            <button id="chatModeBtn" type="button" title="Chats, notes, the desktop and the Vault">Cortex</button>
+            <button id="codeModeBtn" type="button" title="Coding projects with a folder, sandboxes and GitHub">Cortex Code</button>
+          </div>
+          <div id="headerTitle" class="title">Conversation</div>
           <div id="headerWorkspaceBadge" class="workspace-chip muted" style="display:none;margin-top:6px;"></div>
           <span id="autonomyBadge" class="autonomy-badge" style="display:none;">Full Autonomy is on</span>
         </div>
@@ -1032,6 +1056,10 @@
             <label class="project-setting"><input id="projectSourcesOnly" type="checkbox"> <span><b>Sources only</b>Every chat here answers only from this project's files and memory, with citations. No web.</span></label>
           </div>
         </details>
+        <div id="codeHint" class="project-section code-hint" style="display:none;">
+          This project has a folder on this computer. In Cortex, answers don't use it.
+          <button id="codeHintBtn" class="link-btn" type="button">Open Cortex Code</button>
+        </div>
         <details id="localFolderSection" class="project-section" style="display:none;" open>
           <summary id="localFolderTitle">Local folder</summary>
           <div class="project-section-body">
@@ -1183,7 +1211,6 @@
     const notesListEl = document.getElementById("notesList");
     const workspaceSectionEl = document.getElementById("workspaceSection");
     const workspaceToggleBtnEl = document.getElementById("workspaceToggleBtn");
-    const leaveWorkspaceBtnEl = document.getElementById("leaveWorkspaceBtn");
     const workspaceListEl = document.getElementById("workspaceList");
     const workspaceCreatorEl = document.getElementById("workspaceCreator");
     const newWorkspaceNameEl = document.getElementById("newWorkspaceName");
@@ -1236,11 +1263,40 @@
       }
     }
 
+    // Local Cortex has two modes. Cortex: chats, notes, the desktop. Cortex Code: also the project's folder, sandboxes and GitHub.
+    // Until the user chooses, a project with a folder is in Cortex Code. The hosted page has no modes, and never shows what belongs to Cortex Code.
+    const MODE_KEY = "cortex_mode";
+    let chosenMode = localStorage.getItem(MODE_KEY);
+
+    function codeMode() {
+      if (!authRuntime?.local_only) return false;
+      return chosenMode ? chosenMode === "code" : !!projects.find(p => p.id === activeProjectId)?.local_folder;
+    }
+
+    function setMode(mode) {
+      chosenMode = mode;
+      localStorage.setItem(MODE_KEY, mode);
+      renderWorkspaceIndicators();
+      renderLocalFolder(projects.find(p => p.id === activeProjectId));
+      renderProjectsList();
+    }
+
+    function renderMode() {
+      const local = !!authRuntime?.local_only;
+      document.getElementById("modeSwitch").style.display = local ? "" : "none";
+      document.getElementById("headerTitle").style.display = local ? "none" : "";
+      document.getElementById("codeModeBtn").setAttribute("aria-pressed", String(codeMode()));
+      document.getElementById("chatModeBtn").setAttribute("aria-pressed", String(!codeMode()));
+    }
+
+    document.getElementById("chatModeBtn").addEventListener("click", () => setMode("chat"));
+    for (const id of ["codeModeBtn", "codeHintBtn"]) document.getElementById(id).addEventListener("click", () => setMode("code"));
+
     function renderWorkspaceIndicators() {
       const active = projects.find(p => p.id === activeProjectId) || null;
-      leaveWorkspaceBtnEl.style.display = active ? "" : "none";
-      document.getElementById("historyTitle").textContent = active ? `Chats in ${active.name}` : "Chats";
-      document.getElementById("autonomyBadge").style.display = authRuntime?.local_only && active?.local_folder?.autonomy && !sourcesOnlyActive() ? "" : "none";
+      renderMode();
+      // An agent that is still at work keeps its badge in Cortex too.
+      document.getElementById("autonomyBadge").style.display = (codeMode() || (authRuntime?.local_only && agentRun)) && active?.local_folder?.autonomy && !sourcesOnlyActive() ? "" : "none";
       applyProjectPanel();
       if (headerWorkspaceBadgeEl) {
         headerWorkspaceBadgeEl.style.display = active ? "" : "none";
@@ -1273,7 +1329,7 @@
     document.getElementById("closeProjectPanelBtn").addEventListener("click", () => setProjectPanel(false));
 
     function folderLabel(project) {
-      if (!authRuntime?.local_only || !project.local_folder) return "";
+      if (!codeMode() || !project.local_folder) return "";
       const name = project.local_folder.path.split(/[\\/]/).pop();
       return ` \u00b7 Folder: ${name}` + (sourcesOnlyActive() ? " (off: Sources only)" : "");
     }
@@ -1297,12 +1353,12 @@
         ? "Set in this project's settings"
         : "Answer only from uploaded files and project memory, with citations. No web, no outside knowledge.";
       document.getElementById("sourcesOnlyLabel").textContent = byProject ? "Sources only: on for this project" : on ? "Sources only: on" : "Sources only";
-      promptEl.placeholder = on ? "Ask your sources..." : "Ask anything...";
+      promptEl.placeholder = on ? "Ask your sources..." : codeMode() ? "What should Cortex Code work on?" : "Ask anything...";
       webSearchEl.disabled = !webAvailable || on;
       webSearchToggleEl.style.opacity = on ? "0.5" : "";
       webSearchToggleEl.title = on ? "Off while Sources only is on" : "";
       // Weather, stocks and news need the web.
-      for (const chip of starterPromptsEl.querySelectorAll(".starter-chip")) chip.style.display = on ? "none" : "";
+      for (const chip of starterPromptsEl.querySelectorAll(".starter-chip")) chip.style.display = on || codeMode() ? "none" : "";
     }
 
     function renderProjectSettings(project) {
@@ -1326,7 +1382,8 @@
     let shownFolderProjectId = null;
 
     function renderLocalFolder(project) {
-      const available = !!authRuntime?.local_only && project?.role === "owner";
+      const available = codeMode() && project?.role === "owner";
+      document.getElementById("codeHint").style.display = authRuntime?.local_only && !codeMode() && project?.local_folder ? "" : "none";
       document.getElementById("localFolderSection").style.display = available ? "" : "none";
       const folder = available ? project.local_folder : null;
       if (shownFolderProjectId !== (project?.id || null)) {
@@ -2107,7 +2164,7 @@
               card.parentNode.insertBefore(renderGitCard(data), card);
               card.remove();
             }
-            if (data.status === "done") await continueAfter(data, `Approved. ${[data.result.summary, data.result.url].filter(Boolean).join(" ")}\nContinue if there is more to do.`);
+            if (data.status === "done") await continueAfter(data, `Approved. ${[data.result.summary, data.result.url].filter(Boolean).join(" ")}\nContinue if there is more to do.`, true);
           } catch (err) {
             state.textContent = before;
             problem.textContent = showHidden(err.message);
@@ -2184,11 +2241,12 @@
 
     // The agent goes on with the output, as an ordinary message that the user can see. Not if the user is doing something else by now.
     async function continueAfterCommand(command) {
-      await continueAfter(command, `The command has run: ${command.command.slice(0, 300)}\nContinue with its result.`);
+      await continueAfter(command, `The command has run: ${command.command.slice(0, 300)}\nContinue with its result.`, true);
     }
 
-    async function continueAfter(decided, message) {
+    async function continueAfter(decided, message, coding = false) {
       if (conversationId !== decided.conversation_id || sendEl.disabled) return;
+      if (coding && !codeMode()) setMode("code"); // the card's work goes on where the agent has the folder
       addBubble(message, "user");
       await sendMessage(message, true, false); // files chosen for the user's own next message stay where they are
     }
@@ -2453,6 +2511,7 @@
         if (notesListEl) notesListEl.innerHTML = "";
         activeProjectId = null;
         projects = [];
+        projectChats.clear();
         shownInstructions = { projectId: null, text: "" };
         projectInstructionsEl.value = "";
         setWorkspaceCreatorOpen(false);
@@ -2492,7 +2551,7 @@
       if (activeProjectId) await loadProjectDetail(activeProjectId);
     }
 
-    // The sidebar lists the active project's chats, so it must be the project of the open chat.
+    // The next message goes to the active project, so it must be the project of the open chat.
     function followChatProject(projectId) {
       openChatProjectId = projectId || null;
       if (openChatProjectId === activeProjectId) return;
@@ -2501,7 +2560,7 @@
       } else if (projects.find(p => p.id === openChatProjectId)) {
         activeProjectId = openChatProjectId;
         localStorage.setItem(PROJECT_KEY, activeProjectId);
-        renderProjectsList();
+        setProjectOpen(activeProjectId, true);
         renderWorkspaceIndicators();
         loadProjectDetail(activeProjectId);
       }
@@ -2801,6 +2860,7 @@
         applyWebAvailability(authRuntime);
         document.getElementById("peopleSection").style.display = authRuntime.local_only ? "none" : ""; // Local Cortex has one user
         renderDesktop();
+        renderWorkspaceIndicators();
         const directResetEnabled = !!authRuntime.password_reset_dev_mode;
         resetNewPasswordEl.style.display = directResetEnabled && !currentUser ? "" : "none";
         resetPasswordBtnEl.style.display = directResetEnabled && !currentUser ? "" : "none";
@@ -3323,6 +3383,7 @@
             workspace_id: turn.projectId || null,
             use_web_search: webAvailable && webSearchEl.checked && !sourcesOnly,
             sources_only: sourcesOnly,
+            code: codeMode(), // what the switch shows
             user_timezone: browserTimeZone,
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
@@ -3455,6 +3516,7 @@
       } finally {
         hideThinking();
         setAgentRun(null);
+        renderWorkspaceIndicators(); // in Cortex the badge of Full Autonomy goes with the run
         sendEl.disabled = false;
         attachBtnEl.disabled = false;
         chips.forEach(chip => chip.disabled = false);
@@ -3465,9 +3527,16 @@
       return turn;
     }
 
-    async function loadConversation() {
+    // before: the chat that is still on the screen, when another one was chosen. If that one can't be loaded, the next message still belongs to the one on the screen.
+    async function loadConversation(before = null) {
       const opened = conversationId;
       if (!opened) return;
+      const goBack = () => {
+        if (!before) return;
+        setConversationId(before.id);
+        openChatProjectId = before.project;
+        addMeta("That chat could not be opened. Please try again.");
+      };
       if (liveTurn?.conversationId === opened) return liveTurn.kept ? showLiveTurn() : undefined; // it is on the page already
       try {
         const res = await apiFetch(`/conversations/${opened}`);
@@ -3475,7 +3544,10 @@
         if (!res.ok) {
           if (isConversationAccessError(res.status, await res.text())) {
             resetConversationState();
+            goBack();
             await refreshConversationList();
+          } else {
+            goBack();
           }
           return;
         }
@@ -3492,7 +3564,7 @@
         addMeta("Conversation restored.");
         await refreshConversationList();
       } catch (_) {
-        // Ignore restore failures and continue with a fresh visible window.
+        if (conversationId === opened && openChatProjectId === undefined) goBack(); // otherwise go on with a fresh window
       }
     }
 
@@ -3541,7 +3613,44 @@
       historyListEl.prepend(note);
     }
 
+    // One chat, in "Chats" or under its project.
+    function renderChatRow(convo) {
+      const li = document.createElement("li");
+      li.className = "history-item";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "history-item-btn";
+      btn.focusKey = `chat ${convo.conversation_id}`;
+      if (convo.conversation_id === conversationId) btn.classList.add("active");
+      btn.innerHTML = `<span class="history-preview">${escapeHtml(convo.title || convo.preview || "New conversation")}</span><span class="history-time">${fmtDate(convo.last_message_at || convo.created_at)}</span>`;
+      btn.title = `${convo.title || convo.preview || "New conversation"}\n${fmtDate(convo.last_message_at || convo.created_at)}`;
+      btn.addEventListener("click", async () => {
+        const before = { id: conversationId, project: openChatProjectId };
+        setConversationId(convo.conversation_id);
+        await loadConversation(before);
+        await refreshConversationList();
+        promptEl.focus();
+      });
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "history-del-btn";
+      delBtn.title = "Delete conversation";
+      delBtn.focusKey = `delete ${convo.conversation_id}`;
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteConversation(convo.conversation_id);
+      });
+      li.append(btn, delBtn);
+      return li;
+    }
+
+    // "Chats" always lists the chats without a project. Those of the open projects are in the tree above it.
     async function refreshConversationList() {
+      await Promise.all([refreshGeneralChats(), ...projects.filter(p => openProjects.has(p.id)).map(p => loadProjectChats(p.id))]);
+    }
+
+    async function refreshGeneralChats() {
       const request = ++historyRequest; // a slow, older answer must not replace a newer one
       const failed = (reason) => {
         if (request !== historyRequest) return;
@@ -3550,11 +3659,8 @@
         showHistoryNote("Could not load your conversations. ", refreshConversationList); // keep what is already listed
       };
       try {
-        const includeIds = !activeProjectId ? loadRecentConversationIds().join(",") : "";
-        const query = activeProjectId
-          ? `/conversations?limit=50&workspace_id=${encodeURIComponent(activeProjectId)}`
-          : `/conversations?limit=50${includeIds ? `&include_ids=${encodeURIComponent(includeIds)}` : ""}`;
-        const res = await apiFetch(query);
+        const includeIds = loadRecentConversationIds().join(",");
+        const res = await apiFetch(`/conversations?limit=50&general=true${includeIds ? `&include_ids=${encodeURIComponent(includeIds)}` : ""}`);
         if (!res.ok) return failed(res.status);
         const data = await res.json();
         if (request !== historyRequest) return;
@@ -3563,32 +3669,7 @@
           showHistoryNote(currentUser ? "No saved conversations yet." : "Sign in to keep your chat history.");
           return;
         }
-        for (const convo of data.conversations || []) {
-          const li = document.createElement("li");
-          li.className = "history-item";
-          const btn = document.createElement("button");
-          btn.className = "history-item-btn";
-          if (convo.conversation_id === conversationId) btn.classList.add("active");
-          const workspaceTag = convo.workspace_id && !activeProjectId ? " • project" : "";
-          btn.innerHTML = `<span class="history-preview">${escapeHtml(convo.title || convo.preview || "New conversation")}</span><span class="history-time">${fmtDate(convo.last_message_at || convo.created_at)}${workspaceTag}</span>`;
-          btn.addEventListener("click", async () => {
-            setConversationId(convo.conversation_id);
-            await loadConversation();
-            await refreshConversationList();
-            promptEl.focus();
-          });
-          const delBtn = document.createElement("button");
-          delBtn.className = "history-del-btn";
-          delBtn.title = "Delete conversation";
-          delBtn.textContent = "×";
-          delBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            deleteConversation(convo.conversation_id);
-          });
-          li.appendChild(btn);
-          li.appendChild(delBtn);
-          historyListEl.appendChild(li);
-        }
+        for (const convo of data.conversations) historyListEl.appendChild(renderChatRow(convo));
       } catch (err) {
         failed(err.message);
       }
@@ -3635,7 +3716,10 @@
       renderAttachmentTray();
     });
 
-    newChatEl.addEventListener("click", () => {
+    // In a project, or a general one. "New chat" at the top is always a general one.
+    async function startNewChat(projectId = null) {
+      const switching = projectId && projectId !== activeProjectId ? activateProject(projectId, { announce: false, fresh: true }) : null;
+      if (!projectId && activeProjectId) leaveProject({ announce: false });
       setConversationId(null);
       clearChat();
       pendingFiles = [];
@@ -3648,9 +3732,14 @@
       } else {
         addMeta("New conversation started.");
       }
-      refreshConversationList();
+      asideEl.classList.remove("mobile-open");
+      applySidebarState();
       promptEl.focus();
-    });
+      await switching;
+      await refreshConversationList();
+    }
+
+    newChatEl.addEventListener("click", () => startNewChat());
 
     sourcesOnlyEl.addEventListener("change", () => {
       sourcesOnlyChosen = sourcesOnlyEl.checked;
@@ -3931,38 +4020,132 @@
       noteFileInputEl.value = "";
     });
 
+    // The tree: every project is a folder that shows its newest chats under it when it is open.
+    const OPEN_PROJECTS_KEY = "cortex_open_projects";
+    const SHOWN_CHATS = 5;
+    const projectChats = new Map(); // by project: { chats, all, failed, request }
+    let openProjects = new Set();
+    try {
+      openProjects = new Set(JSON.parse(localStorage.getItem(OPEN_PROJECTS_KEY) || "[]"));
+    } catch (_) {} // what was stored is no list
+
+    function setProjectOpen(projectId, open) {
+      if (open) openProjects.add(projectId);
+      else openProjects.delete(projectId);
+      localStorage.setItem(OPEN_PROJECTS_KEY, JSON.stringify([...openProjects]));
+      renderProjectsList();
+    }
+
+    async function loadProjectChats(projectId) {
+      const list = projectChats.get(projectId) || { chats: null, all: false, failed: false, request: 0 };
+      projectChats.set(projectId, list);
+      const request = ++list.request; // a slow, older answer must not replace a newer one
+      let chats = null;
+      try {
+        const res = await apiFetch(`/conversations?limit=${list.all ? 200 : SHOWN_CHATS + 1}&workspace_id=${encodeURIComponent(projectId)}`);
+        if (res.ok) chats = (await res.json()).conversations || [];
+      } catch (_) {}
+      if (request !== list.request || projectChats.get(projectId) !== list) return;
+      list.failed = !chats;
+      if (chats) list.chats = chats; // otherwise what is already listed stays
+      renderProjectsList();
+    }
+
+    function projectButton(className, text, projectId, onClick) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.textContent = text;
+      button.focusKey = `${className} ${projectId}`;
+      button.addEventListener("click", onClick);
+      return button;
+    }
+
+    function openProjectSettings(projectId) {
+      setProjectMenu({ id: null });
+      asideEl.classList.remove("mobile-open");
+      applySidebarState();
+      const opening = activateProject(projectId);
+      setProjectPanel(true);
+      return opening;
+    }
+
+    function renderProjectChats(project) {
+      const list = document.createElement("ul");
+      list.className = "project-chats";
+      const { chats, all, failed } = projectChats.get(project.id) || {};
+      const add = (className, ...content) => {
+        const li = document.createElement("li");
+        li.className = className;
+        li.append(...content);
+        list.appendChild(li);
+      };
+      const note = (text) => {
+        const span = document.createElement("span");
+        span.textContent = text;
+        add("workspace-empty", span);
+      };
+      for (const convo of (chats || []).slice(0, all ? undefined : SHOWN_CHATS)) list.appendChild(renderChatRow(convo));
+      if (failed) {
+        note("Could not load the chats.");
+        add("", projectButton("link-btn", "Retry", project.id, () => loadProjectChats(project.id)));
+      } else if (!chats) {
+        note("Loading...");
+      } else if (!chats.length) {
+        note("No chats yet.");
+      } else if (chats.length > SHOWN_CHATS) {
+        add("", projectButton("link-btn", all ? "Show less" : "Show more", project.id, () => {
+          projectChats.get(project.id).all = !all;
+          return loadProjectChats(project.id);
+        }));
+      }
+      return list;
+    }
+
+    const FOLDER_ICON = (open) => `<svg class="folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${
+      open
+        ? '<path d="M3 18V6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v2"/><path d="M3 18l2.6-6.8A2 2 0 0 1 7.5 10H20a1.5 1.5 0 0 1 1.4 2l-2 5.7A2 2 0 0 1 17.5 19H4a1 1 0 0 1-1-1z"/>'
+        : '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'
+    }</svg>`;
+
     function renderProjectsList() {
       if (!workspaceListEl) return;
-      const chosen = ["rename", "danger"].find(name => document.activeElement?.className === name); // the menu keeps the keyboard's place
+      const chosen = document.activeElement?.focusKey; // the list is built again after every answer: the keyboard keeps its place
       workspaceListEl.innerHTML = "";
       if (!projects.length) {
-        workspaceListEl.innerHTML = "<li class='workspace-empty'>No projects yet. Press + New to create one.</li>";
+        workspaceListEl.innerHTML = `<li class='workspace-empty'>No projects yet. Press + New to create one${codeMode() ? ", then give it a folder or a new GitHub repository" : ""}.</li>`;
         return;
       }
       for (const p of projects) {
         const li = document.createElement("li");
-        const isActive = p.id === activeProjectId;
-        li.className = "workspace-item" + (isActive ? " active" : "");
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "workspace-item-btn";
-        const count = Number(p.conversation_count || 0);
-        btn.innerHTML = `<span class="workspace-item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span><span class="workspace-item-meta">${count} chat${count !== 1 ? "s" : ""}</span>`;
-        btn.addEventListener("click", () => (p.id === activeProjectId ? setProjectPanel(true) : activateProject(p.id)));
-        if (authRuntime?.local_only && p.role === "owner") {
-          if (projectMenu.id === p.id && projectMenu.renaming) li.appendChild(renderProjectRename(p));
-          else li.append(btn, ...renderProjectMenu(p));
+        const row = document.createElement("div");
+        const open = openProjects.has(p.id);
+        row.className = "workspace-item" + (p.id === activeProjectId ? " active" : "");
+        if (projectMenu.id === p.id && projectMenu.renaming) {
+          row.appendChild(renderProjectRename(p));
         } else {
-          li.appendChild(btn);
+          const btn = projectButton("workspace-item-btn", "", p.id, () => {
+            setProjectOpen(p.id, !open);
+            if (!open) return loadProjectChats(p.id);
+          });
+          btn.innerHTML = `${FOLDER_ICON(open)}<span class="workspace-item-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>`;
+          btn.setAttribute("aria-expanded", String(open));
+          const add = projectButton("workspace-new-btn", "+", p.id, () => startNewChat(p.id));
+          add.title = "New chat in this project";
+          add.setAttribute("aria-label", `New chat in ${p.name}`);
+          row.append(btn, add, ...renderProjectMenu(p));
         }
+        li.appendChild(row);
+        if (open) li.appendChild(renderProjectChats(p));
         workspaceListEl.appendChild(li);
       }
       const { focus } = projectMenu;
       projectMenu.focus = null;
-      (focus || (chosen && workspaceListEl.querySelector("." + chosen)))?.focus();
+      const again = focus || (chosen && [...workspaceListEl.querySelectorAll("*")].find(el => el.focusKey === chosen));
+      again?.focus({ preventScroll: true });
     }
 
-    // The menu of one project, only in Local Cortex. The list is built again after every answer, so what is open or half typed is kept here.
+    // The menu of one project. The list is built again after every answer, so what is open or half typed is kept here.
     let projectMenu = { id: null };
 
     function setProjectMenu(menu) {
@@ -3972,14 +4155,7 @@
 
     function renderProjectMenu(project) {
       const isOpen = projectMenu.id === project.id;
-      const button = (className, text, onClick) => {
-        const made = document.createElement("button");
-        made.type = "button";
-        made.className = className;
-        made.textContent = text;
-        made.addEventListener("click", onClick);
-        return made;
-      };
+      const button = (className, text, onClick) => projectButton(className, text, project.id, onClick);
       const toggle = button("workspace-menu-btn", "\u22ef", () => setProjectMenu(isOpen ? { id: null } : { id: project.id, focusFirst: true }));
       toggle.setAttribute("aria-label", `Options for ${project.name}`);
       toggle.setAttribute("aria-expanded", String(isOpen));
@@ -3996,10 +4172,11 @@
         setProjectMenu({ id: project.id, renaming: true, input, problem: "", focus: input });
         input.select?.();
       });
-      menu.append(rename, button("danger", "Delete...", () => deleteProject(project)));
+      const settings = button("settings", "Project settings", () => openProjectSettings(project.id));
+      menu.append(settings, ...(project.role === "owner" ? [rename, button("danger", "Delete...", () => deleteProject(project))] : []));
       if (projectMenu.focusFirst) {
         projectMenu.focusFirst = false;
-        projectMenu.focus = rename;
+        projectMenu.focus = settings;
       }
       return [toggle, menu];
     }
@@ -4062,7 +4239,8 @@
     async function deleteProject(project) {
       setProjectMenu({ id: null, closed: project.id });
       const folder = project.local_folder ? " The folder on this computer stays as it is." : "";
-      if (!confirm(`Delete the project "${project.name}" with all its chats, uploaded files and memory? This cannot be undone.${folder}`)) return;
+      const chats = authRuntime?.local_only ? "all its chats" : "all its chats, also those of the people you invited";
+      if (!confirm(`Delete the project "${project.name}" with ${chats}, uploaded files and memory? This cannot be undone.${folder}`)) return;
       try {
         const res = await apiFetch(`/workspaces/${project.id}`, { method: "DELETE" });
         if (!res.ok && res.status !== 404) { // 404: it is gone already
@@ -4074,6 +4252,8 @@
         return;
       }
       projects = projects.filter(p => p.id !== project.id);
+      projectChats.delete(project.id);
+      setProjectOpen(project.id, false);
       if (liveTurn?.projectId === project.id) forgetTurn();
       if (activeProjectId === project.id) leaveProject({ announce: false });
       else renderProjectsList();
@@ -4141,8 +4321,18 @@
     async function loadProjects() {
       if (!currentUser || !workspaceListEl) return;
       try {
-        const res = await apiFetch("/workspaces");
-        if (!res.ok) return;
+        const res = await apiFetch("/workspaces").catch(() => null);
+        if (!res?.ok) {
+          if (currentUser && !projects.length) {
+            const li = document.createElement("li");
+            li.className = "workspace-empty";
+            const text = document.createElement("span");
+            text.textContent = "Could not load your projects. ";
+            li.append(text, projectButton("link-btn", "Retry", "", () => loadProjects().then(refreshConversationList)));
+            workspaceListEl.replaceChildren(li);
+          }
+          return;
+        }
         const data = await res.json();
         projects = data.workspaces || [];
 
@@ -4151,6 +4341,7 @@
           const saved = openChatProjectId === undefined ? localStorage.getItem(PROJECT_KEY) : openChatProjectId;
           if (saved && projects.find(p => p.id === saved)) {
             activeProjectId = saved;
+            if (localStorage.getItem(OPEN_PROJECTS_KEY) === null) setProjectOpen(saved, true);
           }
         }
 
@@ -4191,17 +4382,17 @@
     }
 
     async function activateProject(projectId, options = {}) {
-      const { announce = true, keepConversation = false, preserveChat = false } = options;
+      const { announce = true, keepConversation = false, preserveChat = false, fresh = false } = options;
       if (activeProjectId === projectId) return;
       setWorkspaceCreatorOpen(false);
-      if (!keepConversation && !preserveChat && liveTurn?.kept && liveTurn.projectId === projectId) return showLiveTurn(); // back to where it works
+      if (!fresh && !keepConversation && !preserveChat && liveTurn?.kept && liveTurn.projectId === projectId) return showLiveTurn(); // back to where it works
       activeProjectId = projectId;
       localStorage.setItem(PROJECT_KEY, projectId);
       if (!keepConversation) setConversationId(null);
       if (!preserveChat) clearChat();
       const proj = projects.find(p => p.id === projectId);
       if (announce && proj) addMeta(`Project "${proj.name}" is active. New chats will stay inside this project.`);
-      renderProjectsList();
+      setProjectOpen(projectId, true);
       renderWorkspaceIndicators();
       await loadProjectDetail(projectId);
       await refreshConversationList();
@@ -4264,7 +4455,6 @@
     headerWorkspaceBadgeEl?.addEventListener("click", () => {
       setProjectPanel(true);
     });
-    leaveWorkspaceBtnEl?.addEventListener("click", () => leaveProject());
     newWorkspaceNameEl?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); createWorkspaceBtnEl?.click(); }
     });

@@ -11,6 +11,7 @@ ROWS = "byId('newRepoPlan').children.map(li => li.textContent)"
 
 @pytest.fixture
 def lab(page):  # noqa: F811
+    page.run("setMode('code')")
     page.run("createProject('Lab')")
     return page
 

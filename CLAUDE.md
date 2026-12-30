@@ -58,6 +58,8 @@ turns on an external API or web search.
   A login is filled in only after the user's click on a card, by the app and not by the agent, on exactly the saved host, over https, in the page itself and never in a frame. The VM checks that again in the moment it fills it in.
   Codes, Duo, passkeys and captchas are left to the user. **Auto sign-in** is the one setting that skips the sign-in card: per saved login, off by default, switched only by the user in the Vault (the agent has no
   tool for it and is not told). It keeps every check above, tries once per turn, leaves pages that sign in before something is done (delete, pay, confirm ...) to the card, and switches itself off after a wrong password.
+- **Cortex and Cortex Code (Trent, 2026-12-29)**: two modes, in Local Cortex only. In Cortex, an answer never opens the project's folder and nothing of folders, sandboxes, GitHub, the Reviewer Model or
+  Full Autonomy is shown, except what is already in a chat: its earlier cards stay and still need a click. The page sends `code: false`, and the server then leaves the folder closed. The desktop and the Vault are in both. The hosted page has no modes and never shows what belongs to them.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is
