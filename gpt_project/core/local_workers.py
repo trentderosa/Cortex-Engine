@@ -53,10 +53,22 @@ _WISH = re.compile(r"\bi(?:[\u2019']d| would)? (?:want|like|need) you to\b|^\s*(
 _CLAUSE = re.compile(r"[.!;\n]+(?=\s|$)|(?<=\?)\s|\bbut\b|(?:,|\band\b)\s*(?=(?:please\s+)?(?:don[\u2019']?t|do not|never|no|not)\b)|\s(?=without\b)", re.IGNORECASE)
 _THEN = r"(?:^|,|\band\b|\bthen\b|\bplease\b|\bfinally\b)\s*(?:(?:then|and|also|please|finally|just)\s+)*"
 _PULL = r"(?:pull requests?|prs?)"
-_SHIP = re.compile(rf"{_THEN}ship\s*(?:$|,|(?:it|this|that|them|everything|the\s+\w+)\b)", re.IGNORECASE)
-_MERGE = re.compile(
-    rf"{_THEN}merge\s*(?:$|,|\b(?:once|when|after|if)\b|(?:(?:it|this|that|the\s+(?:{_PULL}|branch|change|changes|fix|feature))\b(?!\s+(?:in|into|with|to|onto)\b(?!\s+(?:main|master)\b)))|(?:in)?to\s+(?:main|master)\b)"
+_ORDER = re.compile(  # to merge. What follows is looked at below
+    rf"{_THEN}(?:(?P<ship>ship)(?:\s+(?:it|this|that|them|everything|the\s+\w+)\b|\s*(?=$|,))"
+    rf"|merge(?:\s+(?:it|this|that|the\s+(?:{_PULL}|branch|change|changes|fix|feature))\b|\s*$|(?=\s+(?:(?:in)?to|once|when|after|if)\b)))"
     r"|\b(?:until|once|get)\s+(?:it(?:[\u2019']s| is| has been)?\s+)merged\b", re.IGNORECASE,
+)  # fmt: skip
+_CI = r"(?:(?:the|all|its|github)\s+)*(?:ci|checks?|tests?|everything|it|review|build)\s+(?:(?:is|are|has|have|all|was|were)\s+)*(?:green|pass(?:es|ed)?|clean|succeeds?|succeeded|works?|done|finished)\b"
+# Only this may follow the order. A condition has to be one that the app checks itself: "when Sam approves" is not.
+_AFTER = re.compile(
+    rf"\s*(?:$|,|and\b|(?:please|now|today|directly|automatically|yourself|right away|straight away|for me|on github|all the way|(?:in)?to\s+(?:main|master))\b|(?:once|when|after|if|as soon as)\s+{_CI})", re.IGNORECASE
+)  # fmt: skip
+_CONDITION = re.compile(rf"\b(?:once|when|after|if|as soon as)\b(?!\s+{_CI})", re.IGNORECASE)
+_SOMEBODY = re.compile(r"\bapprov\w*|\bsign(?:s|ed)?[- ]?off\b|\bpermission\b|\bfeedback\b|\bgo-ahead\b", re.IGNORECASE)
+# Somebody else is to do it, or the text is about a program or a document: "Sam can review and merge it", "a script to build and ship it".
+_TOLD = re.compile(
+    r"\b(?:should|can|may|will|could|must|might|would|lets?|so that|who|which)\b.*\b(?:merge|ship)|\bto\s+(?!(?:the|a|an|my|our|your|all|both|each|this|that|main|master)\b)\w+(?:\s+\w+)?,?\s+(?:and|then)\s+(?:then\s+)?(?:merge|ship)\b|\b(?:readme|docs?|documentation|guide|changelog|instructions?)\b[^:]*:.*\b(?:merge|ship)",
+    re.IGNORECASE,
 )  # fmt: skip
 _ABOUT_GITHUB = re.compile(rf"\b(?:{_PULL}|branch|ci|checks?|github|main|master)\b", re.IGNORECASE)  # "load both files and merge it" is not about a pull request
 _PR = re.compile(rf"\b(?:open|create|make|submit|raise|send|put up|file|start|prepare|in|via|as|with|to|update)\s+(?:(?:a|an|the|one|new|another|draft|small|separate|its|own)\s+)*{_PULL}\b", re.IGNORECASE)
@@ -79,9 +91,15 @@ def level(request: str) -> str:
             continue
         clause = clause.rstrip("? ")
         branch = branch or bool(re.search(r"\bbranch\b", clause, re.IGNORECASE))
-        if _SHIP.search(clause) or (_MERGE.search(clause) and _ABOUT_GITHUB.search(request)):
-            wanted = 4
-        elif _PR.search(clause):
+        order = _ORDER.search(clause)
+        if order and _TOLD.search(clause):
+            most = min(most, 3)
+        elif order and (order["ship"] or _ABOUT_GITHUB.search(request)):
+            rest = clause[order.end() :]
+            wanted = max(wanted, 4 if _AFTER.match(rest) and not _CONDITION.search(rest) and not _SOMEBODY.search(clause) else 3)
+            most = min(most, 3) if wanted < 4 else most
+            continue
+        if _PR.search(clause):
             wanted = max(wanted, 3)
         elif _PUSH.search(clause):
             wanted = max(wanted, 2)
@@ -213,6 +231,9 @@ _PYTEST = ["python", "-m", "pytest", "-q"]
 _PLAIN = {"-q", "-qq", "-v", "-vv", "-x", "-s", "-ra", "-rA", "--tb=short", "--tb=long", "--color=no"}
 
 
+_LOOKS = {"ruff", "ls", "cat", "head", "tail", "find", "grep", "rg", "wc", "which", "diff"}  # that these fail says nothing about the code
+
+
 def _whole(argv: list[str]) -> str:
     """The same text for the same tests. pytest with a file, -k or -m is something else than all tests."""
     rest = argv[2:] if argv[:2] in (["python", "-m"], ["python3", "-m"]) else argv
@@ -245,9 +266,10 @@ class Crew:
         self.open: list[str] = []  # what was not reached. The user reads this word for word
         self.plan: dict = {}
         self.good: dict[str, bool] = {}  # by command: whether it succeeded on the changes as they are now
-        self.failed = False  # whether the newest command did not
+        self.broken: list[str] = []  # the commands that failed and have not succeeded since
         self.gone = False  # whether the user rejected or undid some of the changes
         self.proving = False
+        self.resumed = False
         self.turn = 0  # how many messages the chat has
 
     # -- what everyone uses -----------------------------------------------------------------
@@ -296,7 +318,10 @@ class Crew:
     def _keep(self, stage: str | None = None) -> None:
         """Save where the task is, with exactly the changes that this is about."""
         waits = self.work.commands[-1].argv if self.work.commands and not self.work.commands[-1].result else None
-        self.plan.update(stage=stage or self.plan["stage"], made=self._made(), good=self.good, asked=waits, proving=self.proving, turn=self.turn)
+        ran = max((c["ran"] or 0 for c in self.store.list_commands(self.conversation_id)), default=0)
+        self.plan.update(
+            stage=stage or self.plan["stage"], made=self._made(), files=self._contents(), good=self.good, broken=self.broken, asked=waits, ran=ran, proving=self.proving, turn=self.turn,
+        )  # fmt: skip
         self.store.set_plan(self.workspace_id, self.conversation_id, self.root, self.plan)
 
     def _drop(self) -> None:
@@ -307,10 +332,19 @@ class Crew:
         """Each change of this task as a short text that stays the same when it is saved or approved."""
         return sorted(hashlib.sha256(f"{path}\0{diff}".encode()).hexdigest()[:16] for path, diff in self._changes())
 
+    def _contents(self) -> dict[str, str | None] | None:
+        """What is in the files of this task, to see whether the user edits them meanwhile. None: approving what waits changes them."""
+        if self._waiting():
+            return None
+        try:
+            return {path: self.folder.fingerprint(path) for path in self._files()}
+        except WorkspaceError:
+            return None
+
     def _count(self, argv: list[str], result: dict) -> None:
         ok = result["exit_code"] == 0 and not result["timed_out"] and not tested_nothing(argv, result["output"], CUT in result["notes"])
         self.good[_whole(argv)] = ok
-        self.failed = not ok and argv[0] != "ruff"
+        self.broken = [other for other in self.broken if other != _whole(argv)] + ([] if ok or argv[0] in _LOOKS else [_whole(argv)])
 
     def _see(self, step: dict) -> None:
         """What a step means for the tests. The exit codes count, and not what a worker says about them."""
@@ -403,6 +437,8 @@ class Crew:
             return True
         if not self.runner:  # the gate before a merge still wants checks on GitHub then
             yield self._note("worker", "Tester", "skipped: the sandbox is not set up", ok=False)
+            if self.plan["level"] in LEVELS[2:] and not self.resumed:
+                raise _Ended("The changes are made, but nothing was tested, because the sandbox is not set up. You can do that with “Set up sandbox” in the project panel. With “continue” I go on, and without a sandbox I then commit them untested.")
             self.open.append("Nothing was run or tested here, because the sandbox is not set up. You can do that with “Set up sandbox” in the project panel.")
             return True
         problem = ""
@@ -411,7 +447,7 @@ class Crew:
             if not problem:
                 return True
         system = TESTER.replace("{written}", self._written()).replace("{rules}", CODING_RULES).replace("{commands}", self._commands_text()).replace("{no_git}", _NO_GIT)
-        earlier = max((c for c in self.store.list_commands(self.conversation_id) if c["result"]), key=lambda c: c["ran"], default=None) if self.plan.get("asked") else None
+        earlier = max((c for c in self.store.list_commands(self.conversation_id) if c["result"]), key=lambda c: c["ran"], default=None) if self.plan.get("asked") else None  # _again has checked that it is that one
         for number in range(MAX_TESTERS):
             seen = f"The user has approved this command, and it ran on these changes: {show(earlier['argv'])}: {summarize(earlier['result'])}\n{earlier['result']['output'][-4000:]}" if earlier and not number else ""
             found = f"What was found before, and had to be corrected:\n{self.plan['problem']}" if self.plan.get("problem") else ""
@@ -434,9 +470,10 @@ class Crew:
         except (WorkspaceError, SandboxError) as exc:
             return str(exc)
         if not wanted:
-            if not self.failed:
-                self.open.append("No tests were found in this project, so only what is listed in the steps was tried.")
-            return "The last command failed, and the project has no tests." if self.failed else ""
+            if self.broken:
+                return "These commands failed and have not succeeded since:\n" + "\n".join(self.broken) + "\nRun each of them again until it succeeds. Where an error is right, run something that checks for it and ends with exit code 0."
+            self.open.append("No tests were found in this project, so only what is listed in the steps was tried.")
+            return ""
         self.proving = True
         for argv in wanted:
             if _whole(argv) not in self.good or (self.pilot and not self.good[_whole(argv)]):  # again, for its output
@@ -463,7 +500,8 @@ class Crew:
         wanted = self.plan["level"]
         yield from self._bring(wanted, again=self.plan["fixes"] > 0)
         if wanted == "push":
-            if any(path in self.git.git_status()[0] for path in self._files()):
+            status = self.git.git_status()[0]
+            if any(re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])", status) for path in self._files()):
                 self.open.append("Not all files of this task are committed and pushed.")
             return ""
         text, step = yield from self._do("review_pr_diff")
@@ -518,7 +556,7 @@ class Crew:
     # -- the turn ---------------------------------------------------------------------------
     def _again(self, plan: dict) -> None:
         """Go on with a task that waited. Only what was tested as it is now counts as tested."""
-        self.plan, before = plan, plan["made"]
+        self.plan, before, self.resumed = plan, plan["made"], True
         now = self._made()
         self.gone = bool(Counter(before) - Counter(now))
         if plan["stage"] != "code" and not now:
@@ -527,12 +565,16 @@ class Crew:
         if now != before:
             plan.update(asked=None, stage="test" if plan["stage"] == "ship" else plan["stage"])
             return
+        self.broken = plan["broken"]
+        if plan["files"] is not None and plan["files"] != self._contents():  # the user has edited them
+            plan.update(asked=None, stage="test" if plan["stage"] == "ship" else plan["stage"])
+            return
         self.good, self.proving = plan["good"], plan["proving"]
         if plan["asked"]:
-            ran = [c for c in self.store.list_commands(self.conversation_id) if c["result"]]
-            newest = max(ran, key=lambda c: c["ran"], default=None)
-            if newest and newest["argv"] == plan["asked"]:
-                self._count(newest["argv"], newest["result"])
+            # Only a run since then, and one with the changes that wait: an older one ran on other code.
+            newer = [c for c in self.store.list_commands(self.conversation_id) if c["result"] and c["ran"] > plan["ran"] and c["argv"] == plan["asked"] and (c["with_changes"] or not self._waiting())]
+            if newer:
+                self._count(newer[-1]["argv"], newer[-1]["result"])
             else:
                 plan["asked"], self.proving = None, False
 

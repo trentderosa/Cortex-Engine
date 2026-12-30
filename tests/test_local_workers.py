@@ -61,7 +61,10 @@ def names(tools):
 @pytest.mark.parametrize("wanted, request_", [
     ("merge", "Add a search and ship it"), ("merge", "Build X, open a PR and merge it when CI is green"), ("merge", "Can you fix add() and ship it?"), ("merge", "Open a PR and get it merged"),
     ("merge", "Fix it on a branch, go all the way until it is merged"), ("merge", "I want you to fix this and ship it"), ("merge", "Fix it, ship it, but don't touch the README"),
-    ("pr", "Fix add() and open a PR, don't merge it"), ("pr", "Open a PR without merging it"), ("push", "Commit and push, and don't open a PR"), ("pr", "Open a pull request for the fix"), ("pr", "Open a PR but don't merge it"), ("pr", "Open a PR. Do not merge."), ("pr", "Add shipping costs in a new PR"),
+    ("pr", "Fix it and open a PR, then merge it after approval"), ("pr", "Open a PR. Merge it once Sam has reviewed it"), ("pr", "Open a PR and merge it when Sam approves"), ("pr", "Open a PR. The team lead should review and merge it"),
+    ("pr", "Open a PR so that Sam can review and merge it"), ("pr", "Open a PR for Sam to check and merge it"), ("pr", "Fix it and ship it after Sam approves"), ("none", "Open a PR, merge it if I say so"), ("pr", "Open a PR and merge it tomorrow"),
+    ("none", "Add an option to the deploy script to build and ship it"), ("merge", "Show an error when the list is empty, and ship it"), ("merge", "Open a PR and merge it once all checks pass"), ("merge", "Fix it, open a PR and merge to main"),
+    ("merge", "Add a button to the page and ship it, please"), ("merge", "Open a PR, and merge it if CI is green and the review is clean"), ("pr", "Fix add() and open a PR, don't merge it"), ("pr", "Open a PR without merging it"), ("push", "Commit and push, and don't open a PR"), ("pr", "Open a pull request for the fix"), ("pr", "Open a PR but don't merge it"), ("pr", "Open a PR. Do not merge."), ("pr", "Add shipping costs in a new PR"),
     ("pr", "Add a search and open a PR. I'll merge it myself."), ("pr", "Fix it and open a PR; wait for my review before you merge it"), ("pr", "Open a PR, but don't automatically merge it"),
     ("none", "I want to look at it before we merge it."), ("none", "don't ever merge it"), ("none", "do not under any circumstances merge it"), ("none", "only I may merge it"),
     ("none", "no need for you to merge it"), ("none", "Fix add(). Should I merge it?"), ("none", "Update the docs to explain how to merge the PR"), ("none", "Fix the bug where a user is merged twice"),
@@ -491,3 +494,50 @@ def test_checks_that_can_not_be_read_are_no_finding(free, local, owner, shop, wo
     monkeypatch.setattr(Merger, "checks", lambda self, wait=False: (_ for _ in ()).throw(GitError("gh failed: no network")))
     _, payload, _ = ask(local, owner, monkeypatch, SHIP, [BRIEF], [BRANCH], [FIX], "Changed.", [TESTS], "Passed.", [push("calc.py")], [PR], "Opened.", CLEAN, "Done.", workspace_id=free)
     assert "could not be read" in payload["answer"] and stages(payload).count("Coder") == 1 and not merged(shop)
+
+
+def test_an_old_run_is_no_proof_for_new_code(waiting, local, owner, project, folder, monkeypatch):  # noqa: F811
+    """The same command ran before the change. The user goes on without running it again."""
+    first, command = waiting
+    talk, store = first["conversation_id"], api._local_store()
+    run(local, owner, project, command)
+    plan = store.get_plan(talk, str(folder))
+    store.set_plan(project, talk, str(folder), {**plan, "ran": store.list_commands(talk)[-1]["ran"]})  # as if it was asked for once more after that
+    _, second, _ = ask(local, owner, monkeypatch, "continue", "Nothing to try.", conversation_id=talk)
+    assert second["agent"]["commands"][0]["status"] == "pending" and "wait for your approval" not in second["answer"]
+
+
+def test_a_file_that_the_user_edited_meanwhile_is_tested_again(waiting, local, owner, project, folder, monkeypatch):  # noqa: F811
+    first, command = waiting
+    talk = first["conversation_id"]
+    message = run(local, owner, project, command)
+    for change in first["agent"]["changes"]:
+        settle(local, owner, project, change, "approve")
+    ask(local, owner, monkeypatch, message, LLMUnavailable("gone"), conversation_id=talk)  # just before the commit
+    plan = api._local_store().get_plan(talk, str(folder))
+    assert plan["stage"] == "ship" and set(plan["files"]) == {"calc.py", "extra.py"}
+    (folder / "extra.py").write_text("x = broken\n")
+    _, second, _ = ask(local, owner, monkeypatch, "continue", "Nothing to try.", conversation_id=talk)
+    assert second["agent"]["commands"][0]["status"] == "pending" and second["agent"]["git_actions"] == []
+
+
+def test_a_failure_stays_when_the_app_finds_no_tests(free, local, owner, folder, shop, tool, workers, monkeypatch):  # noqa: F811
+    """As in a Django project, whose tests.py the app does not know."""
+    workers(free)
+    before, real = shop.branches(), local_agent.CommandRunner.run
+    monkeypatch.setattr(local_agent.CommandRunner, "run", lambda self, command, proposed=None: {**real(self, command, proposed), "exit_code": int("test" in command.argv)})
+    django, look = [call("run_command", argv=["python", "manage.py", "test"], reason="r")], [call("run_command", argv=["ls"], reason="r")]
+    model, payload, _ = ask(local, owner, monkeypatch, "Fix add(), commit and push.", [BRIEF], [FIX], "Changed.", django, look, "Fine.", look, "Fine.", "Done.", workspace_id=free)
+    assert model.replies == [] and "don't pass" in payload["answer"] and shop.branches() == before and "manage.py test" in model.seen[6][0][1]["content"]
+    assert api._local_store().get_plan(payload["conversation_id"], str(folder))["broken"] == ["python manage.py test"]
+
+
+def test_without_a_sandbox_it_asks_before_it_commits(local, owner, project, folder, shop, workers, monkeypatch):  # noqa: F811
+    connect(local, owner, project)
+    workers(project)
+    switch(local, owner, project)
+    before = shop.branches()
+    _, first, _ = ask(local, owner, monkeypatch, "Fix add(), commit and push.", [BRIEF], [FIX], "Changed.", workspace_id=project)
+    assert "nothing was tested" in first["answer"] and shop.branches() == before
+    _, second, _ = ask(local, owner, monkeypatch, "continue", [push("calc.py")], "Pushed.", "Done.", conversation_id=first["conversation_id"])
+    assert shop.branches() != before and "Nothing was run or tested" in second["answer"]
