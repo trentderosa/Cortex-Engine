@@ -44,8 +44,11 @@ FIELDS = r"""
   const editable = el => el.isContentEditable && !el.parentElement?.isContentEditable;
   const takesText = el => !el.disabled && !el.readOnly && !PRIVATE.test(el.getAttribute("autocomplete") || "") &&
     (el.localName === "input" ? ["text", "search", "email", "tel", "url", "number"].includes(el.type) : el.localName === "textarea" || editable(el));
-  const isSearch = el => el.localName === "input" && (!el.form || el.form.method === "get" && !el.form.querySelector("input[type=password]")) &&
-    (el.type === "search" || el.getAttribute("role") === "searchbox" || /^(q|query|search|search_?query|search_?term|keywords?)$/i.test(el.name) || /\bsearch\b/i.test(labelOf(el)));
+  const words = el => [el.innerText, el.value, el.getAttribute("aria-label"), el.title, el.alt].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  const isSearch = el => el.localName === "input" && (el.type === "search" || el.getAttribute("role") === "searchbox" || /^(q|query|search|search_?query|search_?term|keywords?)$/i.test(el.name)) &&
+    !/\b(add|invite|send|message|people|person|members?|share|post|reply|comment|chat|recipients?|assign|to)\b/i.test(labelOf(el)) &&
+    (!el.form || el.form.method === "get" && !el.form.querySelector("input[type=password], [formmethod=post i]") &&
+      [...el.form.elements].every(b => !["submit", "image"].includes(b.type) || !words(b) || /^\W*(search|go|find)\b/i.test(words(b))));
 """
 
 # Runs apart from the page's own scripts, which can neither see nor change it.
@@ -66,7 +69,7 @@ SNAPSHOT = r"""(maxText) => {""" + FIELDS + r"""
     let inside = false; // a click also reaches what is around it
     for (let up = el; (up = up.assignedSlot || up.parentElement || up.getRootNode().host); ) inside ||= up.matches("button, a, label, input, [role=button], [role=link], [role=switch], [role=checkbox], [role=radio], [role=option]");
     const form = el.form !== undefined ? el.form : null;
-    return { tag, role, kind, inside, label: name(el), href: link ? el.href : "", download: link && el.hasAttribute("download"),
+    return { tag, role, kind, inside, label: name(el), seen: (el.innerText || (tag === "input" ? el.value : "") || "").replace(/\s+/g, " ").trim().slice(0, 90), href: link ? el.href : "", download: link && el.hasAttribute("download"),
       presses: tag === "input" && ["submit", "button", "image", "reset"].includes(el.type),
       submits: ["submit", "reset", "image"].includes(el.type) && (tag === "input" || !!form) };
   };
@@ -168,6 +171,7 @@ TYPE = r"""function (i, text) {
     Object.getOwnPropertyDescriptor(el.localName === "input" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype, "value").set.call(el, text);
     el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
+    if (el.getRootNode().activeElement !== el) return "focus"; // Enter goes to what has the focus
     return el.value.replace(/\r/g, "") === text ? "" : "changed";
   }
   const doc = el.ownerDocument, spot = doc.createRange(); // in front of what is there, such as a signature
@@ -182,7 +186,8 @@ TYPE = r"""function (i, text) {
 }"""
 # The login fields of the page itself. Never those in a frame, which can belong to somebody else. With values, everything is checked again in the
 # same moment in which they are filled in, so the page can't become another one in between.
-LOGIN = r"""(host, values, submit) => {
+# It has to be a form for signing in, by what its button says. A form that asks for the password to delete something is none.
+LOGIN = r"""(host, values, submit, called) => {
   const found = [], look = root => { for (const el of root.querySelectorAll("*")) { if (el.localName === "input") found.push(el); if (el.shadowRoot) look(el.shadowRoot); } };
   look(document);
   const words = el => [el.name, el.id, el.placeholder, el.getAttribute("aria-label"), ...[...(el.labels || [])].map(l => l.innerText)].join(" ");
@@ -194,11 +199,19 @@ LOGIN = r"""(host, values, submit) => {
   const names = found.filter(el => isName(el) && (!pass || el.form === pass.form));
   const user = names.find(el => /username|email/.test(auto(el))) || (pass ? names.filter(el => found.indexOf(el) < found.indexOf(pass)).pop() : names.find(el => /user|log ?in|e-?mail|e-?id|account|identifier/i.test(words(el))));
   const form = (pass || user)?.form;
+  const says = el => [el.innerText, el.localName === "input" ? el.value : "", el.getAttribute("aria-label"), el.title, el.alt].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  const ACTS = /\b(delet|remov|pay|purchas|buy|order|transfer|send|confirm|cancel|clos|deactivat|disabl|chang|updat|sav|subscrib|invit|sign ?up|regist|creat|join|agree|accept|authori[sz]|allow|with\b|reset|forgot)/i;
+  const buttons = form ? [...form.elements].filter(el => ["submit", "image"].includes(el.type) && usable(el)) : [];
+  const named = el => /^\W*((sign|log)[ -]?(in|on)|login)\b/i.test(says(el)) && !ACTS.test(says(el));
+  const goesOn = el => /^\W*(next|continue|submit|go|enter)\W*$/i.test(says(el));
+  const button = buttons.find(named) || (called ? buttons.find(goesOn) : null);
+  const signs = !!button || called && !buttons.some(el => says(el));
+  const isHttps = (el, name) => !el?.hasAttribute(name) || new URL(el.getAttribute(name) || location.href, document.baseURI).protocol === "https:";
   let safe = true;
-  try { safe = !form || form.getAttribute("action") === null || new URL(form.getAttribute("action") || location.href, document.baseURI).protocol === "https:"; } catch (_) { safe = false; }
-  const state = { born: performance.timeOrigin, url: location.href, host: location.host, https: location.protocol === "https:", user: !!user, pass: !!pass, several: passes.length > 1, safe };
+  try { safe = isHttps(form, "action") && isHttps(button, "formaction"); } catch (_) { safe = false; }
+  const state = { born: performance.timeOrigin, url: location.href, host: location.host, https: location.protocol === "https:", user: !!user, pass: !!pass, several: passes.length > 1, safe, signs };
   if (!values) return state;
-  if (!state.https || location.host !== host || window.top !== window || state.several || !safe) return { ...state, done: null };
+  if (!state.https || location.host !== host || window.top !== window || state.several || !safe || !signs) return { ...state, done: null };
   const done = [];
   const put = (el, text) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, text);
@@ -207,9 +220,8 @@ LOGIN = r"""(host, values, submit) => {
   };
   if (submit) {
     const target = pass || user;
-    const button = form?.querySelector("button[type=submit], input[type=submit], button:not([type])");
-    if (button && !button.disabled) button.click(); else if (form) form.requestSubmit(); else target?.focus();
-    return { ...state, done, enter: !form && !!target };
+    if (button && !button.disabled) button.click(); else if (button || !target) return { ...state, done: null }; else if (form) form.requestSubmit(); else target.focus();
+    return { ...state, done, enter: !form && !!target && target.getRootNode().activeElement === target };
   }
   if (user && values.username) { put(user, values.username); done.push("username"); }
   if (pass && values.password) { put(pass, values.password); done.push("password"); }
@@ -253,6 +265,7 @@ class Chromium:
         self.one, self.turn, self.run_now, self.ended = threading.Lock(), threading.Lock(), None, []  # ended: the runs that the user stopped
         self.secrets = []
         self.reading = None  # the session that the agent uses now: at other times its dialogs are the user's
+        self.born = os.urandom(8).hex()  # goes onto the cards: after a new start, old numbers mean nothing
         self.number, self.snapshot = 0, None  # (session, the object that keeps the elements, {number: place in it})
 
     def listen(self):
@@ -415,9 +428,9 @@ class Chromium:
             room[place_in] -= 1
             self.number += 1  # never used again, so that an old number can't mean something else
             numbers[self.number] = place
-            items.append({"id": self.number, "kind": item["kind"], "label": item["label"], "href": item["href"], "ask": place_in == "ask", **{key: item[key] for key in ("search", "filled") if key in item}})
+            items.append({"id": self.number, "kind": item["kind"], "label": item["label"], "href": item["href"], "ask": place_in == "ask", **{key: item[key] for key in ("search", "filled", "seen") if key in item}})
         self.snapshot = (session, kept, numbers)
-        return {**page, "items": items, "blocked": blocked}
+        return {**page, "items": items, "blocked": blocked, "start": self.born}
 
     def needs(self, session, page=None):
         """What a sign-in page waits for, and which login fields it has itself."""
@@ -426,8 +439,13 @@ class Chromium:
             page = made["result"].get("value")
             if not page:
                 raise Gone("The page could not be read.")
-        login = self.run(session, LOGIN, "", None, False, context=self.apart(session))
+        login = self.login_state(session, "", None, False)
         return {"login": login, "need": rules.sign_in_need(page["url"], page["title"], {**page, "login": login}), "captcha": page["captcha"], "sign_in": rules.is_sign_in(page["url"], page["title"], page)}
+
+    def login_state(self, session, host, values, submit):
+        world = self.apart(session)
+        url, title = self.run(session, "() => [location.href, document.title]", context=world)
+        return self.run(session, LOGIN, host, values, submit, rules.called_sign_in(url, title), context=world)
 
     def login(self, session, target, _):
         """Whether a login could be filled in here. Nothing of the page's text."""
@@ -438,11 +456,11 @@ class Chromium:
         """The user's login into the page itself, only while it is exactly this host. Some pages ask for the password on a second page."""
         given = {key: request[key] for key in ("username", "password") if request.get(key)}
         self.secrets = [*self.secrets[-20:], *(value for key, value in given.items() if len(value) >= (4 if key == "password" else 3))]
-        self.snapshot, done = None, []
+        self.snapshot, done, sent_it = None, [], False
         while True:
             left = {key: value for key, value in given.items() if key not in done}
             self.check()
-            state = self.run(session, LOGIN, request["host"], left, False, context=self.apart(session))
+            state = self.login_state(session, request["host"], left, False)
             if state["done"] is None and not done:
                 raise rules.Refused("Nothing was filled in: the open page is not that website any more, or its sign-in form is not safe.")
             if not state["done"]:
@@ -452,9 +470,10 @@ class Chromium:
                 break
             self.stop.wait(0.3)
             self.check()
-            sent = self.run(session, LOGIN, request["host"], {}, True, context=self.apart(session))
+            sent = self.login_state(session, request["host"], {}, True)
             if sent["done"] is None:
                 break
+            sent_it = True
             if sent.get("enter"):
                 self.press_enter(session)
             end = time.monotonic() + SENT_SECONDS
@@ -462,7 +481,7 @@ class Chromium:
                 self.stop.wait(0.5)
                 self.settle(session)
                 try:
-                    now = self.run(session, LOGIN, "", None, False, context=self.apart(session))
+                    now = self.login_state(session, "", None, False)
                 except Gone:
                     continue
                 if any(now[key] != state[key] for key in ("born", "url", "user", "pass")):
@@ -475,7 +494,7 @@ class Chromium:
             found = self.needs(session)
         except Gone:
             found = {"need": "", "sign_in": None}
-        return {"done": done, "sent": bool(request.get("submit")), "still_there": found.get("login", {}).get("host") == request["host"], **{key: found.get(key) for key in ("need", "sign_in", "captcha")}}
+        return {"done": done, "sent": sent_it, "still_there": found.get("login", {}).get("host") == request["host"], **{key: found.get(key) for key in ("need", "sign_in", "captcha")}}
 
     def press_enter(self, session):
         for kind in ("keyDown", "keyUp"):
@@ -514,6 +533,7 @@ class Chromium:
 
     def draft(self, session, target, request):
         """What the user approved: these texts in these fields. Nothing is sent."""
+        self.same_start(request)
         fields = []
         for field in request["fields"]:
             kept, place, found = self.current(session, field["id"])
@@ -525,9 +545,14 @@ class Chromium:
             try:
                 self.put(session, kept, place, text)
             except rules.Refused as exc:
-                raise rules.Refused(f"{f'{number} of {len(fields)} fields were filled in. ' if number else ''}{exc}") from exc
+                self.snapshot = None
+                return {"partly": f"{number} of {len(fields)} fields were filled in, and maybe a part of the next one. {exc}"}
         self.stop.wait(0.3)
         return {"done": len(fields)}
+
+    def same_start(self, request):
+        if request.get("start") != self.born:
+            raise rules.Refused(CHANGED)
 
     def same_host(self, session, request):
         if self.run(session, "() => location.host", context=self.apart(session)) != request["host"]:
@@ -535,9 +560,10 @@ class Chromium:
 
     def act(self, session, target, request):
         """What the user approved: a real click on exactly this button."""
+        self.same_start(request)
         kept, place, found = self.current(session, request["id"])
         rules.needs_card(found)
-        if found["label"] != request["label"] or found["href"] != request["href"]:
+        if any(found[key] != request[key] for key in ("label", "href", "seen")):
             raise rules.Refused(CHANGED)
         self.same_host(session, request)
         self.press(session, kept, place)

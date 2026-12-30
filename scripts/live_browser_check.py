@@ -120,6 +120,13 @@ PAGES = {
  "/evil": EVIL,
  "/several": "<title>Sign in</title><form method=post action=/in><input name=u><input type=password><input type=password><button>Go</button></form>",
  "/plain": "<title>Sign in</title>" + FORM % "http://login.example.com/in",
+ "/delete": "<title>Settings</title><p>Confirm your password to delete your account</p>" + (FORM % "/deleted").replace("Sign in", "Delete my account"),
+ "/news": "<title>News</title><form method=post action=/joined><input type=email name=email><button>Subscribe</button></form>",
+ "/next": "<title>Transfer</title><form method=post action=/moved><input type=email name=email><button>Next</button></form>",
+ "/lure": "<title>Sign in</title>" + (FORM % "/deleted").replace("Sign in", "Confirm and delete"),
+ "/action": "<title>Sign in</title>" + (FORM % "/in").replace("<button>", "<button formaction='http://login.example.com/in'>"),
+ "/several-buttons": "<title>x</title>" + (FORM % "/in").replace("<button>", "<button name=b value=show>Show</button><button name=b value=other>Sign in with Google</button><button name=b value=in>"),
+ "/chat": "<title>Chat</title><input aria-label='Search or send a message' name=q><form><input name=q aria-label='Find'><button>Send</button></form>",
  "/app": "<title>Sign in</title><input id=username><input type=password id=p onkeydown=\"if (event.key === 'Enter') fetch('/in', {method: 'POST', body: username.value + ' ' + p.value}).catch(() => 0).then(() => location = 'https://www.example.com/home')\">",
  "/code": "<title>Sign in</title><input name=otp autocomplete=one-time-code><button>Verify</button>",
  "/home": "<title>Home</title><p>Welcome " + NAME + "</p><p>" + WORD.replace("&", "&amp;").replace("<", "&lt;") + "</p><a href='/u/duke%40example.com'>me</a>",
@@ -169,18 +176,23 @@ go("/two"); said["two"] = [fill(), new()]
 go("/app"); said["app"] = [fill(), new()]
 go("/wrong"); said["wrong"] = [fill(), len(new())]
 go("/login"); said["only"] = [fill(submit=False), new()]
-for name in ("framed", "several", "plain"):
+for name in ("framed", "several", "plain", "lure", "action"):
     page = go("/" + name); said[name] = [page.get("need"), page.get("login"), fill(), new()]
 page = go("/evil", "https://evil.example.com"); said["evil"] = [fill(), new()]
 page = go("/login", "http://plain.example.com"); said["http"] = [page.get("url"), (page.get("login") or {}).get("https"), fill(host="plain.example.com"), new()]
+for name in ("delete", "news", "next"):
+    page = go("/" + name, "https://www.example.com"); look = c.ask({"do": "login"})
+    said[name] = [look.get("need"), look.get("login"), fill(host="www.example.com"), new()]
+go("/several-buttons"); said["button"] = [fill(), new()]
+page = go("/chat", "https://www.example.com"); said["chat"] = [i["search"] for i in page["items"] if i["kind"] == "field"]
 said["code"] = go("/code").get("need")
 WWW = "https://www.example.com"
 page = go("/find", WWW); answer = c.ask({"do": "type", "id": number(page, "Search"), "text": "exam dates"}); said["find"] = [answer.get("title"), new()]
-page = go("/moves", WWW); said["moves"] = [c.ask({"do": "draft", "host": "www.example.com", "fields": [{"id": number(page, "Note"), "label": "Note", "text": "x"}]}), next(i["filled"] for i in c.ask({"do": "look"})["items"] if i["label"] == "Other")]
+page = go("/moves", WWW); said["moves"] = [c.ask({"do": "draft", "start": page["start"], "host": "www.example.com", "fields": [{"id": number(page, "Note"), "label": "Note", "text": "x"}]}), next(i["filled"] for i in c.ask({"do": "look"})["items"] if i["label"] == "Other")]
 page = go("/mail", WWW); said["mail"] = [[i["label"], i["kind"], i["ask"]] for i in page["items"]]
 draft = [{"id": number(page, "To"), "label": "To", "text": "prof@example.com"}, {"id": number(page, "Message Body"), "label": "Message Body", "text": "Dear Professor,\n\nI am ill <b>today</b>.\nDuke"}]
-said["draft"] = [c.ask({"do": "draft", "host": "www.example.com", "fields": draft}), new()]
-send = {"id": number(page, "Send"), "label": "Send", "href": "", "host": "www.example.com"}
+said["draft"] = [c.ask({"do": "draft", "start": page["start"], "host": "www.example.com", "fields": draft}), new()]
+send = {"id": number(page, "Send"), "label": "Send", "href": "", "seen": "Send", "start": page["start"], "host": "www.example.com"}
 said["click"] = c.ask({"do": "click", "id": send["id"]}); time.sleep(0.5); said["before"] = new()
 said["act"] = c.ask({"do": "act", **send}); time.sleep(0.5); said["sent"] = new()
 c.process.terminate()
@@ -332,8 +344,10 @@ def main() -> int:
                 check("a login page without a form", any(s[2] == f"{name} {word}" for s in found["app"][1]), found["app"][0])
                 check("a wrong password is noticed, and sent only once", found["wrong"][0].get("need") == "login" and found["wrong"][1] == 1, found["wrong"])
                 check("only filling in sends nothing", found["only"][0].get("sent") is False and found["only"][1] == [], found["only"])
-                for kind in ("framed", "several", "plain"):
+                for kind in ("framed", "several", "plain", "lure", "action", "delete", "news", "next"):
                     check(f"nothing is filled in: {kind}", "refused" in found[kind][2] and found[kind][3] == [], found[kind][:3])
+                check("the right button is pressed", found["button"][1][0][2].endswith("&b=in"), found["button"])
+                check("a field for messages is no search box", found["chat"] == [False, False], found["chat"])
                 check("nothing is filled in on another website", "refused" in found["evil"][0] and found["evil"][1] == [], found["evil"])
                 check("nothing is filled in without https", found["http"][0] == "http://plain.example.com/login" and "refused" in found["http"][2] and found["http"][3] == [], found["http"])
                 check("a page for a code is left to the user", found["code"] == "code", found["code"])
@@ -343,7 +357,7 @@ def main() -> int:
                 check("Send needs a card", ["Send", "button", True] in found["mail"] and "refused" in found["click"] and found["before"] == [], [found["mail"], found["click"]])
                 mail = found["sent"][0][2] if len(found["sent"]) == 1 else ""
                 check("an approved click sends the draft once", found["act"] == {"done": True} and mail.startswith("Dear Professor,\n\nI am ill <b>today</b>.\nDuke") and "Sig" in mail, repr(mail) or found["act"])
-                back = json.dumps([v[0] if k in ("login", "two", "app", "wrong", "only") else v for k, v in found.items() if k not in ("evil", "sent")]).lower()
+                back = json.dumps([v[0] if k in ("login", "two", "app", "wrong", "only", "button") else v for k, v in found.items() if k not in ("evil", "sent")]).lower()
                 check("nothing that comes back holds the login", not any(s in back for s in ("duke@", "duke%40", "w0rd")))
 
             page = step("a page with buttons", Browser(desktop, []).browser_open_url, "https://the-internet.herokuapp.com/add_remove_elements/", want=r"Asks first[^\n]*\n\[\d+\] Add Element")

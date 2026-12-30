@@ -360,6 +360,13 @@ def test_every_changed_line_is_in_a_part_with_its_own_line_number():
     assert [seen[line] for line in lines] == list(range(1, 3001))
 
 
+def test_removed_lines_are_read_too():
+    old = [f"gone_{n} = {n}" for n in range(1500)]
+    parts = lr.split(material_of(added("big.py", "x = 1", old=old)), 4000)
+    got = {line[1:] for part in parts for _, piece in part for line in piece.splitlines()[4:] if line.startswith("-")}
+    assert len(parts) > 1 and got == set(old)
+
+
 def test_one_endless_line_is_read_too():
     text = "".join(f"a{n};" for n in range(20_000))
     parts = lr.split(material_of(added("app.min.js", text)), 4000)

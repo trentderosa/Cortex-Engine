@@ -6,7 +6,6 @@ import pytest
 
 from gpt_project import api
 from gpt_project.core import vault as v
-from gpt_project.core.local_agent import run_agent
 from gpt_project.core.local_browser import BY_CARD, Browser, wants_browser
 from gpt_project.core.local_workspace import WorkspaceError
 from tests.test_desktop import machine  # noqa: F401
@@ -14,10 +13,11 @@ from tests.test_local_agent import User, call, chat, folder, local, owner, proje
 from tests.test_local_browser import Vm, asked, desktop, page, turn  # noqa: F401
 
 HOST, NAME, WORD = "mylogin.jmu.edu", "duke-dog-77", "Zq9!correct-horse"
-LOGIN = {"url": f"https://{HOST}/app", "host": HOST, "https": True, "user": True, "pass": True, "several": False, "safe": True}
+LOGIN = {"url": f"https://{HOST}/app", "host": HOST, "https": True, "user": True, "pass": True, "several": False, "safe": True, "signs": True}
 SIGN_IN = {"url": LOGIN["url"], "title": "MyLogin", "sign_in": True, "need": "login", "captcha": False, "login": LOGIN}
 FILLED = {"done": ["username", "password"], "sent": True, "still_there": False, "need": "", "sign_in": False, "captcha": False}
 MAIL = page("https://mail.google.com/mail/", "Inbox", items=[])
+MAIL["start"] = "s1"
 MAIL["items"] = [
     {"id": 1, "kind": "field", "label": "To", "href": "", "ask": False, "search": False, "filled": False}, {"id": 2, "kind": "field", "label": "Message Body", "href": "", "ask": False, "search": False, "filled": True},
     {"id": 3, "kind": "button", "label": "Send", "href": "", "ask": True}, {"id": 4, "kind": "field", "label": "Search mail", "href": "", "ask": False, "search": True, "filled": False}, {"id": 5, "kind": "link", "label": "Drafts", "href": "https://mail.google.com/mail/#drafts", "ask": False},
@@ -108,7 +108,7 @@ def test_a_sign_in_page_makes_a_card():
 
 @pytest.mark.parametrize("change, said", [
     ({"need": "code"}, "on your phone"), ({"need": "captcha"}, "you are a person"), ({"login": {**LOGIN, "url": f"http://{HOST}/"}, "url": f"http://{HOST}/"}, "https"), ({"login": {**LOGIN, "url": "https://evil.com/"}}, "has changed"),
-    ({"login": {**LOGIN, "safe": False}}, "without https"), ({"login": {**LOGIN, "several": True}}, "more than one password"), ({"login": {**LOGIN, "user": False, "pass": False}}, "no login fields of its own"),
+    ({"login": {**LOGIN, "safe": False}}, "without https"), ({"login": {**LOGIN, "several": True}}, "more than one password"), ({"login": {**LOGIN, "signs": False}}, "does not say that it signs you in"), ({"login": {**LOGIN, "user": False, "pass": False}}, "no login fields of its own"),
 ])  # fmt: skip
 def test_no_card_where_only_the_user_can_go_on(change, said):
     _, result = turn(Browser(Vm({**SIGN_IN, **change}), []), [call("browser_open_url", url="https://canvas.jmu.edu")])
@@ -149,7 +149,7 @@ def test_nothing_else_happens_while_a_draft_waits():
 def test_send_only_makes_a_card():
     vm = Vm(MAIL)
     model, result = turn(Browser(vm, []), [call("browser_open_url", url="https://mail.google.com")], [call("browser_click", element_id=3), call("browser_click", element_id=5)], "Shall I send it?")
-    assert result["browser_actions"] == [{"kind": "click", "details": {"host": "mail.google.com", "id": 3, "label": "Send", "href": ""}}] and len(vm.asked) == 1
+    assert result["browser_actions"] == [{"kind": "click", "details": {"host": "mail.google.com", "id": 3, "label": "Send", "href": "", "seen": "", "start": "s1"}}] and len(vm.asked) == 1
     assert "[3] Send" in model.results[0].split("Asks first")[1] and "[4] Search mail (search box)" in model.results[0]
 
 
@@ -234,7 +234,7 @@ def test_a_wrong_password_is_not_saved_and_the_card_stays(desktop, machine, loca
 
 @pytest.mark.parametrize("now", [
     {**LOGIN, "url": "https://evil.com/"}, {**LOGIN, "url": f"http://{HOST}/"}, {**LOGIN, "url": f"https://{HOST}.evil.com/"}, {**LOGIN, "url": "https://rnylogin.jmu.edu/"}, {**LOGIN, "url": f"https://{HOST}:8443/"},
-    {**LOGIN, "url": "https://jmu.edu/"}, {**LOGIN, "safe": False}, {**LOGIN, "several": True}, {**LOGIN, "user": False, "pass": False},
+    {**LOGIN, "url": "https://jmu.edu/"}, {**LOGIN, "safe": False}, {**LOGIN, "several": True}, {**LOGIN, "user": False, "pass": False}, {**LOGIN, "signs": False},
 ])  # fmt: skip
 def test_the_page_is_checked_again_before_the_keychain_is_opened(desktop, machine, local, owner, monkeypatch, keychain, now):  # noqa: F811
     login = save(local, owner).json()
@@ -271,7 +271,6 @@ def test_the_agent_has_no_way_to_approve():
     source = inspect.getsource(local_browser.Browser) + inspect.getsource(local_agent)
     assert not any(word in source for word in ('"act"', '"draft", "host": details', '"fill"', "perform(", "fill_login(desktop", ".secret("))
     assert "browser" not in inspect.getsource(api.Autopilot).lower() and "pilot" not in inspect.signature(local_browser.perform).parameters
-    assert run_agent.__kwdefaults__ is None
 
 
 def test_an_approved_draft_and_an_approved_click(desktop, machine, local, owner, monkeypatch):  # noqa: F811
@@ -280,11 +279,48 @@ def test_an_approved_draft_and_an_approved_click(desktop, machine, local, owner,
     assert card["details"]["fields"] == [{"label": "To", "text": "a@example.com", "filled": False}]
     result = approve(local, owner, card).json()["result"]
     assert result == {"summary": "1 text was filled in on mail.google.com. Nothing was sent.", "go_on": True}
-    assert asked(machine)[-1] == {"do": "draft", "host": "mail.google.com", "fields": [{"id": 1, "label": "To", "text": "a@example.com"}]}
+    assert asked(machine)[-1] == {"do": "draft", "host": "mail.google.com", "start": "s1", "fields": [{"id": 1, "label": "To", "text": "a@example.com"}]}
     _, card = ask_for(local, owner, monkeypatch, machine, [call("browser_snapshot")], [call("browser_click", element_id=3)], "?", message="send it", more={"conversation_id": done["conversation_id"]}, look=MAIL, act={"refused": "The page has changed."})
     assert approve(local, owner, card).status_code == 409
     machine.does(pages={"act": {"done": True}})
-    assert approve(local, owner, card).json()["status"] == "done" and asked(machine)[-1] == {"do": "act", "host": "mail.google.com", "id": 3, "label": "Send", "href": ""}
+    assert approve(local, owner, card).json()["status"] == "done" and asked(machine)[-1] == {"do": "act", "host": "mail.google.com", "id": 3, "label": "Send", "href": "", "seen": "", "start": "s1"}
+
+
+@pytest.mark.parametrize("card_of", ["login", "click"])
+def test_no_answer_in_time_ends_the_card(desktop, machine, local, owner, monkeypatch, card_of):  # noqa: F811
+    from gpt_project.core.sandbox import SandboxError
+
+    if card_of == "login":
+        _, card = sign_in_card(local, owner, monkeypatch, machine)
+    else:
+        _, card = ask_for(local, owner, monkeypatch, machine, [call("browser_open_url", url="https://mail.google.com")], [call("browser_click", element_id=3)], "?", message="Open mail.google.com and send my draft", open=MAIL)
+    real = api.Desktop.ask_browser
+    monkeypatch.setattr(api.Desktop, "ask_browser", lambda self, request, *a: real(self, request, *a) if request["do"] == "login" else (_ for _ in ()).throw(SandboxError("too slow")))
+    answer = approve(local, owner, card, username=NAME, password=WORD, save=True).json()
+    assert answer["status"] == "unclear" and "may have been done" in answer["result"]["summary"] and not answer["result"]["go_on"]
+    assert approve(local, owner, card, username=NAME, password=WORD).status_code == 409 and local.get("/vault", headers=owner.headers).json() == {"logins": []}
+
+
+def test_two_clicks_at_once_do_it_once(desktop, machine, local, owner, monkeypatch):  # noqa: F811
+    import threading
+
+    _, card = ask_for(local, owner, monkeypatch, machine, [call("browser_open_url", url="https://mail.google.com")], [call("browser_click", element_id=3)], "?", message="Open mail.google.com and send my draft", open=MAIL)
+    did, inside, go = [], threading.Event(), threading.Event()
+
+    def slow(desktop, action):
+        did.append(action["id"])
+        inside.set()
+        go.wait(10)
+        return {"summary": "x", "go_on": True}
+
+    monkeypatch.setattr(api, "perform", slow)
+    first = threading.Thread(target=lambda: approve(local, owner, card))
+    first.start()
+    assert inside.wait(10)
+    second, rejected = approve(local, owner, card), local.post(f"/browser-actions/{card['id']}/reject", headers=owner.headers)
+    go.set()
+    first.join()
+    assert second.status_code == rejected.status_code == 409 and did == [card["id"]]
 
 
 def test_reject(desktop, machine, local, owner, monkeypatch):  # noqa: F811

@@ -986,12 +986,14 @@ Any program that runs with the same Python binary could ask the Keychain for the
 
 **Cards** (`local_browser_actions`, `renderBrowserCard`, `POST /browser-actions/{id}/approve|reject`). The agent's tools only write a card. `perform`, `check_login_page` and `fill_login` in `core/local_browser.py` do it, and only the route behind the click calls them. Full Autonomy has no path to them.
 - **Sign in:** made by itself when a sign-in page opens, or by `browser_fill_login(domain)` for a page that also has a login form. The user picks a saved login of exactly this host, or types one, and may save it (only if the page did not show its login again). "Only fill in" doesn't send it.
-  Checks: exact host (`jmu.edu` is not `mylogin.jmu.edu`), https on port 443, one password field, a form that is sent with https, fields of the page itself and not of a frame. First before the Keychain is opened, then in the VM in the same step that fills the fields.
+  Checks: exact host (`jmu.edu` is not `mylogin.jmu.edu`), https on port 443, one password field, a form that is sent with https, a button that says "Sign in" (or "Next" and the like on a page whose address or title says that it is for signing in), so that a form like "confirm your password to delete this" is refused, fields of the page itself and not of a frame. First before the Keychain is opened, then in the VM in the same step that fills the fields.
   A password on a second page is filled in if the host is still the same. JMU's sign-in is `mylogin.jmu.edu`.
 - **After it:** the page goes on by itself if the sign-in page is gone. For a code, Duo, a passkey or a captcha the user is asked to finish it and reply "ready".
 - **Drafts:** `browser_type` searches at once only in GET search boxes, and only on websites that the user or the model chose (section 0.31). Everything else is collected on one card with the exact texts. In an editor with text (a signature), the text goes in front.
 - **Clicks:** what acts gets a number and "asks first". The approved click is a real one, only on the element with the same name, address and website as on the card.
-- **What was filled in never comes back:** the driver replaces user names and passwords by "(hidden)" in everything it returns, also in addresses.
+- **What was filled in never comes back:** the driver replaces user names and passwords by "(hidden)" in everything it returns, also in addresses. It forgets them when the desktop restarts, and it does not know a login that the user typed in the Desktop panel: a page that greets the user by name or e-mail address then shows that to the model.
+- **No answer in time**, or a draft that was filled in only partly: the card says so and can't be used again. Cards from before a restart of the desktop's Chromium are refused.
+- Sign-in buttons in other languages than English are not recognized: the user signs in there on the Desktop panel.
 - The model hears next to each question what became of its cards; before, it believed that an approved card was still waiting.
 
 **The reviewer reads every line** (`core/local_review.py`): a file that is too large for one part is read in pieces with their real line numbers and some lines of overlap, a file goes with its tests, and each part lists what the others contain. More than 40 parts: no verdict, so no merge.
@@ -1061,7 +1063,7 @@ Any program that runs with the same Python binary could ask the Keychain for the
 
 ## Changelog (newest first)
 
-- **2026-12-29 (ap)**: Phase 3, slice 3: Vault in the macOS Keychain, sign-ins, drafts and clicks behind cards, and a reviewer that reads whole pull requests. Suite **2,745 passed** (SQLite; Postgres in CI). See section 0.32.
+- **2026-12-29 (ap)**: Phase 3, slice 3: Vault in the macOS Keychain, sign-ins, drafts and clicks behind cards, and a reviewer that reads whole pull requests. Suite **2,756 passed** (SQLite; Postgres in CI). See section 0.32.
 - **2026-12-29 (ao)**: Phase 3, slice 2: read-only browser tools for the agent in the desktop VM. Suite **2,633 passed** (SQLite; Postgres in CI). See section 0.31.
 - **2026-12-29 (an)**: Phase 3, slice 1: the Linux desktop in Local Cortex. Suite **2,311 passed** (SQLite; Postgres in CI). See section 0.30.
 - **2026-12-29 (am)**: icon in the browser tab, links stay whole, C and Java tests before a merge without CI. Suite **2,257 passed** (SQLite; Postgres in CI). See section 0.29.

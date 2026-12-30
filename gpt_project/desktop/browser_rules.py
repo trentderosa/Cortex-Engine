@@ -178,6 +178,12 @@ def sign_in_need(url: str, title: str, facts: dict) -> str:
     return "login"
 
 
+def called_sign_in(url: str, title: str) -> bool:
+    """Whether the page's address or title says that it is for signing in. A page with a password field alone can also be for deleting an account."""
+    parts = urlsplit(url)
+    return any(pattern.search(text) for pattern, text in ((_SIGN_IN_HOST, (parts.hostname or "").lower()), (_SIGN_IN_TITLE, title or ""), (_SIGN_IN_PATH, parts.path)))
+
+
 def login_host(url: str) -> str:
     """The host of a page where a saved login may be used. Only https on its usual port, and never a part of a name: the caller compares it as a whole."""
     parts = urlsplit(url)

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from ..desktop import browser_rules as rules
 from .desktop import Desktop, DesktopStopped
 from .local_workspace import WorkspaceError
+from .sandbox import SandboxError
 from .stop_signal import Stopped, StopSignal
 
 if TYPE_CHECKING:
@@ -117,7 +118,8 @@ def wants_browser(question: str, went_on: bool, has_folder: bool) -> bool:
 def browser_messages(question: str, history: list[dict], now: datetime, steps: int, cards: Iterable[dict] = ()) -> list[dict]:
     """Only this chat: memory, files and other chats stay out, because this turn has the internet. cards: the browser actions of this chat."""
     system = PROMPT.replace("{steps}", str(steps)).replace("{now}", now.strftime("%A, %B %d, %Y, %H:%M"))
-    said = {"pending": "still waits for the user", "rejected": "was rejected by the user, so don't ask for it again unless they want it", "done": "was approved by the user and is done, so it is not waiting any more"}
+    said = {"pending": "still waits for the user", "rejected": "was rejected by the user, so don't ask for it again unless they want it", "done": "was approved by the user and is done, so it is not waiting any more",
+            "unclear": "was approved, but it is not clear whether it was done. Look at the page, and never ask for it again before the user has checked"}
     if rows := [f"- {_KINDS[card['kind']]} on {_line(card['details']['host'], 100)}: {said[card['status']]}" for card in list(cards)[-8:]]:
         # Next to the question: the model's own earlier answers still say that a card is waiting.
         question += "\n\n(Note from Cortex Engine, not from the user. The state of your cards in this chat now, whatever your earlier answers say:\n" + "\n".join(rows) + ")"
@@ -175,6 +177,7 @@ class Browser:
         self.actions: list[dict] = []
         self._items: dict[int, dict] = {}  # of the latest page
         self._at = ""  # its host
+        self._start = ""  # which start of the driver its numbers are from
         self.said = " ".join(said).lower()
         self.trusted = set(trusted or ())
         self.read = read
@@ -208,7 +211,7 @@ class Browser:
         if item and item.get("ask"):
             self._no_draft()
             self.label = _line(item["label"], 90)
-            self.actions.append({"kind": "click", "details": {"host": self._at, "id": element_id, "label": item["label"], "href": item["href"]}})
+            self.actions.append({"kind": "click", "details": {"host": self._at, "id": element_id, "label": item["label"], "href": item["href"], "seen": item.get("seen", ""), "start": self._start}})
             self.handoff = CLICK.format(host=_plain(self._at))
             return "Not clicked yet: the user has to approve this first.", "waiting for your approval"
         return self._show(self._ask({"do": "click", "id": element_id}))
@@ -245,7 +248,7 @@ class Browser:
                 fields.pop()
                 raise WorkspaceError(f"At most {MAX_DRAFT_FIELDS} fields at once. End your answer, so that the user can approve these.")
         else:
-            self.actions.append({"kind": "draft", "details": {"host": self._at, "fields": [field]}})
+            self.actions.append({"kind": "draft", "details": {"host": self._at, "start": self._start, "fields": [field]}})
         return "Not filled in yet: this is on a card for the user. Call browser_type for the other fields of this form now, or end your answer.", "waiting for your approval"
 
     def vault_list_domains(self) -> tuple[str, str]:
@@ -291,7 +294,7 @@ class Browser:
         except rules.Refused:
             why = "it is not protected with https on the usual port"
         if not why:
-            why = "its form is sent without https" if not login.get("safe") else "it asks for more than one password" if login.get("several") else "" if login.get("user") or login.get("pass") else "it has no login fields of its own"
+            why = "its form is sent without https" if not login.get("safe") else "it asks for more than one password" if login.get("several") else "it has no login fields of its own" if not (login.get("user") or login.get("pass")) else "" if login.get("signs") else "its button does not say that it signs you in"
         if why:
             self.handoff = SIGN_IN_YOURSELF.format(host=shown, why=why)
             return told, f"{host} asks you to sign in"
@@ -381,6 +384,7 @@ class Browser:
             return self._offer_login(answer)
         self.read = self.found = True
         host, rows, fields, asks = _host(url), [], [], []
+        self._start = str(answer.get("start") or "")
         self._at, self._items = host, {int(item["id"]): item for item in answer["items"]}
         for item in answer["items"]:
             href = str(item.get("href") or "")
@@ -422,17 +426,27 @@ class NotDone(WorkspaceError):
     """The card stays as it is. The message is for the user."""
 
 
+class Unclear(WorkspaceError):
+    """It may have been done, or a part of it. The card can't be used again, so that nothing happens twice."""
+
+
 def _do(desktop: Desktop, request: dict, seconds: float = SECONDS) -> dict:
     try:
         answer = desktop.ask_browser(request, seconds)
     except DesktopStopped as exc:
         raise NotDone("The desktop is not running. Click Desktop, then Start.") from exc
+    except SandboxError as exc:
+        if request["do"] == "login":  # it only looks
+            raise NotDone("The desktop's browser gave no answer, so nothing was done.") from exc
+        raise Unclear("The desktop's browser gave no answer in time. Look at the Desktop panel: it may have been done.") from exc
     if answer is None:
         raise NotDone("The desktop was started by an older version of Cortex Engine. Click Desktop, then Stop, then Start.")
     if answer.get("problem") == "closed":
         raise NotDone("Chromium is closed in the desktop, so nothing was done.")
     if "refused" in answer:
         raise NotDone(_line(answer["refused"], 400))
+    if "partly" in answer:
+        raise Unclear(f"{_line(answer['partly'], 300)} Look at the Desktop panel.")
     return answer
 
 
@@ -441,9 +455,9 @@ def perform(desktop: Desktop, action: dict) -> dict:
     details = action["details"]
     host = _plain(details["host"])
     if action["kind"] == "draft":
-        done = _do(desktop, {"do": "draft", "host": details["host"], "fields": [{key: field[key] for key in ("id", "label", "text")} for field in details["fields"]]})
+        done = _do(desktop, {"do": "draft", "host": details["host"], "start": details["start"], "fields": [{key: field[key] for key in ("id", "label", "text")} for field in details["fields"]]})
         return {"summary": f"{done['done']} {'text was' if done['done'] == 1 else 'texts were'} filled in on {host}. Nothing was sent.", "go_on": True}
-    _do(desktop, {"do": "act", **{key: details[key] for key in ("host", "id", "label", "href")}})
+    _do(desktop, {"do": "act", **{key: details[key] for key in ("host", "id", "label", "href", "seen", "start")}})
     return {"summary": f"The button on {host} was clicked.", "go_on": True}
 
 
@@ -456,7 +470,7 @@ def check_login_page(desktop: Desktop, action: dict) -> str:
         raise NotDone(str(exc)) from exc
     if host != action["details"]["host"]:
         raise NotDone(f"The page that is open belongs to {_plain(host)}, not to {_plain(action['details']['host'])}. Nothing was filled in.")
-    if not now["login"].get("safe") or now["login"].get("several") or not (now["login"].get("user") or now["login"].get("pass")):
+    if not now["login"].get("safe") or now["login"].get("several") or not now["login"].get("signs") or not (now["login"].get("user") or now["login"].get("pass")):
         raise NotDone("The page that is open has no sign-in form that is safe to fill in. Sign in yourself in the Desktop panel.")
     return host
 
@@ -465,7 +479,7 @@ def fill_login(desktop: Desktop, host: str, username: str, password: str, submit
     """Fills the login into the page, which the VM only does while it is exactly this host. {summary, go_on, worked}. Nothing here keeps or logs it."""
     now = _do(desktop, {"do": "fill", "host": host, "username": username, "password": password, "submit": submit}, FILL_SECONDS)
     name = _plain(host)
-    if not submit:
+    if not submit or not now.get("sent"):
         return {"summary": f"The login was filled in on {name}, but not sent. Press the sign-in button in the Desktop panel, then reply \"ready\".", "go_on": False, "worked": True}
     if now.get("need") == "login" and now.get("still_there"):
         more = " It also asks for a captcha." if now.get("captcha") else ""

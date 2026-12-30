@@ -65,7 +65,7 @@ from .core.live_data_store import LiveDataStore
 from .core.local_actions import GIT_BUSY, Autopilot, as_change, changing_files, perform_git_action, using_git
 from .core.local_actions import decide_change as settle_change
 from .core.local_agent import MAX_STEPS, TOOL_TOKENS, build_messages, run_agent
-from .core.local_browser import BY_CARD, Browser, NotDone, browser_messages, check_login_page, fill_login, perform, wants_browser
+from .core.local_browser import BY_CARD, Browser, NotDone, Unclear, browser_messages, check_login_page, fill_login, perform, wants_browser
 from .core.vault import Keychain, Vault, VaultError
 from .core.local_commands import Command, CommandRunner, show
 from .core.local_git import GitError, find_repo
@@ -1229,7 +1229,7 @@ def _public_browser_action(action: dict) -> dict:
     details = action["details"]
     shown = {"host": details["host"]}
     if action["kind"] == "click":
-        shown.update(label=details["label"], href=details["href"][:300])
+        shown.update(label=details["label"], href=details["href"][:300], seen=details["seen"] if details["seen"] != details["label"] else "")
     elif action["kind"] == "draft":
         shown["fields"] = [{key: field[key] for key in ("label", "text", "filled")} for field in details["fields"]]
     return {**{key: action[key] for key in ("id", "conversation_id", "kind", "status", "result")}, "details": shown}
@@ -3469,11 +3469,12 @@ def approve_browser_action(action_id: int, body: ApproveBrowserAction, request: 
             raise HTTPException(status_code=409, detail=result["summary"])
     except (NotDone, VaultError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
-    except SandboxError as exc:
-        raise HTTPException(status_code=502, detail=f"{exc} Look at the Desktop panel first: it may have been done.") from None
+    except Unclear as exc:
+        result = {"summary": str(exc), "go_on": False}
+        _local_store().settle_browser_action(action_id, "unclear", result)
     finally:
         _running_browser_actions.discard(action_id)
-    return _public_browser_action(_local_store().get_browser_action(int(user["id"]), action_id) or {**action, "status": "done", "result": result})
+    return _public_browser_action(_local_store().get_browser_action(int(user["id"]), action_id) or {**action, "status": "done", "result": result})  # the chat may be deleted by now
 
 
 def _approved_login(desktop: Desktop, action: dict, body: ApproveBrowserAction, user: dict) -> dict:
@@ -3499,6 +3500,9 @@ def _approved_login(desktop: Desktop, action: dict, body: ApproveBrowserAction, 
             result["summary"] += " The login was saved in the Vault."
         except VaultError as exc:
             result["summary"] += f" It was not saved: {exc}"
+        except Exception as exc:  # the sign-in is done, whatever happened to the saving
+            logger.error("vault_save_failed error_type=%s", type(exc).__name__)
+            result["summary"] += " It could not be saved."
     return result
 
 

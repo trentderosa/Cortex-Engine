@@ -96,8 +96,9 @@ def test_a_draft_and_a_click_show_exactly_what_happens(page):  # noqa: F811
     card(page, "draft", {"fields": [{"label": "To", "text": "a@example.com", "filled": False}, {"label": "Body", "text": "Hi\u202eyou", "filled": True}]})
     shown = page.run("place.textContent")
     assert "a@example.com" in shown and "has text already" in shown and "\u202e" not in shown and "Nothing is sent" in shown
-    action = card(page, "click", {"label": "Send", "href": ""})
-    assert "Button: Send" in page.run("place.textContent")
+    action = card(page, "click", {"label": "Send", "href": "https://x.com/a", "seen": "Delete all"})
+    shown = page.run("place.textContent")
+    assert "Link: Send" in shown and "it says: Delete all" in shown and "Leads to: https://x.com/a" in shown
     page.run(f"(globalThis.reply = {json.dumps({**action, 'status': 'rejected'})}, 1)")
     press(page, "Reject")
     assert page.run("sent") == [["/browser-actions/5/reject", ""]] and page.run("went") == [] and "Nothing was done" in page.run("place.textContent")

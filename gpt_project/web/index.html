@@ -1891,7 +1891,9 @@
       const heads = { login: ["Sign in to this website?", "Sign-in"], draft: ["Fill in this text?", "Text for a website"], click: ["Click this button?", "Click on a website"] };
       add("change-head", heads[kind][waiting ? 0 : 1]);
       add("command-line", showHidden(`https://${details.host}`));
-      if (kind === "click") add("command-line", showHidden(`Button: ${details.label}`));
+      if (kind === "click") add("command-line", showHidden(`${details.href ? "Link" : "Button"}: ${details.label}`));
+      if (details.seen) add("change-reason", showHidden(`On the page it says: ${details.seen}`));
+      if (details.href) add("change-reason", showHidden(`Leads to: ${details.href}`));
       if (kind === "click" && waiting) add("change-reason", "This can send, change or delete something. Look at the Desktop panel before you approve it.");
       for (const field of details.fields || []) {
         add("change-reason", showHidden(field.label + (field.filled ? " (has text already)" : "")));
@@ -1902,7 +1904,7 @@
       if (login) add("change-reason", "Check the address above. Your login goes straight into this page in the desktop. The model never sees it.");
       const actions = add("change-actions", "");
       const state = document.createElement("span");
-      state.textContent = action.status === "rejected" ? "Rejected. Nothing was done." : action.result ? showHidden("\u2713 " + action.result.summary) : "";
+      state.textContent = action.status === "rejected" ? "Rejected. Nothing was done." : action.result ? showHidden((action.status === "done" ? "\u2713 " : "") + action.result.summary) : "";
       const problem = document.createElement("span");
       problem.className = "change-problem";
       problem.setAttribute("role", "alert");

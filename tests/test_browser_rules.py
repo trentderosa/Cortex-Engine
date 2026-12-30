@@ -159,6 +159,7 @@ def chromium(driver, monkeypatch):
     """The driver with a stand-in for Chromium. .now: the element as it is at the click. .page: what a snapshot finds."""
     made = driver.Chromium.__new__(driver.Chromium)
     made.stop, made.loading, made.gone, made.number = driver.threading.Event(), None, False, 0
+    made.born = "start-1"
     made.secrets, made.write = [], 0  # write: the pipe
     made.one, made.turn, made.run_now, made.ended, made.reading = driver.threading.Lock(), driver.threading.Lock(), None, [], None
     made.typing = ""
@@ -194,7 +195,7 @@ def chromium(driver, monkeypatch):
 
 
 def form(host="login.example.com", user=True, password=True, **more):
-    return {"born": 1, "url": f"https://{host}/", "host": host, "https": True, "user": user, "pass": password, "several": False, "safe": True, **more}
+    return {"born": 1, "url": f"https://{host}/", "host": host, "https": True, "user": user, "pass": password, "several": False, "safe": True, "signs": True, **more}
 
 
 def did(chromium, method):
@@ -295,7 +296,7 @@ def test_stop_ends_only_its_own_run(chromium):
 
 FIELD = {"tag": "textarea", "kind": "field", "label": "Message", "href": "", "search": False, "filled": False}
 SEARCH = {**FIELD, "tag": "input", "label": "Search", "search": True}
-SEND = {"tag": "button", "kind": "button", "label": "Send", "href": "", "submits": True}
+SEND = {"tag": "button", "kind": "button", "label": "Send", "seen": "Send", "href": "", "submits": True}
 
 
 def looked(chromium, *items):
@@ -313,23 +314,24 @@ def test_only_a_search_box_takes_text_without_approval(chromium):
 
 def test_a_draft_goes_only_into_the_fields_on_the_card(chromium):
     looked(chromium, FIELD)
-    draft = {"do": "draft", "host": "canvas.jmu.edu", "fields": [{"id": 1, "label": "Message", "text": "Hi"}]}
+    draft = {"do": "draft", "start": "start-1", "host": "canvas.jmu.edu", "fields": [{"id": 1, "label": "Message", "text": "Hi"}]}
     for now, host in (({**FIELD, "label": "To"}, "canvas.jmu.edu"), (SEND, "canvas.jmu.edu"), (None, "canvas.jmu.edu"), (FIELD, "other.com")):
         chromium.now = now
         assert "refused" in chromium.answer({**draft, "host": host})
     assert not [p for p in did(chromium, "Runtime.callFunctionOn") if "insertText" in p["functionDeclaration"]]
     chromium.now = FIELD
     assert chromium.answer(draft) == {"done": 1} and not did(chromium, "Input.dispatchKeyEvent") and not did(chromium, "Input.dispatchMouseEvent")
+    assert "refused" in chromium.answer({**draft, "start": "start-0"}), "a card from before a restart"
     chromium.typing = "focus"
-    assert "refused" in chromium.answer(draft)
+    assert "0 of 1" in chromium.answer(draft)["partly"] and "refused" in chromium.answer(draft), "not twice"
 
 
 def test_an_approved_click_hits_only_what_the_card_showed(chromium):
     looked(chromium, SEND)
     chromium.now = SEND
     assert "refused" in chromium.answer({"do": "click", "id": 1}), "without a card it is never clicked"
-    act = {"do": "act", "id": 1, "label": "Send", "href": "", "host": "canvas.jmu.edu"}
-    for wrong in ({"label": "Delete"}, {"href": "https://x.com/"}, {"host": "other.com"}, {"id": 2}):
+    act = {"do": "act", "start": "start-1", "id": 1, "label": "Send", "seen": "Send", "href": "", "host": "canvas.jmu.edu"}
+    for wrong in ({"start": "start-0"}, {"seen": "Delete all"}, {"label": "Delete"}, {"href": "https://x.com/"}, {"host": "other.com"}, {"id": 2}):
         assert "refused" in chromium.answer({**act, **wrong})
     assert not did(chromium, "Input.dispatchMouseEvent")
     assert chromium.answer(act) == {"done": True} and len(did(chromium, "Input.dispatchMouseEvent")) == 3
@@ -360,7 +362,7 @@ FILL = {"do": "fill", "host": "login.example.com", "username": "Trent@Example.co
 
 
 def filled(chromium):
-    return [args for args in did(chromium, "LOGIN") if args[1]]
+    return [args[:3] for args in did(chromium, "LOGIN") if args[1]]
 
 
 def test_the_login_is_filled_in_and_sent(chromium):
@@ -411,10 +413,15 @@ def test_what_a_sign_in_page_waits_for(facts, title, expected):
     assert rules.sign_in_need("https://mylogin.jmu.edu/", title, facts) == expected
 
 
+@pytest.mark.parametrize("url, title, yes", [("https://mylogin.jmu.edu/", "x", True), ("https://a.com/login", "x", True), ("https://a.com/", "Sign in", True), ("https://github.com/settings/admin", "Delete account", False), ("https://a.com/", "Newsletter", False)])
+def test_a_password_field_alone_makes_no_sign_in_page(url, title, yes):
+    assert rules.called_sign_in(url, title) is yes
+
+
 def test_the_page_can_not_choose_where_a_login_goes(driver):
     """Checked where it is filled in, in the same step. The real browser is in the live check."""
     script = driver.LOGIN
-    guard = "if (!state.https || location.host !== host || window.top !== window || state.several || !safe) return"
+    guard = "if (!state.https || location.host !== host || window.top !== window || state.several || !safe || !signs) return"
     assert guard in script and script.index(guard) < script.index("put(user") and "contentDocument" not in script and "iframe" not in script.lower()
 
 
