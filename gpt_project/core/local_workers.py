@@ -59,11 +59,13 @@ _ORDER = re.compile(  # to merge. What follows is looked at below
     r"|\b(?:until|once|get)\s+(?:it(?:[\u2019']s| is| has been)?\s+)merged\b", re.IGNORECASE,
 )  # fmt: skip
 _CI = r"(?:(?:the|all|its|github)\s+)*(?:ci|checks?|tests?|everything|it|review|build)\s+(?:(?:is|are|has|have|all|was|were)\s+)*(?:green|pass(?:es|ed)?|clean|succeeds?|succeeded|works?|done|finished)\b"
-# Only this may follow the order. A condition has to be one that the app checks itself: "when Sam approves" is not.
+# Only this may follow the order, up to the end of the clause. A condition has to be one that the app checks itself: "when Sam approves" is not.
 _AFTER = re.compile(
-    rf"\s*(?:$|,|and\b|(?:please|now|today|directly|automatically|yourself|right away|straight away|for me|on github|all the way|(?:in)?to\s+(?:main|master))\b|(?:once|when|after|if|as soon as)\s+{_CI})", re.IGNORECASE
+    rf"(?:(?:\s*(?:,|\band\b|\bthen\b))*\s*(?:please|thanks|thank you|now|today|directly|automatically|yourself|right away|straight away|for me|on github|all the way|(?:in)?to\s+(?:main|master)"
+    rf"|(?:(?:once|when|after|if|as soon as)\s+)?{_CI}|(?:delete|remove|clean up)\s+(?:the\s+)?branch)(?![\w']))*[\s,]*", re.IGNORECASE
 )  # fmt: skip
-_CONDITION = re.compile(rf"\b(?:once|when|after|if|as soon as)\b(?!\s+{_CI})", re.IGNORECASE)
+_CONDITION = re.compile(rf"\b(?:once|when|whenever|after|if|as soon as|until|till)\b(?!\s+{_CI})(?!\s+it(?:[\u2019']s| is| has been)?\s+merged\b)|\b(?:unless|before|provided|providing|assuming|pending|subject to)\b", re.IGNORECASE)
+_WAIT = re.compile(r"\b(?:wait\w*|hold|yet|later|tomorrow|first|pause|only|not until|not before)\b", re.IGNORECASE)
 _SOMEBODY = re.compile(r"\bapprov\w*|\bsign(?:s|ed)?[- ]?off\b|\bpermission\b|\bfeedback\b|\bgo-ahead\b", re.IGNORECASE)
 # Somebody else is to do it, or the text is about a program or a document: "Sam can review and merge it", "a script to build and ship it".
 _TOLD = re.compile(
@@ -81,8 +83,11 @@ def level(request: str) -> str:
 
     Read here and not by the model, which could go further. Only a clear order counts, and in doubt it is the smaller step: the user can still say "merge it".
     """
-    wanted, most, branch = 0, len(LEVELS) - 1, False
+    wanted, most, branch, ordered = 0, len(LEVELS) - 1, False, False
     for clause in _CLAUSE.split(request):
+        # "Merge it, but only after Sam has looked": what comes later can hold back an order without naming it. To wait counts also when it was said before.
+        if _WAIT.search(clause) or (ordered and (_CONDITION.search(clause) or re.search(r"\b(?:i|we|me)\b", clause, re.IGNORECASE))):
+            most = min(most, 3)
         clause = _WISH.sub("", clause).strip()
         if _HOLD.search(clause) or (clause.endswith("?") and not _WISH.search(request)):
             for word, limit in ((r"commit|push", 1), (_PULL, 2), (r"merge|ship", 3)):
@@ -95,9 +100,10 @@ def level(request: str) -> str:
         if order and _TOLD.search(clause):
             most = min(most, 3)
         elif order and (order["ship"] or _ABOUT_GITHUB.search(request)):
-            rest = clause[order.end() :]
-            wanted = max(wanted, 4 if _AFTER.match(rest) and not _CONDITION.search(rest) and not _SOMEBODY.search(clause) else 3)
-            most = min(most, 3) if wanted < 4 else most
+            ordered = True
+            wanted = 4
+            if not _AFTER.fullmatch(clause[order.end() :]) or _CONDITION.search(clause) or _SOMEBODY.search(clause):
+                most = min(most, 3)
             continue
         if _PR.search(clause):
             wanted = max(wanted, 3)
@@ -231,7 +237,7 @@ _PYTEST = ["python", "-m", "pytest", "-q"]
 _PLAIN = {"-q", "-qq", "-v", "-vv", "-x", "-s", "-ra", "-rA", "--tb=short", "--tb=long", "--color=no"}
 
 
-_LOOKS = {"ruff", "ls", "cat", "head", "tail", "find", "grep", "rg", "wc", "which", "diff"}  # that these fail says nothing about the code
+_LOOKS = {"ruff", "ls", "cat", "head", "tail", "find", "grep", "rg", "wc", "which"}  # that these fail says nothing about the code
 
 
 def _whole(argv: list[str]) -> str:
@@ -269,7 +275,6 @@ class Crew:
         self.broken: list[str] = []  # the commands that failed and have not succeeded since
         self.gone = False  # whether the user rejected or undid some of the changes
         self.proving = False
-        self.resumed = False
         self.turn = 0  # how many messages the chat has
 
     # -- what everyone uses -----------------------------------------------------------------
@@ -437,7 +442,8 @@ class Crew:
             return True
         if not self.runner:  # the gate before a merge still wants checks on GitHub then
             yield self._note("worker", "Tester", "skipped: the sandbox is not set up", ok=False)
-            if self.plan["level"] in LEVELS[2:] and not self.resumed:
+            if self.plan["level"] in LEVELS[2:] and not self.plan.get("warned"):
+                self.plan["warned"] = True
                 raise _Ended("The changes are made, but nothing was tested, because the sandbox is not set up. You can do that with “Set up sandbox” in the project panel. With “continue” I go on, and without a sandbox I then commit them untested.")
             self.open.append("Nothing was run or tested here, because the sandbox is not set up. You can do that with “Set up sandbox” in the project panel.")
             return True
@@ -556,8 +562,8 @@ class Crew:
     # -- the turn ---------------------------------------------------------------------------
     def _again(self, plan: dict) -> None:
         """Go on with a task that waited. Only what was tested as it is now counts as tested."""
-        self.plan, before, self.resumed = plan, plan["made"], True
-        now = self._made()
+        self.plan, before = plan, plan["made"]
+        now, self.broken = self._made(), plan["broken"]
         self.gone = bool(Counter(before) - Counter(now))
         if plan["stage"] != "code" and not now:
             self._drop()
@@ -565,7 +571,6 @@ class Crew:
         if now != before:
             plan.update(asked=None, stage="test" if plan["stage"] == "ship" else plan["stage"])
             return
-        self.broken = plan["broken"]
         if plan["files"] is not None and plan["files"] != self._contents():  # the user has edited them
             plan.update(asked=None, stage="test" if plan["stage"] == "ship" else plan["stage"])
             return

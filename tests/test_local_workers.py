@@ -61,9 +61,13 @@ def names(tools):
 @pytest.mark.parametrize("wanted, request_", [
     ("merge", "Add a search and ship it"), ("merge", "Build X, open a PR and merge it when CI is green"), ("merge", "Can you fix add() and ship it?"), ("merge", "Open a PR and get it merged"),
     ("merge", "Fix it on a branch, go all the way until it is merged"), ("merge", "I want you to fix this and ship it"), ("merge", "Fix it, ship it, but don't touch the README"),
+    ("pr", "Open a PR. Once Sam is happy, merge it"), ("pr", "Open a PR. After Sam reviews it, merge it"), ("pr", "Open a PR. When the team agrees, then merge it"), ("pr", "Open a PR and merge it, but wait for Sam"),
+    ("pr", "Open a PR. Merge it, but only after Sam has looked"), ("pr", "Open a PR and merge it, but not before Monday"), ("pr", "Ship it, but not until I have tested it"), ("pr", "Fix it and ship it. Wait for Sam though."),
+    ("pr", "Open a PR and merge it, pending Sam's review"), ("pr", "Open a PR and merge it, provided Sam agrees"), ("pr", "Open a PR and merge it once CI is green and Sam agrees"), ("pr", "Wait for Sam. Then ship it."),
+    ("pr", "Fix it and ship it. I want to see it first."), ("pr", "Ship it. Sam has to be asked if it changes prices."), ("merge", "Once CI is green, merge the PR"), ("merge", "Open a PR and merge it once CI is green, then delete the branch"),
     ("pr", "Fix it and open a PR, then merge it after approval"), ("pr", "Open a PR. Merge it once Sam has reviewed it"), ("pr", "Open a PR and merge it when Sam approves"), ("pr", "Open a PR. The team lead should review and merge it"),
     ("pr", "Open a PR so that Sam can review and merge it"), ("pr", "Open a PR for Sam to check and merge it"), ("pr", "Fix it and ship it after Sam approves"), ("none", "Open a PR, merge it if I say so"), ("pr", "Open a PR and merge it tomorrow"),
-    ("none", "Add an option to the deploy script to build and ship it"), ("merge", "Show an error when the list is empty, and ship it"), ("merge", "Open a PR and merge it once all checks pass"), ("merge", "Fix it, open a PR and merge to main"),
+    ("none", "Add an option to the deploy script to build and ship it"), ("pr", "Show an error when the list is empty, and ship it"), ("merge", "Show an error when the list is empty. Then ship it."), ("merge", "Open a PR and merge it once all checks pass"), ("merge", "Fix it, open a PR and merge to main"),
     ("merge", "Add a button to the page and ship it, please"), ("merge", "Open a PR, and merge it if CI is green and the review is clean"), ("pr", "Fix add() and open a PR, don't merge it"), ("pr", "Open a PR without merging it"), ("push", "Commit and push, and don't open a PR"), ("pr", "Open a pull request for the fix"), ("pr", "Open a PR but don't merge it"), ("pr", "Open a PR. Do not merge."), ("pr", "Add shipping costs in a new PR"),
     ("pr", "Add a search and open a PR. I'll merge it myself."), ("pr", "Fix it and open a PR; wait for my review before you merge it"), ("pr", "Open a PR, but don't automatically merge it"),
     ("none", "I want to look at it before we merge it."), ("none", "don't ever merge it"), ("none", "do not under any circumstances merge it"), ("none", "only I may merge it"),
@@ -541,3 +545,26 @@ def test_without_a_sandbox_it_asks_before_it_commits(local, owner, project, fold
     assert "nothing was tested" in first["answer"] and shop.branches() == before
     _, second, _ = ask(local, owner, monkeypatch, "continue", [push("calc.py")], "Pushed.", "Done.", conversation_id=first["conversation_id"])
     assert shop.branches() != before and "Nothing was run or tested" in second["answer"]
+
+
+def test_failed_commands_are_kept_when_a_change_is_undone(free, local, owner, folder, workers, monkeypatch):  # noqa: F811
+    workers(free)
+    real = local_agent.CommandRunner.run
+    monkeypatch.setattr(local_agent.CommandRunner, "run", lambda self, command, proposed=None: {**real(self, command, proposed), "exit_code": int("test" in command.argv)})
+    django = [call("run_command", argv=["python", "manage.py", "test"], reason="r")]
+    note = call("propose_new_file", path="extra.py", content="x = 1\n", reason="r")
+    _, first, _ = ask(local, owner, monkeypatch, "Fix add(), commit and push.", [BRIEF], [FIX, note], "Changed.", django, "Fine.", "Fine.", "Done.", workspace_id=free)
+    settle(local, owner, free, first["agent"]["changes"][1], "undo")
+    _, second, _ = ask(local, owner, monkeypatch, "continue", "Fine.", "Fine.", "Done.", conversation_id=first["conversation_id"])
+    assert "don't pass" in second["answer"] and "Reviewer" not in stages(second)
+
+
+def test_continue_is_no_yes_to_a_question_that_was_not_asked(local, owner, project, folder, shop, workers, monkeypatch):  # noqa: F811
+    """The model failed before the user could hear that nothing was tested."""
+    connect(local, owner, project)
+    workers(project)
+    switch(local, owner, project)
+    before = shop.branches()
+    _, first, _ = ask(local, owner, monkeypatch, "Fix add(), commit and push.", [BRIEF], [FIX], LLMUnavailable("gone"), workspace_id=project)
+    _, second, _ = ask(local, owner, monkeypatch, "continue", "It is done already.", conversation_id=first["conversation_id"])
+    assert "nothing was tested" in second["answer"] and shop.branches() == before
