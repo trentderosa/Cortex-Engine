@@ -185,3 +185,21 @@ def open_store(request, tmp_path):
         return ChatStorage(database_url=url)
 
     return reopen
+
+
+class FakeKeychain(dict):
+    """Instead of the macOS Keychain. By account: the secret."""
+
+    def set(self, account: str, secret: bytes) -> None:
+        self[account] = secret
+
+    def delete(self, account: str) -> None:
+        self.pop(account, None)
+
+
+@pytest.fixture(autouse=True)
+def keychain(monkeypatch):
+    """No test ever reaches the real Keychain, on a Mac or in CI."""
+    made = FakeKeychain()
+    monkeypatch.setattr(api, "_open_keychain", lambda: made)
+    return made

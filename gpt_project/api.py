@@ -26,7 +26,7 @@ from typing import Annotated, Generator, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, SecretStr, StringConstraints
 import stripe
 
 from .core.attachments import (
@@ -65,7 +65,8 @@ from .core.live_data_store import LiveDataStore
 from .core.local_actions import GIT_BUSY, Autopilot, as_change, changing_files, perform_git_action, using_git
 from .core.local_actions import decide_change as settle_change
 from .core.local_agent import MAX_STEPS, TOOL_TOKENS, build_messages, run_agent
-from .core.local_browser import Browser, browser_messages, wants_browser
+from .core.local_browser import BY_CARD, Browser, NotDone, Unclear, browser_messages, check_login_page, fill_login, perform, wants_browser
+from .core.vault import Keychain, Vault, VaultError
 from .core.local_commands import Command, CommandRunner, show
 from .core.local_git import GitError, find_repo
 from .core.local_github import GitHub, look_up, repo_name
@@ -1056,7 +1057,7 @@ def _ask_local_agent(
 
 def _web_answers(conversation_id: str) -> set[int]:
     """The answers in a chat that were made with the browser."""
-    return {number for number, steps in _local_store().get_steps(conversation_id).items() if any(step["tool"].startswith("browser_") for step in steps)}
+    return {number for number, steps in _local_store().get_steps(conversation_id).items() if any(step["tool"].startswith(("browser_", "vault_")) for step in steps)}
 
 
 def _mark_web_answers(conversation_id: str, history: list[dict]) -> list[dict]:
@@ -1093,8 +1094,9 @@ def _open_browser(chat_request: ChatRequest, request: Request, user: dict | None
         if chat_request.conversation_id is None:
             storage.delete_conversation(conversation_id)  # it was made for this message, which gets no answer
         raise
-    said = [m["content"] for m in messages if m["role"] == "user"] + [question]
-    return Browser(desktop, said, _browsed.get(conversation_id), read=bool(looked))
+    # Without what the page wrote after a click on a card: it names websites that the user never wrote.
+    said = [text for text in [*(m["content"] for m in messages if m["role"] == "user"), question] if not text.startswith(BY_CARD)]
+    return Browser(desktop, said, _browsed.get(conversation_id), read=bool(looked), vault=_vault(user))
 
 
 def _ask_browser_agent(
@@ -1105,7 +1107,7 @@ def _ask_browser_agent(
     except (ValueError, OSError, ZoneInfoNotFoundError):
         now = datetime.now()  # the app runs on the user's own computer
     try:
-        yield from run_agent(llm, None, browser_messages(question, chat_service._trim_history(history), now, MAX_STEPS), model, signal=signal, effort=effort, browser=browser)
+        yield from run_agent(llm, None, browser_messages(question, chat_service._trim_history(history), now, MAX_STEPS, _local_store().list_browser_actions(conversation_id)), model, signal=signal, effort=effort, browser=browser)
     finally:
         _browsed.pop(conversation_id, None)
         _browsed[conversation_id] = browser.trusted
@@ -1126,11 +1128,16 @@ def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) 
 _as_change = as_change
 
 
-def _save_steps(conversation_id: str, result: dict):
+def _save_browser_work(user_id: int, conversation_id: str, result: dict):
     """What storage.add_turn saves with the answer of a browser turn."""
     _carried.pop(conversation_id, None)
     _local_store()  # its tables must exist before the transaction starts
-    return lambda conn, message_id: LocalStore.add_steps(conn, conversation_id, message_id, result["steps"])
+
+    def save(conn, message_id: int) -> None:
+        LocalStore.add_steps(conn, conversation_id, message_id, result["steps"])
+        LocalStore.add_browser_actions(conn, user_id, conversation_id, message_id, result["browser_actions"])
+
+    return save
 
 
 def _save_agent_work(folder: Workspace | None, workspace: dict | None, conversation_id: str, result: dict, run: int | None = None):
@@ -1204,7 +1211,7 @@ def _public_git_action(action: dict, problem: str = "") -> dict:
 def _agent_work(conversation_id: str) -> dict[int, dict]:
     """The steps and changes of each answer in a chat, by message id."""
     store = _local_store()
-    work = {message_id: {"steps": steps, "changes": [], "commands": [], "git_actions": []} for message_id, steps in store.get_steps(conversation_id).items()}
+    work = {message_id: {"steps": steps, "changes": [], "commands": [], "git_actions": [], "browser_actions": []} for message_id, steps in store.get_steps(conversation_id).items()}
     for change in store.list_changes(conversation_id):
         if change["message_id"] > 0:  # else its turn is still running
             work[change["message_id"]]["changes"].append(_public_change(change))
@@ -1213,7 +1220,19 @@ def _agent_work(conversation_id: str) -> dict[int, dict]:
     for action in store.list_git_actions(conversation_id):
         if action["message_id"] > 0:
             work[action["message_id"]]["git_actions"].append(_public_git_action(action))
+    for action in store.list_browser_actions(conversation_id):
+        work[action["message_id"]]["browser_actions"].append(_public_browser_action(action))
     return work
+
+
+def _public_browser_action(action: dict) -> dict:
+    details = action["details"]
+    shown = {"host": details["host"]}
+    if action["kind"] == "click":
+        shown.update(label=details["label"], href=details["href"][:300], seen=details["seen"] if details["seen"] != details["label"] else "")
+    elif action["kind"] == "draft":
+        shown["fields"] = [{key: field[key] for key in ("label", "text", "filled")} for field in details["fields"]]
+    return {**{key: action[key] for key in ("id", "conversation_id", "kind", "status", "result")}, "details": shown}
 
 
 def _load_prompt_context(
@@ -2589,7 +2608,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         try:
             turn = storage.add_turn(
                 conversation_id, sanitized_message, final_answer, citations, sources_only,
-                _save_steps(conversation_id, agent) if browser else _save_agent_work(folder, workspace, conversation_id, agent, pilot.run if pilot else None),
+                _save_browser_work(int(user["id"]), conversation_id, agent) if browser else _save_agent_work(folder, workspace, conversation_id, agent, pilot.run if pilot else None),
             )
         except Exception:
             logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
@@ -3334,6 +3353,157 @@ class PasteIntoDesktop(BaseModel):
 def paste_into_desktop(body: PasteIntoDesktop, desktop: Desktop = Depends(_desktop)) -> dict:
     """The text can be a password: it is never logged or kept."""
     return _change_desktop(desktop, lambda: desktop.paste(body.text))
+
+
+# ---------------------------------------------------------------------------
+# The Vault, and what the agent asked to do in the desktop's browser (Local Cortex only)
+# ---------------------------------------------------------------------------
+_open_keychain = Keychain  # a stand-in in the tests
+
+
+def _vault(user: dict) -> Vault | None:
+    """None where there is no macOS Keychain."""
+    try:
+        return Vault(_local_store(), int(user["id"]), _open_keychain())
+    except VaultError:
+        return None
+
+
+def _local_user(request: Request) -> dict:
+    _check_local_request(request)
+    user = _current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Sign in to Cortex Engine first.")
+    return user
+
+
+def _own_vault(user: dict = Depends(_local_user)) -> Vault:
+    vault = _vault(user)
+    if vault is None:
+        raise HTTPException(status_code=501, detail="The Vault needs the macOS Keychain.")
+    return vault
+
+
+class SaveLogin(BaseModel):
+    domain: str = Field(min_length=1, max_length=300)
+    label: str = Field(default="", max_length=80)
+    username: str = Field(min_length=1, max_length=300)
+    password: SecretStr | None = Field(default=None, max_length=1000)  # None: the saved one stays
+
+
+def _save_login(vault: Vault, body: SaveLogin, login_id: int | None = None) -> dict:
+    try:
+        return vault.save(body.domain, body.label, body.username, body.password.get_secret_value() if body.password else None, login_id)
+    except VaultError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@app.get("/vault")
+def list_vault(vault: Vault = Depends(_own_vault)) -> dict:
+    """Without passwords: they are never sent to the page either."""
+    return {"logins": vault.list()}
+
+
+@app.post("/vault")
+def add_to_vault(body: SaveLogin, vault: Vault = Depends(_own_vault)) -> dict:
+    return _save_login(vault, body)
+
+
+@app.put("/vault/{login_id}")
+def change_in_vault(login_id: int, body: SaveLogin, vault: Vault = Depends(_own_vault)) -> dict:
+    return _save_login(vault, body, login_id)
+
+
+@app.delete("/vault/{login_id}")
+def delete_from_vault(login_id: int, vault: Vault = Depends(_own_vault)) -> dict:
+    try:
+        vault.delete(login_id)
+    except VaultError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"deleted": True}
+
+
+class ApproveBrowserAction(BaseModel):
+    """For a sign-in: a saved login, or one that is entered on the card. For everything else nothing."""
+
+    login_id: int | None = None
+    username: str = Field(default="", max_length=300)
+    password: SecretStr = Field(default=SecretStr(""), max_length=1000)
+    label: str = Field(default="", max_length=80)
+    save: bool = False
+    submit: bool = True
+
+
+_running_browser_actions: set[int] = set()  # only here, like _running_commands
+
+
+def _own_browser_action(action_id: int, user: dict) -> dict:
+    action = _local_store().get_browser_action(int(user["id"]), action_id)
+    if not action:
+        raise HTTPException(status_code=404, detail="This card does not exist any more.")
+    if action["status"] != "pending" or action_id in _running_browser_actions:
+        raise HTTPException(status_code=409, detail="This was already decided.")
+    return action
+
+
+@app.post("/browser-actions/{action_id}/reject")
+def reject_browser_action(action_id: int, user: dict = Depends(_local_user)) -> dict:
+    with _running_lock:
+        _own_browser_action(action_id, user)
+        _local_store().settle_browser_action(action_id, "rejected")
+    return _public_browser_action(_local_store().get_browser_action(int(user["id"]), action_id))
+
+
+@app.post("/browser-actions/{action_id}/approve")
+def approve_browser_action(action_id: int, body: ApproveBrowserAction, request: Request, user: dict = Depends(_local_user)) -> dict:
+    """Exactly what the card showed. Only this route does it, after the user's click: the agent can't, also not with Full Autonomy."""
+    with _running_lock:
+        action = _own_browser_action(action_id, user)
+        _running_browser_actions.add(action_id)
+    try:
+        desktop = _desktop(request)
+        result = _approved_login(desktop, action, body, user) if action["kind"] == "login" else perform(desktop, action)
+        if result.pop("worked", True):
+            _local_store().settle_browser_action(action_id, "done", result)
+        else:  # the card stays, so that the user can try again
+            raise HTTPException(status_code=409, detail=result["summary"])
+    except (NotDone, VaultError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except Unclear as exc:
+        result = {"summary": str(exc), "go_on": False}
+        _local_store().settle_browser_action(action_id, "unclear", result)
+    finally:
+        _running_browser_actions.discard(action_id)
+    return _public_browser_action(_local_store().get_browser_action(int(user["id"]), action_id) or {**action, "status": "done", "result": result})  # the chat may be deleted by now
+
+
+def _approved_login(desktop: Desktop, action: dict, body: ApproveBrowserAction, user: dict) -> dict:
+    vault = _vault(user)
+    host = check_login_page(desktop, action)
+    if body.login_id is None:
+        username, password = body.username.strip(), body.password.get_secret_value()
+        if not username or not password:
+            raise NotDone("Enter a user name and a password.")
+    elif vault is None:
+        raise VaultError("The Vault needs the macOS Keychain.")
+    else:
+        if body.login_id not in [login["id"] for login in vault.list(host)]:
+            raise VaultError(f"This login is not saved for {host}. A login is only ever filled in on exactly its own website.")
+        login, password = vault.secret(body.login_id)
+        username = login["username"]
+    result = fill_login(desktop, host, username, password, body.submit)
+    if body.save and body.login_id is None and result["worked"]:
+        try:
+            if vault is None:
+                raise VaultError("The Vault needs the macOS Keychain.")
+            vault.save(host, body.label, username, password)
+            result["summary"] += " The login was saved in the Vault."
+        except VaultError as exc:
+            result["summary"] += f" It was not saved: {exc}"
+        except Exception as exc:  # the sign-in is done, whatever happened to the saving
+            logger.error("vault_save_failed error_type=%s", type(exc).__name__)
+            result["summary"] += " It could not be saved."
+    return result
 
 
 @app.get("/novnc/{path:path}", include_in_schema=False, dependencies=[Depends(_check_local_request)])

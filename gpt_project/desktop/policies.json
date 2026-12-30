@@ -7,6 +7,8 @@
   "DownloadDirectory": "/data/Downloads",
   "DefaultGeolocationSetting": 2,
   "DefaultNotificationsSetting": 2,
+  "PasswordManagerEnabled": false,
+  "SSLErrorOverrideAllowed": false,
   "WebRtcIPHandling": "disable_non_proxied_udp",
   "LocalNetworkAccessBlockedForUrls": ["*"],
   "LocalNetworkBlockedForUrls": ["*"],

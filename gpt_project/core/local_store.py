@@ -135,6 +135,29 @@ _TABLES = (
         steps TEXT NOT NULL
     )
     """,
+    # Saved logins (vault.py). The passwords are in the macOS Keychain.
+    """
+    CREATE TABLE IF NOT EXISTS local_logins (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        domain TEXT NOT NULL,
+        label TEXT NOT NULL,
+        username TEXT NOT NULL
+    )
+    """,
+    # What the agent asked to do in the desktop's browser: sign in, fill in texts, or click something that acts. Never a user name or a password.
+    """
+    CREATE TABLE IF NOT EXISTS local_browser_actions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        conversation_id TEXT NOT NULL,
+        message_id INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        details TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        result TEXT
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS local_agent_steps (
         message_id INTEGER PRIMARY KEY,
@@ -235,6 +258,50 @@ class LocalStore:
     def add_steps(conn, conversation_id: str, message_id: int, steps: list[dict]) -> None:
         """For a turn without a folder: what the agent did in the browser. Runs on the connection that saves the answer."""
         conn.execute("INSERT INTO local_agent_steps (message_id, conversation_id, steps) VALUES (?, ?, ?)", (message_id, conversation_id, json.dumps(steps)))
+
+    @staticmethod
+    def add_browser_actions(conn, user_id: int, conversation_id: str, message_id: int, actions: list[dict]) -> None:
+        for action in actions:
+            conn.execute(
+                "INSERT INTO local_browser_actions (user_id, conversation_id, message_id, kind, details) VALUES (?, ?, ?, ?, ?)",
+                (user_id, conversation_id, message_id, action["kind"], json.dumps(action["details"])),
+            )
+
+    def list_browser_actions(self, conversation_id: str) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT * FROM local_browser_actions WHERE conversation_id = ? ORDER BY id", (conversation_id,)).fetchall()
+        return [_git_action(row) for row in rows]
+
+    def get_browser_action(self, user_id: int, action_id: int) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM local_browser_actions WHERE id = ? AND user_id = ?", (action_id, user_id)).fetchone()
+        return _git_action(row) if row else None
+
+    def settle_browser_action(self, action_id: int, status: str, result: dict | None = None) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE local_browser_actions SET status = ?, result = ? WHERE id = ? AND status = 'pending'",
+                (status, json.dumps(result) if result else None, action_id),
+            )
+
+    def list_logins(self, user_id: int) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT id, domain, label, username FROM local_logins WHERE user_id = ? ORDER BY domain, label, id", (user_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_login(self, user_id: int, domain: str, label: str, username: str) -> int:
+        with self.db.connect() as conn:
+            return conn.execute(
+                "INSERT INTO local_logins (user_id, domain, label, username) VALUES (?, ?, ?, ?) RETURNING id", (user_id, domain, label, username)
+            ).fetchall()[0]["id"]
+
+    def change_login(self, login_id: int, domain: str, label: str, username: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE local_logins SET domain = ?, label = ?, username = ? WHERE id = ?", (domain, label, username, login_id))
+
+    def delete_login(self, login_id: int) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_logins WHERE id = ?", (login_id,))
 
     @staticmethod
     def _insert_change(conn, workspace_id: str, conversation_id: str, message_id: int, root: str, c: Change, auto: int = 0) -> int:
@@ -448,7 +515,7 @@ class LocalStore:
     def forget_conversation(self, conversation_id: str) -> None:
         with self.db.connect() as conn:
             conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE conversation_id = ?)", (conversation_id,))
-            for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps", "local_runs"):
+            for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps", "local_runs", "local_browser_actions"):
                 conn.execute(f"DELETE FROM {table} WHERE conversation_id = ?", (conversation_id,))
 
     @staticmethod
@@ -456,7 +523,8 @@ class LocalStore:
         """Everything about a project. Runs on the connection that deletes the project itself, so that both happen or neither."""
         conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE workspace_id = ?)", (workspace_id,))
         # Before the chats are deleted: the steps only know their chat.
-        conn.execute("DELETE FROM local_agent_steps WHERE conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)", (workspace_id,))
+        for table in ("local_agent_steps", "local_browser_actions"):
+            conn.execute(f"DELETE FROM {table} WHERE conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)", (workspace_id,))
         for table in (
             "local_folders", "local_changes", "local_sandboxes", "local_commands", "local_allowed_commands", "local_github", "local_git_actions",
             "local_pr_reviews", "local_reviewers", "local_autonomy", "local_runs",

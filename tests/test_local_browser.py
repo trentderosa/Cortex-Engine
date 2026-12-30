@@ -15,7 +15,7 @@ from gpt_project.core.stop_signal import Stopped, StopSignal
 from tests.test_desktop import machine, settle  # noqa: F401
 from tests.test_local_agent import Script, User, call, chat, folder, local, owner, project, script  # noqa: F401
 
-NAMES = {"browser_status", "browser_open_url", "browser_snapshot", "browser_click", "browser_scroll", "browser_back"}
+NAMES = {"browser_status", "browser_open_url", "browser_snapshot", "browser_click", "browser_scroll", "browser_back", "browser_type", "browser_fill_login", "vault_list_domains"}
 QUESTION = "Check my JMU Canvas dashboard for recent grades"
 
 
@@ -106,9 +106,9 @@ def test_status_wraps_the_title_too():
 
 
 def test_the_turn_has_only_the_browsers_tools():
-    assert {t["function"]["name"] for t in BROWSER_TOOLS} == NAMES and not any(word in name for name in NAMES for word in ("type", "fill", "submit", "press"))
+    assert {t["function"]["name"] for t in BROWSER_TOOLS} == NAMES and not any(word in name for name in NAMES for word in ("submit", "press", "approve", "secret"))
     vm = Vm(page())
-    model, result = turn(Browser(vm, []), [call("read_file", path="a"), call("run_command", argv=["ls"], reason="x"), call("propose_new_file", path="a", content="b", reason="c"), call("browser_type", text="x"), call("browser_snapshot")], "Done.")
+    model, result = turn(Browser(vm, []), [call("read_file", path="a"), call("run_command", argv=["ls"], reason="x"), call("propose_new_file", path="a", content="b", reason="c"), call("browser_submit", text="x"), call("browser_snapshot")], "Done.")
     assert model.seen[0][1] == BROWSER_TOOLS
     assert [s["ok"] for s in result["steps"]] == [False] * 4 + [True] and vm.asked == [{"do": "look"}]
     assert result["changes"] == result["commands"] == result["git_actions"] == [] and "no tool called 'read_file'" in model.results[0] and "propose_new_file," not in model.results[0]

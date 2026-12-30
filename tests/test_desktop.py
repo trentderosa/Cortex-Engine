@@ -411,11 +411,11 @@ def test_the_coding_agent_has_no_tool_for_the_desktop():
     assert "desktop" not in tools and "browser_" not in tools
 
 
-def test_no_tool_starts_stops_or_types_into_it():
+def test_no_tool_starts_stops_or_controls_it():
     from gpt_project.core.local_agent import BROWSER_TOOLS
 
-    assert {tool["function"]["name"] for tool in BROWSER_TOOLS} == {"browser_status", "browser_open_url", "browser_snapshot", "browser_click", "browser_scroll", "browser_back"}
-    assert [name for tool in BROWSER_TOOLS for name in tool["function"]["parameters"]["properties"]] == ["url", "element_id", "direction"]
+    assert {tool["function"]["name"] for tool in BROWSER_TOOLS} == {"browser_status", "browser_open_url", "browser_snapshot", "browser_click", "browser_scroll", "browser_back", "browser_type", "browser_fill_login", "vault_list_domains"}
+    assert [name for tool in BROWSER_TOOLS for name in tool["function"]["parameters"]["properties"]] == ["url", "element_id", "direction", "element_id", "text", "domain"]
 
 
 def test_two_starts_at_once_make_one_desktop(machine):

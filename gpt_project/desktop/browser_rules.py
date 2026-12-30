@@ -1,4 +1,6 @@
-"""What the agent may do in the desktop's Chromium: only read. Used by the app (core/local_browser.py) and, inside the VM, by cortex-driver.
+"""What the agent may do in the desktop's Chromium. Used by the app (core/local_browser.py) and, inside the VM, by cortex-driver.
+
+By itself it only reads (check_click). What changes something waits for the user's click on a card (needs_card), and some things it never does.
 
 Pages are not trusted: nothing here believes what a page says about itself if that would allow more.
 """
@@ -139,6 +141,58 @@ def check_click(item: dict) -> None:
             raise Refused(f"'{label[:60]}' may change something. The browser tools can only read, so the user has to do this.")
     else:
         raise Refused("This is a button, not a link, a tab or a menu. The browser tools can only read, so the user has to do this.")
+
+
+def needs_card(item: dict) -> None:
+    """Passes what the agent may click after the user approved exactly that, such as Send. Raises Refused for what it never clicks."""
+    label = " ".join(str(item.get("label") or "").split())
+    kind, href, tag = item.get("kind"), str(item.get("href") or ""), item.get("tag")
+    if not label:
+        raise Refused("This has no name, so nobody knows what it does.")
+    if kind not in ("link", "tab", "opens", "button") or tag in ("select", "textarea", "option", "label") or (tag == "input" and not item.get("presses")):
+        raise Refused("This is a form field. Only the user can change it, or browser_type if it takes text.")
+    if item.get("inside"):
+        raise Refused("This is part of another button, link or form field, so it is not clear what a click would do. The user has to do this.")
+    if kind == "link":
+        if item.get("download"):
+            raise Refused("This link downloads a file. The browser tools can't download.")
+        if re.match(r"javascript:", href, re.IGNORECASE):
+            return
+        if not re.match(r"https?://", href, re.IGNORECASE):
+            raise Refused(f"This link does not lead to a web page ({href.partition(':')[0][:20] or 'no address'}).")
+        check_url(href)
+        if _FILES.search(unquote(urlsplit(href).path)):
+            raise Refused("This is a file to download. The browser tools can't download.")
+
+
+def sign_in_need(url: str, title: str, facts: dict) -> str:
+    """What a sign-in page waits for: 'login' for a user name or password, 'captcha', or 'code' for everything after that, such as Duo or a passkey."""
+    host = (urlsplit(url).hostname or "").lower()
+    if re.search(r"(?:^|\.)duo(?:security)?\.com$", host) or any(re.search(r"(?:^|\.)duo(?:security)?\.com$", frame) for frame in facts.get("frames") or []):
+        return "code"
+    login = facts.get("login") or {}
+    if not login.get("user") and not login.get("pass"):
+        return "captcha" if facts.get("captcha") else "code"
+    if not login.get("pass") and re.search(r"\btwo-(?:factor|step)\b|\b2fa\b|\bmulti-?factor\b|\bverif(?:y|ication)\b|\bpasscode\b", title or "", re.IGNORECASE):
+        return "code"
+    return "login"
+
+
+def called_sign_in(url: str, title: str) -> bool:
+    """Whether the page's address or title says that it is for signing in. A page with a password field alone can also be for deleting an account."""
+    parts = urlsplit(url)
+    return any(pattern.search(text) for pattern, text in ((_SIGN_IN_HOST, (parts.hostname or "").lower()), (_SIGN_IN_TITLE, title or ""), (_SIGN_IN_PATH, parts.path)))
+
+
+def login_host(url: str) -> str:
+    """The host of a page where a saved login may be used. Only https on its usual port, and never a part of a name: the caller compares it as a whole."""
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "https":
+        raise Refused("This page is not protected with https, so no login is filled in there.")
+    check_url(url)
+    if parts.port not in (None, 443):
+        raise Refused("This page uses an unusual port, so no login is filled in there.")
+    return (parts.hostname or "").rstrip(".").lower()
 
 
 def is_sign_in(url: str, title: str, facts: dict) -> bool:
