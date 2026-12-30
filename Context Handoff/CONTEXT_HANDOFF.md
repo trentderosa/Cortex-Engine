@@ -1103,7 +1103,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
   picture stays in the local database until the chat is deleted.
 - **Also fixed:** `browser_click` does not click a button that holds an embedded page any more, also one hidden in a closed shadow root, and a page that is opened in the first seconds after the desktop's start is tried again (`ERR_NETWORK_CHANGED`; it was there before this change).
 - **The desktop is built again once** (a few minutes, logins kept) at its next start after this update.
-- **Checked:** `tests/test_screen.py`; `scripts/live_screen_check.py`, both halves passed: 31 checks with pages of its own in the real VM, and through the app with `qwen4:35b-a3b`, which read a number that a public page only draws, made a card for a click on
+- **Checked:** `tests/test_screen.py`; `scripts/live_screen_check.py`, both halves passed: 32 checks with pages of its own in the real VM, and through the app with `qwen4:35b-a3b`, which read a number that a public page only draws, made a card for a click on
   it, and clicked once after the approval. `scripts/live_browser_check.py --no-model` again, because the driver changed.
 - **Tests:** all tests share one client; `tests/conftest.py` now signs it out after each test, because a test that ran after `test_page_desktop.py` could fail with a 401.
 
@@ -1167,7 +1167,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
-- **2026-12-30 (av)**: The agent can look at the desktop's screen and use the mouse and keyboard in the VM; what is not surely only reading waits for a card with a picture. Suite **3,224 passed**, on SQLite and on Postgres 16. PR #42. See section 0.38.
+- **2026-12-30 (av)**: The agent can look at the desktop's screen and use the mouse and keyboard in the VM; what is not surely only reading waits for a card with a picture. Suite **3,225 passed**, on SQLite and on Postgres 16. PR #42. See section 0.38.
 - **2026-12-30 (au)**: Dictate: a microphone button in Local Cortex, speech to text on this Mac. Suite **3,114 passed**, on SQLite and on Postgres 16. PR #41. See section 0.37.
 - **2026-12-30 (at)**: Pre-Audit and sequential workers (Planner, Coder, Tester, Reviewer) with a fresh context each, and the Execution mode. Suite **3,052 passed**, on SQLite and on Postgres 16. PR #40. GitHub Actions started no job that day (support ticket filed), so on Trent's order #39 was merged with `--admin` after both suites passed locally (Postgres 16.16 in a local container) and so was #40. **When Actions works again:** check that CI on `main` is green, and run `scripts/live_workers_check.py` through its merge. See section 0.36.
 - **2026-12-30 (as)**: Three small fixes in the sidebar: quick clicks on two chats, the mode of a message, the Retry line of projects. Suite **2,900 passed**, on SQLite and on Postgres 16. PR #39, merged. See section 0.35.

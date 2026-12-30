@@ -759,10 +759,11 @@ class Chromium:
     def really(self, session, kept, x, y):
         """Whether what the page's scripts can see at this point (.top) is what a click reaches. A closed shadow root can hide another website's page there."""
         try:
-            there = self.call("DOM.getNodeForLocation", session, x=int(x), y=int(y), ignorePointerEventsNone=False)["backendNodeId"]
-            node = self.call("DOM.describeNode", session, backendNodeId=there)["node"]
+            right, down = self.run(session, "() => [scrollX, scrollY]", context=self.apart(session))  # it counts from the start of the page, not of the window
+            there = self.call("DOM.getNodeForLocation", session, x=int(x + right), y=int(y + down), ignorePointerEventsNone=False)["backendNodeId"]
             top = self.call("Runtime.callFunctionOn", session, objectId=kept, functionDeclaration="function () { return this.top; }")["result"].get("objectId")
-            return node.get("pseudoType") is not None or self.call("DOM.describeNode", session, objectId=top)["node"]["backendNodeId"] == there
+            node = self.call("DOM.describeNode", session, objectId=top)["node"]
+            return there in [one["backendNodeId"] for one in (node, *node.get("pseudoElements", []))]  # an icon can be drawn by the style of the element
         except Gone:
             return False
 
