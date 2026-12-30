@@ -295,10 +295,20 @@ BROWSER_TOOLS = [
     _tool("browser_type", "Put text into a field of the latest page. A search box is searched at once. For other fields the user approves the text first: call this once for each field of the form, one after the other.",
           {"element_id": "Its number in the latest page.", "text": "The whole text for this field. Never a user name, password or code."}),
     _tool("browser_fill_login", "Ask the user to sign in on the page that is open, with a card. You never see the login.", {"domain": "The website of the open page, for example mylogin.jmu.edu."}),
+    _tool("screen_look", "Look at the desktop's screen as a picture, and get what is on it with places (x, y). Slower than browser_snapshot. For what that can't show: drawings, maps, charts, and windows outside of the page.",
+          {}, {"question": ("string", "What you want to know or find on the screen.")}),
+    _tool("screen_click", "Click at a place from the latest screen_look.", {"x": "From the left edge.", "y": "From the top edge."}),
+    _tool("screen_double_click", "Double-click at a place from the latest screen_look. The user approves it first.", {"x": "From the left edge.", "y": "From the top edge."}),
+    _tool("screen_scroll", "Scroll what is at this place, for example a map or a list.", {"x": "From the left edge.", "y": "From the top edge.", "direction": "up or down."}),
+    _tool("screen_type", "Click at a place and type one line there, without Enter. The user approves it first. For ordinary fields use browser_type.", {"x": "From the left edge.", "y": "From the top edge.", "text": "The line. Never a user name, password or code."}),
+    _tool("screen_key", "Press one key. Only keys that move around work without the user's approval.", {"key": "PageUp, PageDown, Home, End, Up, Down, Left, Right, Tab, Escape, Enter, Space, Backspace or Delete."}),
     _tool("vault_list_domains", "The websites for which the user has saved a login. Names only.", {}),
 ]
 for _number in (3, 6):
     BROWSER_TOOLS[_number]["function"]["parameters"]["properties"]["element_id"]["type"] = "integer"
+for _described in BROWSER_TOOLS:
+    for _axis in {"x", "y"} & set(_described["function"]["parameters"]["properties"]):
+        _described["function"]["parameters"]["properties"][_axis]["type"] = "integer"
 BROWSER_TOOLS[4]["function"]["parameters"]["properties"]["direction"]["enum"] = ["down", "up", "top", "bottom"]
 _BROWSER_NAMES = {tool["function"]["name"] for tool in BROWSER_TOOLS}
 
@@ -843,6 +853,15 @@ def run_agent(
         git.stop = signal
     if browser:
         browser.stop = signal
+
+        def look_at(picture: str, question: str) -> dict:
+            try:
+                return llm.look(picture, question, model, signal, context)
+            except LLMError as exc:
+                signal.check()  # stopping closes the connection
+                raise WorkspaceError(exc.user_message) from exc
+
+        browser.look_at = look_at
         workspace = runner = git = github = pilot = merger = None
     if merger:
         merger.choose = lambda: local_review.choose(llm, merger.chosen, model or getattr(llm, "model", ""), effort, signal)
@@ -866,7 +885,7 @@ def run_agent(
     most_commands += len(commands)
     known_tools = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools} if only is not None else None
     bench = Bench(workspace, work, runner, git, github, pilot, merger, browser, most_commands, known_tools, finish, files)
-    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (400 if browser else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
+    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (1100 if browser else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
     if workspace:
         workspace.read_chars = min(MAX_READ_CHARS, max(workspace.read_chars, budget))  # about a third of the prompt
     progress, revision, seen, known, reminded = _Progress(), 0, {}, 0, False

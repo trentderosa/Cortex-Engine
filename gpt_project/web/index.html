@@ -776,6 +776,7 @@
     .workspace-menu .danger { color: var(--error); }
     .workspace-menu-btn:focus-visible, .workspace-new-btn:focus-visible, .workspace-menu button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
     .workspace-rename { display: grid; gap: 6px; flex: 1; min-width: 0; padding: 6px 8px; }
+    .screen-part { display: block; max-width: calc(100% - 24px); margin: 8px 12px; border: 1px solid var(--line); border-radius: 6px; }
     .change-card { border: 1px solid var(--line); border-radius: 10px; margin-top: 10px; overflow: hidden; background: var(--pre-bg); }
     .change-head { padding: 8px 10px 0 10px; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
     .change-reason { padding: 2px 10px 8px 10px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
@@ -1784,6 +1785,7 @@
       review_pr_diff: "Independent review of the pull request", gh_merge_pr: "Asked to merge the pull request of",
       gh_list_prs: "Listed the pull requests", gh_view_pr: "Read the pull request", git_checkout_branch: "Asked to switch to the branch", gh_close_pr: "Asked to close the pull request",
       browser_status: "Checked the desktop's browser", browser_open_url: "Opened", browser_snapshot: "Read the page", browser_click: "Clicked", browser_scroll: "Scrolled", browser_back: "Went back",
+      screen_look: "Looked at the screen:", screen_click: "Click at", screen_double_click: "Double-click at", screen_scroll: "Scrolled at", screen_type: "Text at", screen_key: "Key",
       save_brief: "Handed over the brief",
       browser_type: "Text for", browser_fill_login: "Asked to sign in to", vault_list_domains: "Looked up which websites have a saved login",
     };
@@ -1799,6 +1801,7 @@
       gh_open_pr: "Working on the pull request", gh_pr_checks: "Checking the pull request", gh_pr_check_logs: "Reading why a check failed", review_pr_diff: "Independent review of the pull request",
       gh_merge_pr: "Working on the merge", gh_list_prs: "Listing the pull requests", gh_view_pr: "Reading the pull request", git_checkout_branch: "Working on switching the branch", gh_close_pr: "Working on closing the pull request",
       browser_status: "Checking the desktop's browser", browser_open_url: "Opening", browser_snapshot: "Reading the page", browser_click: "Clicking", browser_scroll: "Scrolling", browser_back: "Going back",
+      screen_look: "Looking at the screen", screen_click: "Clicking on the screen", screen_double_click: "Double-clicking on the screen", screen_scroll: "Scrolling on the screen", screen_type: "Typing on the screen", screen_key: "Pressing a key",
       pre_audit: "Pre-Audit: looking at the size of the task", worker: "Working as", save_brief: "Handing over the brief",
       browser_type: "Typing", browser_fill_login: "Preparing the sign-in for", vault_list_domains: "Looking up the saved logins",
     };
@@ -2026,13 +2029,27 @@
         card.appendChild(part);
         return part;
       };
-      const heads = { login: ["Sign in to this website?", "Sign-in"], draft: ["Fill in this text?", "Text for a website"], click: ["Click this button?", "Click on a website"] };
+      const heads = { login: ["Sign in to this website?", "Sign-in"], draft: ["Fill in this text?", "Text for a website"], click: ["Click this button?", "Click on a website"],
+        screen: { click: ["Click here?", "Click on the screen"], double: ["Double-click here?", "Double-click on the screen"], type: ["Click here and type this?", "Text on the screen"], key: ["Press this key?", "Key press"] }[details.act] };
       add("change-head", heads[kind][waiting ? 0 : 1]);
-      add("command-line", showHidden(`https://${details.host}`));
+      add("command-line", details.where === "window" ? "In the desktop, outside of the web page" : details.host ? showHidden(`https://${details.host}`) : "In the desktop's browser");
       if (kind === "click") add("command-line", showHidden(`${details.href ? "Link" : "Button"}: ${details.label}`));
       if (details.seen) add("change-reason", showHidden(`On the page it says: ${details.seen}`));
       if (details.href) add("change-reason", showHidden(`Leads to: ${details.href}`));
       if (kind === "click" && waiting) add("change-reason", "This can send, change or delete something. Look at the Desktop panel before you approve it.");
+      if (kind === "screen") {
+        if (details.act === "key") add("command-line", showHidden(`Key: ${details.key}`));
+        if (details.text) add("command-line", showHidden(details.text));
+        if (details.label) add("change-reason", showHidden(`${details.act === "key" ? "It goes to" : "There is"}: ${details.label}`));
+        if (/^[A-Za-z0-9+/=]+$/.test(details.picture || "")) {
+          const picture = document.createElement("img");
+          picture.className = "screen-part";
+          picture.alt = details.act === "key" ? "The screen of the desktop" : "This place on the screen, marked with a red cross";
+          picture.src = `data:image/png;base64,${details.picture}`;
+          card.appendChild(picture);
+        }
+        if (waiting) add("change-reason", "This can send, change or delete something. Look at the Desktop panel before you approve it.");
+      }
       for (const field of details.fields || []) {
         add("change-reason", showHidden(field.label + (field.filled ? " (has text already)" : "")));
         add("command-line", showHidden(field.text));
@@ -2047,7 +2064,7 @@
       problem.className = "change-problem";
       problem.setAttribute("role", "alert");
       const choices = !waiting ? [] : kind === "login" ? [["approve", "Fill in and sign in", true], ["reject", "Reject"], ["approve", "Only fill in", false]]
-        : [["approve", kind === "draft" ? "Fill in" : "Click it"], ["reject", "Reject"]];
+        : [["approve", kind === "draft" ? "Fill in" : kind === "screen" && details.act === "type" ? "Type it" : kind === "screen" && details.act === "key" ? "Press it" : "Click it"], ["reject", "Reject"]];
       const buttons = choices.map(([decision, label, submit]) => {
         const button = document.createElement("button");
         button.type = "button";
@@ -3529,7 +3546,7 @@
               followEnd(turn, () => live.step(parsed));
             } else if (eventName === "progress") {
               followEnd(turn, () => live.progress(parsed));
-              if (parsed.begins?.startsWith("browser_") && !turn.showedDesktop) {
+              if (/^(browser|screen)_/.test(parsed.begins || "") && !turn.showedDesktop) {
                 turn.showedDesktop = true; // once, so that the user can close it
                 if (!turn.kept && !desktopOpen) setDesktopOpen(true);
               }

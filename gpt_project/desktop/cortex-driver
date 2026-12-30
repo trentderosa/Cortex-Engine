@@ -5,10 +5,11 @@ cortex-driver       opens Chromium and stays with it, or opens a new window if i
 cortex-driver ask   sends the request on its input to the first one, and prints the answer
 
 Chromium is controlled over a pipe that only this program holds, and requests come over a socket file of this user: nothing listens on a
-network. What may be opened or clicked is decided by browser_rules.py, also when it is asked wrongly. "act", "draft" and "fill" are what the
-user has approved on a card: only the app sends them, never the agent. A login that was filled in is kept in memory here only to take it out
+network. What may be opened or clicked is decided by browser_rules.py, also when it is asked wrongly. "act", "draft", "fill" and "point" are what the
+user has approved on a card: only the app sends them, never the agent. "see" and "aim" are for what only a picture of the screen shows. A login that was filled in is kept in memory here only to take it out
 of everything that goes back.
 """
+import base64
 import fcntl
 import json
 import os
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from urllib.parse import quote, quote_plus
 
 sys.path.insert(0, "/usr/local/lib/cortex")
@@ -33,6 +35,15 @@ CHANGED = "The page has changed since then. Call browser_snapshot and use the ne
 
 MAX_ASKS, MAX_FIELDS = 25, 20  # buttons that need the user's approval, and fields for text
 HIDDEN = "(hidden)"
+MOVED = "The screen has changed there since the card was made, so nothing was done. Ask Cortex to look again."
+# Keys that only move around. The first group everywhere in a page, the second only while nothing is chosen that they could change. All others need a card.
+MOVES, ARROWS = ("PageUp", "PageDown", "Tab", "Escape"), ("Home", "End", "Up", "Down", "Left", "Right")
+KEYS = {  # name: (key, code, number, text, the name for xdotool)
+    "PageUp": ("PageUp", "PageUp", 33, "", "Prior"), "PageDown": ("PageDown", "PageDown", 34, "", "Next"), "End": ("End", "End", 35, "", "End"), "Home": ("Home", "Home", 36, "", "Home"),
+    "Left": ("ArrowLeft", "ArrowLeft", 37, "", "Left"), "Up": ("ArrowUp", "ArrowUp", 38, "", "Up"), "Right": ("ArrowRight", "ArrowRight", 39, "", "Right"), "Down": ("ArrowDown", "ArrowDown", 40, "", "Down"),
+    "Tab": ("Tab", "Tab", 9, "", "Tab"), "Escape": ("Escape", "Escape", 27, "", "Escape"), "Enter": ("Enter", "Enter", 13, "\r", "Return"), "Space": (" ", "Space", 32, " ", "space"),
+    "Backspace": ("Backspace", "Backspace", 8, "", "BackSpace"), "Delete": ("Delete", "Delete", 46, "", "Delete"),
+}  # fmt: skip
 
 # Which fields are for text, and which are for a login or a card and are never typed into.
 FIELDS = r"""
@@ -230,6 +241,81 @@ LOGIN = r"""(host, values, submit, called) => {
   if (pass && values.password) { put(pass, values.password); done.push("password"); }
   return { ...state, done };
 }"""
+# Where the page shows one of these texts, as [left, top, right, bottom]. Also if it is spread over several elements.
+SHOWS = r"""(secrets) => {
+  const found = [], low = secrets.map(s => s.toLowerCase()), has = s => !!s && low.some(secret => s.toLowerCase().includes(secret));
+  const look = (root, dx, dy) => {
+    const add = box => { if (box.width && box.height) found.push([box.left + dx, box.top + dy, box.right + dx, box.bottom + dy]); };
+    const range = node => { const made = node.ownerDocument.createRange(); made.selectNodeContents(node); add(made.getBoundingClientRect()); };
+    const visit = el => {
+      const inner = [...el.children].filter(child => has(child.textContent));
+      inner.forEach(visit);
+      const own = [...el.childNodes].filter(node => node.nodeType === 3 && has(node.data));
+      own.forEach(range);
+      if (!inner.length && !own.length) range(el);
+    };
+    for (const el of root.children) if (has(el.textContent)) visit(el);
+    for (const el of root.querySelectorAll("*")) {
+      if (typeof el.value === "string" && has(el.value) || has(el.placeholder)) add(el.getBoundingClientRect());
+      if (el.shadowRoot) look(el.shadowRoot, dx, dy);
+      if (el.localName === "iframe" || el.localName === "frame") {
+        let inner = null;
+        try { inner = el.contentDocument; } catch (_) {}
+        const box = el.getBoundingClientRect();
+        if (inner) look(inner, dx + box.left + el.clientLeft, dy + box.top + el.clientTop);
+      }
+    }
+  };
+  look(document, 0, 0);
+  return found;
+}"""
+# Where the page is on the screen: its window, the page in it, and how much it is enlarged.
+VIEW = "() => [screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight, devicePixelRatio]"
+# What lies on top at a point, and what a click there would use. It also says whether that is still the same as the last time.
+HIT = r"""function (x, y) {
+  let doc = document, dx = 0, dy = 0, top = null, host = "";
+  for (;;) {
+    top = doc.elementFromPoint(x - dx, y - dy);
+    while (top?.shadowRoot) {
+      const inner = top.shadowRoot.elementFromPoint(x - dx, y - dy);
+      if (!inner || inner === top) break;
+      top = inner;
+    }
+    if (!top || top.localName !== "iframe" && top.localName !== "frame") break;
+    let inner = null;
+    try { inner = top.contentDocument; } catch (_) {}
+    if (!inner) { try { host = new URL(top.src).hostname; } catch (_) {} break; }
+    const box = top.getBoundingClientRect();
+    dx += box.left + top.clientLeft; dy += box.top + top.clientTop; doc = inner;
+  }
+  if (!top) return null;
+  const same = this.hit === top;
+  this.hit = top;
+  let act = top;
+  while (act && !act.matches("a[href], button, input, select, textarea, option, summary, label, [role=button], [role=link], [role=tab], [role=menuitem], [role=switch], [role=checkbox], [role=radio], [role=option], [aria-expanded], [aria-haspopup]") && !act.isContentEditable)
+    act = act.assignedSlot || act.parentElement || act.getRootNode().host;
+  const secret = act?.localName === "input" && (act.type === "password" || /user-?name|password|one-time-code|webauthn|\bcc-/i.test(act.getAttribute("autocomplete") || ""));
+  const text = !!act && (act.isContentEditable || act.localName === "textarea" || act.localName === "input" && !["submit", "button", "image", "reset", "checkbox", "radio", "range", "color", "file"].includes(act.type));
+  const item = act ? this.describe(act) : null;
+  return { same, tag: top.localName, host, secret, text, file: act?.localName === "input" && act.type === "file", item,
+    plain: !!act && (["a", "button", "summary"].includes(act.localName) || ["tab", "button", "menuitem"].includes(act.getAttribute("role"))),
+    words: (top.innerText || top.getAttribute("aria-label") || top.getAttribute("alt") || top.title || "").replace(/\s+/g, " ").trim().slice(0, 90) };
+}"""
+# What the keys go to.
+FOCUS = r"""function () {
+  let el = document.activeElement;
+  for (;;) {
+    let inner = el?.shadowRoot?.activeElement;
+    if (!inner && el?.localName === "iframe") try { inner = el.contentDocument?.activeElement; } catch (_) {}
+    if (!inner) break;
+    el = inner;
+  }
+  const same = this.focus === el;
+  this.focus = el;
+  const free = !el || el.localName === "body" || el.localName === "html";
+  return { same, free, secret: el?.localName === "input" && (el.type === "password" || /user-?name|password|one-time-code|webauthn|\bcc-/i.test(el.getAttribute("autocomplete") || "")),
+    label: free ? "" : (el.getAttribute("aria-label") || el.placeholder || el.innerText || el.title || el.getAttribute("name") || el.localName).replace(/\s+/g, " ").trim().slice(0, 90) };
+}"""
 SCROLL = r"""(direction) => {
   let el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
   const root = document.scrollingElement || document.documentElement;
@@ -245,6 +331,58 @@ SCROLL = r"""(direction) => {
 
 class Gone(Exception):
     """Chromium was closed, or it ended a page while it was asked about it."""
+
+
+class Picture:
+    """The screen at one moment, with the windows at a point."""
+
+    def __init__(self, *point):
+        try:
+            made = subprocess.run(["cortex-screen", *map(str, point)], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise rules.Refused("The screen could not be read.") from exc
+        first, _, pixels = made.stdout.partition(b"\n")
+        if made.returncode or not pixels:
+            raise rules.Refused("The screen could not be read.")
+        info = json.loads(first)
+        self.width, self.height, self.at, self.focus, self.pixels = info["width"], info["height"], info["at"], info["focus"], bytearray(pixels)
+
+    def inside(self, box):
+        left, top, right, bottom = box
+        return max(0, int(left)), max(0, int(top)), min(self.width, int(right)), min(self.height, int(bottom))
+
+    def black(self, box):
+        left, top, right, bottom = self.inside(box)
+        for y in range(top, bottom):
+            if right > left:
+                self.pixels[4 * (y * self.width + left) : 4 * (y * self.width + right)] = bytes(4 * (right - left))
+
+    def part(self, box):
+        left, top, right, bottom = self.inside(box)
+        return b"".join(self.pixels[4 * (y * self.width + left) : 4 * (y * self.width + right)] for y in range(top, bottom))
+
+    def png(self, box=None, step=1, mark=None):
+        """As base64. step: only every so many pixels. mark: a point to put a red cross on."""
+        left, top, right, bottom = self.inside(box or (0, 0, self.width, self.height))
+        rows = []
+        for y in range(top, bottom, step):
+            row = bytes(self.pixels[4 * (y * self.width + left) : 4 * (y * self.width + right)])
+            line = bytearray(3 * len(row[:: 4 * step]))
+            for colour in range(3):  # red, green, blue
+                line[colour::3] = row[2 - colour :: 4 * step]
+            if mark:
+                for x in range(max(left, mark[0] - 12), min(right, mark[0] + 13)):
+                    near = max(abs(x - mark[0]), abs(y - mark[1]))
+                    if 4 <= near <= 12 and (abs(x - mark[0]) <= 1 or abs(y - mark[1]) <= 1):
+                        line[3 * ((x - left) // step) : 3 * ((x - left) // step) + 3] = b"\xff\x00\x00"
+            rows.append(b"\0" + line)
+
+        def piece(kind, data):
+            return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+        size = len(rows[0]) // 3, len(rows)
+        head = size[0].to_bytes(4, "big") + size[1].to_bytes(4, "big") + bytes((8, 2, 0, 0, 0))
+        return base64.b64encode(b"\x89PNG\r\n\x1a\n" + piece(b"IHDR", head) + piece(b"IDAT", zlib.compress(b"".join(rows), 6)) + piece(b"IEND", b"")).decode()
 
 
 class Chromium:
@@ -269,6 +407,7 @@ class Chromium:
         self.secrets = []
         self.reading = None  # the session that the agent uses now: at other times its dialogs are the user's
         self.born = os.urandom(8).hex()  # goes onto the cards: after a new start, old numbers mean nothing
+        self.asked = None  # what the latest card about the screen shows: {id, act, ...}. It is used up by one click
         self.number, self.snapshot = 0, None  # (session, the object that keeps the elements, {number: place in it})
 
     def listen(self):
@@ -616,6 +755,218 @@ class Chromium:
         self.settle(session)
         return self.look(session, target, request)
 
+    # -- the screen ----------------------------------------------------------------------------
+    def view(self, session):
+        """(left, top, enlarged, width, height of the page on the screen; the place of its window)"""
+        x, y, wide, high, inner_wide, inner_high, zoom = self.run(session, VIEW, context=self.apart(session))
+        side, bar = wide - inner_wide * zoom, high - inner_high * zoom
+        if not -2 <= side <= 20 or not -2 <= bar <= 240:  # for example, the developer tools are open beside it
+            raise rules.Refused("Something is open beside the page in Chromium, so it is not clear where the page is on the screen. The user has to close that first.")
+        return round(x + max(0, side) / 2), round(y + max(0, bar)), zoom, round(inner_wide * zoom), round(inner_high * zoom), [x, y, wide, high]
+
+    def private(self, session):
+        """(what a sign-in page on the screen needs, or None; the areas that show a login). Refused if a password could be on the screen."""
+        areas, shown = [], [session]
+        for other in list(self.sessions.values()):
+            try:
+                if other != session and self.call("Runtime.evaluate", other, 3, expression="document.visibilityState", returnByValue=True)["result"].get("value") == "visible":
+                    shown.append(other)
+            except Gone:
+                continue
+        for one in shown:
+            world = self.apart(one)
+            page = self.call("Runtime.evaluate", one, expression=f"({SNAPSHOT})(0).data", contextId=world, returnByValue=True)["result"].get("value")
+            if not page:
+                raise Gone("The page could not be read.")
+            if page["url"].startswith("http"):
+                rules.check_url(page["url"])
+            elif not re.match(r"about:blank$|chrome://(?:newtab|new-tab-page)\b", page["url"]):
+                raise rules.Refused("Chromium shows a page of its own or a file, so no picture of the screen is made.")
+            if rules.is_sign_in(page["url"], page["title"], page):
+                if one != session:
+                    raise rules.Refused("Another window shows a sign-in page, so no picture of the screen is made.")
+                return {**{key: page[key] for key in ("url", "title")}, **self.needs(one, page), "sign_in": True}, []
+            if page["passwords"]:
+                raise rules.Refused("This page has a password field, so no picture of it is made. Use browser_snapshot.")
+            if self.secrets:
+                left, top, zoom, wide, high, _ = self.view(one)
+                areas += [(left + a * zoom - 3, top + b * zoom - 3, left + c * zoom + 3, top + d * zoom + 3) for a, b, c, d in self.run(one, SHOWS, self.secrets, context=world)]
+        if self.secrets and any(self.without_secrets(text) != text for t in self.call("Target.getTargets")["targetInfos"] for text in (t["url"], t["title"])):
+            left, top, _, wide, high, _ = self.view(session)  # it can be in the address bar, on a tab and in the bar at the bottom
+            areas += [(0, 0, 1 << 14, top), (0, top + high, 1 << 14, 1 << 14), (0, 0, left, 1 << 14), (left + wide, 0, 1 << 14, 1 << 14)]
+        return None, areas
+
+    def picture(self, session, *point):
+        """(what a sign-in page needs, or None; the screen without logins). Looked at before and after, because the page can change in between."""
+        need, before = self.private(session)
+        if need:
+            return need, None
+        made = Picture(*point)
+        need, after = self.private(session)
+        if need:
+            return need, None
+        for area in before + after:
+            made.black(area)
+        self.check()
+        return None, made
+
+    def see(self, session, target, _):
+        need, made = self.picture(session)
+        if need:
+            return need
+        return {**self.status(session, target, None), "picture": made.png(), "width": made.width, "height": made.height, "start": self.born}
+
+    def aim(self, session, target, request):
+        """The mouse or a key at a place that the agent chose on a picture. What only reads is done. Everything else is only described, for a card."""
+        act, x, y = request["act"], request.get("x"), request.get("y")
+        self.asked = None
+        need, made = self.picture(session, *(() if act == "key" else (x, y)))
+        if need:
+            return need
+        found = self.find(session, made, act, x, y)
+        if act == "key":
+            if request["key"] not in KEYS:
+                raise rules.Refused(f"There is no such key here. The keys are: {', '.join(KEYS)}.")
+            if found["where"] == "page" and (request["key"] in MOVES or request["key"] in ARROWS and found["free"]):
+                self.check()
+                self.keys(session, request["key"])
+                self.stop.wait(0.4)
+                return {"moved": True}
+        elif act == "scroll":
+            if found["where"] != "page":
+                raise rules.Refused("Only the page can be scrolled.")
+            self.check()
+            self.call("Input.dispatchMouseEvent", session, type="mouseWheel", x=found["x"], y=found["y"], deltaX=0, deltaY=-500 if request["direction"] == "up" else 500)
+            self.stop.wait(0.6)
+            return {"moved": True}
+        elif found["where"] == "page":
+            item = found["hit"]["item"]
+            if act == "click" and found["hit"]["plain"]:
+                try:
+                    rules.check_click(item)
+                except rules.Refused:
+                    pass
+                else:
+                    if item["kind"] == "link":
+                        self.go(session, item["href"])
+                    else:
+                        self.check()
+                        self.mouse(session, found["x"], found["y"])
+                        self.settle(session)
+                    return {**self.look(session, target, request), "clicked": item["label"]}
+            if item and item["kind"] == "link":
+                rules.needs_card({**item, "label": item["label"] or "x", "inside": False})
+        self.number += 1
+        box = (x - 170, y - 80, x + 170, y + 80) if act != "key" else None
+        shown = {"id": self.number, "act": act, "where": found["where"], "label": found["label"], **{key: request[key] for key in ("x", "y", "text", "key") if key in request}}
+        self.asked = {"shown": shown, "found": found, "part": made.part((x - 80, y - 40, x + 80, y + 40)) if act != "key" else b"", "session": session}
+        return {"ask": {**shown, "picture": made.png(box, mark=(x, y)) if box else made.png(step=3)}, **self.status(session, target, None), "start": self.born}
+
+    def find(self, session, made, act, x, y, kept=None):
+        """What is at this place, or for a key what has the focus: {where: page or window, label, ...}. Refused for what is never used."""
+        left, top, zoom, wide, high, window = self.view(session)
+        chain = made.focus if act == "key" else made.at
+        if act != "key" and not (0 <= x < made.width and 0 <= y < made.height):
+            raise rules.Refused(f"The screen is only {made.width} x {made.height}.")
+        ours = not chain and act == "key" or any(all(abs(a - b) <= 2 for a, b in zip(entry[1:5], window)) for entry in chain)
+        if not ours:
+            names = [entry[5] for entry in chain if entry[5]]
+            return {"where": "window", "label": names[-1] if names else "the desktop outside of the page", "window": chain[0][0] if chain else 0}
+        if not kept:
+            self.call("Runtime.releaseObjectGroup", session, objectGroup="cortex-screen")
+        kept = kept or self.call("Runtime.evaluate", session, expression=f"({SNAPSHOT})(0)", contextId=self.apart(session), objectGroup="cortex-screen")["result"]["objectId"]
+
+        def ask(script, *args):
+            return self.call("Runtime.callFunctionOn", session, objectId=kept, functionDeclaration=script, arguments=[{"value": value} for value in args], returnByValue=True)["result"].get("value")
+
+        private = rules.Refused("This is a field for a login or a card. Only the user can use it.")
+        if act == "key":
+            focus = ask(FOCUS)
+            if focus["secret"]:
+                raise private
+            return {"where": "page", "label": focus["label"], "free": focus["free"], "same": focus["same"], "kept": kept}
+        if not (left <= x < left + wide and top <= y < top + high):
+            raise rules.Refused("This is a part of the browser itself and not of the page. Use browser_open_url and browser_back, or leave it to the user.")
+        point = (x - left) / zoom, (y - top) / zoom
+        hit = ask(HIT, *point)
+        if not hit:
+            raise rules.Refused("There is nothing at this place of the page.")
+        if hit["secret"]:
+            raise private
+        if hit["file"]:
+            raise rules.Refused("This chooses a file. Only the user can do that.")
+        if hit["text"]:
+            raise rules.Refused("This is a field for text. Call browser_snapshot, and then browser_type with its number.")
+        label = (hit["item"] or {}).get("label") or hit["words"]
+        kind = {"canvas": "a place in a picture that the page draws itself", "iframe": f"a place in an embedded page from {hit['host'] or 'an unknown website'}"}.get(hit["tag"])
+        return {"where": "page", "label": kind or label or f"something without a name ({hit['tag']})", "hit": hit, "same": hit["same"], "x": point[0], "y": point[1], "kept": kept}
+
+    def point(self, session, target, request):
+        """What the user approved on a card about the screen, if it is all still as the card showed it."""
+        self.same_start(request)
+        asked = self.asked
+        if not asked or asked["session"] != session or any(self.without_secrets(asked["shown"].get(key)) != request.get(key) for key in ("id", "act", "where", "label", "x", "y", "text", "key")):
+            raise rules.Refused(MOVED)
+        self.same_host(session, request)
+        act, x, y, before = request["act"], request.get("x"), request.get("y"), asked["found"]
+        need, made = self.picture(session, *(() if act == "key" else (x, y)))
+        if need:
+            raise rules.Refused("A sign-in page is open now, so nothing was done.")
+        try:
+            now = self.find(session, made, act, x, y, before.get("kept"))
+        except Gone as exc:
+            raise rules.Refused(MOVED) from exc
+        if now["where"] != before["where"] or now["label"] != before["label"] or now.get("window") != before.get("window") or not now.get("same", True):
+            raise rules.Refused(MOVED)
+        if act != "key" and made.part((x - 80, y - 40, x + 80, y + 40)) != asked["part"]:
+            raise rules.Refused(MOVED)
+        self.check()
+        self.asked = self.snapshot = None  # one approval is one click, whatever happens now
+        try:
+            if now["where"] == "window":
+                self.by_hand(act, x, y, request)
+            elif act == "key":
+                self.keys(session, request["key"])
+            else:
+                self.mouse(session, now["x"], now["y"], twice=act == "double")
+                if act == "type":
+                    self.stop.wait(0.3)
+                    if self.call("Runtime.callFunctionOn", session, objectId=now["kept"], functionDeclaration=FOCUS, returnByValue=True)["result"]["value"]["secret"]:
+                        return {"partly": "It was clicked, but nothing was typed: the page put the cursor into a field for a login."}
+                    self.call("Input.insertText", session, text=request["text"])
+        except Gone:
+            return {"partly": "The page did not answer. It may have been done."}
+        self.stop.wait(0.3)
+        try:
+            self.settle(session)
+        except (Gone, rules.Refused):
+            pass  # it was done, whatever the page does now
+        return {"done": True}
+
+    def by_hand(self, act, x, y, request):
+        """Outside of the page: with the mouse and the keyboard of this desktop."""
+        steps = [["key", "--clearmodifiers", KEYS[request["key"]][4]]] if act == "key" else [["mousemove", "--sync", str(x), str(y)], ["click", *(["--repeat", "2", "--delay", "80"] if act == "double" else []), "1"]]
+        if act == "type":
+            steps += [["type", "--clearmodifiers", "--delay", "20", "--", request["text"]]]
+        for step in steps:
+            try:
+                if subprocess.run(["timeout", "10", "xdotool", *step], capture_output=True).returncode:
+                    raise Gone("xdotool")
+            except OSError as exc:
+                raise Gone("xdotool") from exc
+
+    def mouse(self, session, x, y, twice=False):
+        self.call("Input.dispatchMouseEvent", session, type="mouseMoved", x=x, y=y)
+        for count in (1, 2) if twice else (1,):
+            for kind in ("mousePressed", "mouseReleased"):
+                self.call("Input.dispatchMouseEvent", session, type=kind, x=x, y=y, button="left", clickCount=count)
+        self.stop.wait(0.3)
+
+    def keys(self, session, name):
+        key, code, number, text, _ = KEYS[name]
+        for kind in ("keyDown", "keyUp"):
+            self.call("Input.dispatchKeyEvent", session, type=kind, key=key, code=code, windowsVirtualKeyCode=number, **({"text": text} if text and kind == "keyDown" else {}))
+
     def ask(self, request):
         """One request after the other. A stop ends its own run, also if that still waits."""
         run = request.get("run")
@@ -628,6 +979,8 @@ class Chromium:
             if mine and self.loading:
                 self.call("Page.stopLoading", self.loading)
             return {}
+        if request["do"] == "scrub":  # what was read from a picture
+            return {"text": self.without_secrets(request["text"])}
         with self.one:
             with self.turn:
                 if run and run in self.ended:
@@ -643,7 +996,7 @@ class Chromium:
     def without_secrets(self, value):
         """A page can show a login that was filled in, or put it into its address. Nothing of it goes back."""
         if isinstance(value, dict):
-            return {key: found if key in ("host", "need", "start") else self.without_secrets(found) for key, found in value.items()}
+            return {key: found if key in ("host", "need", "start", "picture") else self.without_secrets(found) for key, found in value.items()}
         if isinstance(value, list):
             return [self.without_secrets(found) for found in value]
         if not isinstance(value, str):
@@ -657,7 +1010,7 @@ class Chromium:
         return start + value
 
     def answer(self, request):
-        do = {"status": self.status, "open": self.open, "look": self.look, "click": self.click, "scroll": self.scroll, "back": self.back, "type": self.type, "login": self.login, "fill": self.fill, "draft": self.draft, "act": self.act}[request["do"]]
+        do = {"status": self.status, "open": self.open, "look": self.look, "click": self.click, "scroll": self.scroll, "back": self.back, "type": self.type, "login": self.login, "fill": self.fill, "draft": self.draft, "act": self.act, "see": self.see, "aim": self.aim, "point": self.point}[request["do"]]
         session = None
         try:
             found = self.tab()
@@ -667,7 +1020,7 @@ class Chromium:
             if not found:
                 return {"refused": "No page in Chromium responds. One may be waiting for the user, for example with a question on the screen."}
             session, target = found
-            if request["do"] not in ("status", "open") and not self.status(session, target, None)["url"].startswith("http"):
+            if request["do"] not in ("status", "open", "see") and not self.status(session, target, None)["url"].startswith("http"):
                 return {"refused": "No web page is open. Use browser_open_url."}
             self.reading = session
             self.call("Page.enable", session)
