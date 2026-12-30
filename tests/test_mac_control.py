@@ -446,7 +446,7 @@ def test_secure_input_makes_a_card_for_a_click_and_refuses_text(control, hand, m
 @pytest.mark.parametrize("app, labels, act, asks", [
     (NOTES, ["Send"], lambda h: h.mac_click(50, 60), True), (CHROME, ["Delete account"], lambda h: h.mac_double_click(50, 60), True), (NOTES, ["Don\u2019t Save"], lambda h: h.mac_click(50, 60), True), (CHROME, ["Pay now"], lambda h: h.mac_click(50, 60), True),
     (NOTES, ["Bold"], lambda h: h.mac_click(50, 60), False), (NOTES, ["Send"], lambda h: h.mac_scroll(50, 60, "up"), False),
-    (NOTES, [], lambda h: h.mac_key("Cmd+Q"), True), (NOTES, [], lambda h: h.mac_key("cmd+return"), True), (NOTES, [], lambda h: h.mac_key("Cmd+Z"), False), (NOTES, [], lambda h: h.mac_key("Cmd+Backspace"), False),
+    (NOTES, [], lambda h: h.mac_key("Cmd+Q"), True), (NOTES, [], lambda h: h.mac_key("cmd+return"), True), (NOTES, [], lambda h: h.mac_key("Cmd+Option+Enter"), True), (NOTES, [], lambda h: h.mac_key("Cmd+Z"), False), (NOTES, [], lambda h: h.mac_key("Cmd+Backspace"), False),
     (FINDER, [], lambda h: h.mac_key("Cmd+Backspace"), True), (FINDER, ["report.pdf"], lambda h: h.mac_drag(50, 60, 90, 90), True), (FINDER, ["Move to Trash"], lambda h: h.mac_click(50, 60), True), (FINDER, ["Empty Trash"], lambda h: h.mac_click(50, 60), True),
     (NOTES, ["Force Quit\u2026"], lambda h: h.mac_click(50, 60), True), (FINDER, ["setup.command"], lambda h: h.mac_double_click(50, 60), True), (FINDER, ["report.pdf"], lambda h: h.mac_double_click(50, 60), False), (FINDER, ["setup.command"], lambda h: h.mac_key("Cmd+Down"), True),
     (FINDER, [], lambda h: h.mac_click(50, 60), True), (FINDER, ["Documents"], lambda h: h.mac_click(50, 60), False), (FINDER, [], lambda h: h.mac_key("Down"), False), (DOCK, ["Trash"], lambda h: h.mac_drag(50, 60, 90, 90), True),
@@ -502,14 +502,30 @@ def test_an_app_that_does_not_tell_what_has_the_focus(control, mac, app, act, as
     assert bool(hand.actions) is asks and bool(mac.done) is not asks
 
 
-@pytest.mark.parametrize("answers", ["nothing", "the app"])
+def test_a_text_for_spotlight_that_comes_in_parts(control, mac):
+    shows(mac, SPOTLIGHT)
+    hand = fresh(control)
+    hand.mac_type("mess")
+    with pytest.raises(WorkspaceError, match="Ask the user to do this step"):
+        hand.mac_type("age Anna")
+    assert [d[0] for d in mac.done] == ["text"]
+
+
+def test_an_app_without_a_name_asks(control, mac):
+    shows(mac, App(40, "", ""))
+    hand = fresh(control)
+    hand.mac_key("a")
+    assert "does not tell" in hand.actions[0]["details"]["why"] and mac.done == []
+
+
+@pytest.mark.parametrize("answers", ["nothing", "the app", "the element"])
 def test_a_focus_that_macos_does_not_tell_is_marked(quartz, monkeypatch, answers):
     native = MacNative()
     monkeypatch.setattr(native, "windows", lambda: [Window(SAFARI, "Mail", WHOLE, 0)])
     monkeypatch.setattr(native, "_app", lambda pid, name="": SAFARI)
     ax = quartz.ax
     ax.AXUIElementCreateSystemWide, ax.AXUIElementSetMessagingTimeout, ax.AXUIElementCreateApplication, ax.AXUIElementGetPid = lambda: "all", lambda *a: 0, lambda pid: "app", lambda element, out: (0, 21)
-    ax.AXUIElementCopyAttributeValue = lambda element, name, out: (0, "app") if answers == "the app" and name == "AXFocusedApplication" else (-25211, None)
+    ax.AXUIElementCopyAttributeValue = lambda element, name, out: (0, "app") if answers == "the app" and name == "AXFocusedApplication" or answers == "the element" and name == "AXFocusedUIElement" else (-25211, None)
     assert native.focus() == Element(SAFARI, unread=True)
 
 

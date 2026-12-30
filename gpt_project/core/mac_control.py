@@ -321,6 +321,7 @@ class MacTurn:
         self._size = (0, 0)
         self._seen: list[Window] = []  # the windows on the latest picture
         self._items: list[tuple[int, int, str]] = []  # what the model saw on it
+        self._typed = ""  # by the steps just before this one
         self._front: int | None = None  # the app that was in front after the last step
 
     # -- the tools -----------------------------------------------------------------------------
@@ -414,6 +415,7 @@ class MacTurn:
             self._front = found["front"].pid
             raise WorkspaceError(f"Another app is in front than before: {_line(found['front'].name, 80)}. Nothing was done. Call mac_look, and go on only if this is the right one.")
         self.label = f"{self.label} in {_line(found['name'], 60)}"
+        found["before"], self._typed = self._typed, self._typed + request["text"] if request["how"] == "type" else ""  # a text can come in parts
         if why := never(request, found):
             raise WorkspaceError(why)
         # Pages in a browser often don't tell macOS what their buttons are, so what the model read there counts too. It can only add a card.
@@ -541,11 +543,11 @@ def risks(request: dict, found: dict) -> str:
         return "macOS shows a dialog about a password or a permission."
     if found["secure"]:
         return "A password field is active."
-    if apps[0] is None or any(element.app is None for element in found["elements"]):
+    if any(app is None or not (app.name.strip() or app.bundle) for app in (apps[0], *(element.app for element in found["elements"]))):
         return "macOS does not tell which app or button this is. If that happens often, allow Accessibility again and restart the apps."
     if how in ("click", "double", "drag") and (word := next((label for element in found["elements"] for label in element.labels if _ACTS.search(label)), None)):
         return f"This can send, change or delete something: {_line(word, 60)}"
-    if how == "key" and request["key"] in _KEYS_ASK:
+    if how == "key" and (request["key"] in _KEYS_ASK or re.fullmatch(r"Cmd\+.*Enter", request["key"])):
         return "This combination can close, send or log out."
     focus = found["elements"][0]
     spotlight = any(app is not None and app.bundle.lower() == "com.apple.spotlight" for app in apps)
@@ -557,7 +559,8 @@ def risks(request: dict, found: dict) -> str:
             return "macOS does not tell what Enter or Space would press here."
         if focus.role == "AXButton" and not focus.labels:
             return "It is not clear which button this presses."
-    if spotlight and (how == "key" and request["key"] == "Tab" or how == "type" and (_ACTS.search(request["text"]) or re.search(r"\b(?:messages?|e?mail|text)\s+\S", request["text"], re.IGNORECASE) or _RUNS.search(request["text"]))):
+    typed = found.get("before", "") + request.get("text", "")
+    if spotlight and (how == "key" and request["key"] == "Tab" or how == "type" and (_ACTS.search(typed) or re.search(r"\b(?:messages?|e?mail|text)\s+\S", typed, re.IGNORECASE) or _RUNS.search(typed))):
         return "Spotlight can send or run something with this."
     if any(_finder(app) for app in apps):
         if how == "drag" or how == "key" and request["key"] in _FINDER_KEYS:

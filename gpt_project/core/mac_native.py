@@ -235,7 +235,8 @@ class MacNative:
         element = self._ask(whole, "AXFocusedUIElement")
         if element is not None:
             found = self._describe(element)
-            return replace(found, default=self._default_button(found.app))
+            # An app that is busy or refuses can name what has the focus and then tell nothing about it.
+            return replace(found, unread=not self._ask(element, "AXRole"), default=self._default_button(found.app))
         app = self._ask(whole, "AXFocusedApplication")
         if app is None:
             front = next((window.app for window in self.windows() if window.layer == 0), None)
