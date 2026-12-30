@@ -124,6 +124,17 @@ _TABLES = (
         root TEXT NOT NULL
     )
     """,
+    # How the agent works in a project, if the user chose something else than Auto (local_workers.py).
+    "CREATE TABLE IF NOT EXISTS local_execution (workspace_id TEXT PRIMARY KEY, mode TEXT NOT NULL)",
+    # The brief that the workers of a chat hand on, and which of them is next. Kept until its task is done or the user asks for something else.
+    """
+    CREATE TABLE IF NOT EXISTS local_plans (
+        conversation_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        root TEXT NOT NULL,
+        plan TEXT NOT NULL
+    )
+    """,
     # Turns that did something without asking and have no saved answer yet. Until then their changes and git actions have the message id -id.
     """
     CREATE TABLE IF NOT EXISTS local_runs (
@@ -347,6 +358,28 @@ class LocalStore:
             if model:
                 conn.execute("INSERT INTO local_reviewers (workspace_id, model) VALUES (?, ?)", (workspace_id, model))
 
+    def get_execution(self, workspace_id: str) -> str | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT mode FROM local_execution WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        return row["mode"] if row else None
+
+    def set_execution(self, workspace_id: str, mode: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_execution WHERE workspace_id = ?", (workspace_id,))
+            conn.execute("INSERT INTO local_execution (workspace_id, mode) VALUES (?, ?)", (workspace_id, mode))
+
+    def get_plan(self, conversation_id: str, root: str) -> dict | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT plan FROM local_plans WHERE conversation_id = ? AND root = ?", (conversation_id, root)).fetchone()
+        return json.loads(row["plan"]) if row else None
+
+    def set_plan(self, workspace_id: str, conversation_id: str, root: str = "", plan: dict | None = None) -> None:
+        """None forgets it."""
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_plans WHERE conversation_id = ?", (conversation_id,))
+            if plan is not None:
+                conn.execute("INSERT INTO local_plans (conversation_id, workspace_id, root, plan) VALUES (?, ?, ?, ?)", (conversation_id, workspace_id, root, json.dumps(plan)))
+
     def begin_run(self, workspace_id: str, conversation_id: str, root: str, question: str) -> int:
         with self.db.connect() as conn:
             return conn.execute(
@@ -520,7 +553,7 @@ class LocalStore:
     def forget_conversation(self, conversation_id: str) -> None:
         with self.db.connect() as conn:
             conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE conversation_id = ?)", (conversation_id,))
-            for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps", "local_runs", "local_browser_actions"):
+            for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps", "local_runs", "local_browser_actions", "local_plans"):
                 conn.execute(f"DELETE FROM {table} WHERE conversation_id = ?", (conversation_id,))
 
     @staticmethod
@@ -532,6 +565,6 @@ class LocalStore:
             conn.execute(f"DELETE FROM {table} WHERE conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)", (workspace_id,))
         for table in (
             "local_folders", "local_changes", "local_sandboxes", "local_commands", "local_allowed_commands", "local_github", "local_git_actions",
-            "local_pr_reviews", "local_reviewers", "local_autonomy", "local_runs",
+            "local_pr_reviews", "local_reviewers", "local_autonomy", "local_runs", "local_execution", "local_plans",
         ):  # fmt: skip
             conn.execute(f"DELETE FROM {table} WHERE workspace_id = ?", (workspace_id,))

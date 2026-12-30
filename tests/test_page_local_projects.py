@@ -267,6 +267,34 @@ def test_a_choice_that_was_not_saved_is_not_shown(page, shop_folder, monkeypatch
     assert page.run("[reviewerSelectEl.value, reviewerStatusEl.textContent]") == ["", "broken on purpose"]
 
 
+# -- Execution mode and the workers ----------------------------------------------------------------------------------------
+
+
+def test_choosing_the_execution_mode(page, shop_folder):  # noqa: F811
+    page.run("createProject('Shop')")
+    assert page.run("byId('executionSection').style.display") == "none", "it is only for a folder"
+    attach(page, shop_folder)
+    project = page.run("activeProjectId")
+    assert page.run("[byId('executionSection').style.display, executionSelectEl.value]") == ["", "single"]
+    page.run("(executionSelectEl.value = 'workers', executionSelectEl.fire('change'))")
+    assert api._local_store().get_execution(project) == "workers" and "fresh context" in page.run("byId('executionText').textContent")
+    page.run("(network.fail = (url) => url.endsWith('/execution') ? 500 : null)")
+    page.run("(executionSelectEl.value = 'auto', executionSelectEl.fire('change'))")
+    assert page.run("[executionSelectEl.value, byId('executionStatus').textContent]") == ["workers", "broken on purpose"]
+
+
+def test_the_active_worker_is_shown(agent_page):
+    page = agent_page  # noqa: F811
+    page.run("(globalThis.live = showLiveSteps(createBotBubble('')), live.progress({begins: 'pre_audit', target: ''}))")
+    assert "Pre-Audit: looking at the size of the task..." in page.chat
+    page.run("(live.step({tool: 'worker', target: 'Planner', ok: true, summary: 'reads'}), live.progress({begins: 'worker', target: 'Planner'}))")
+    assert "Planner — reads" in page.chat and "Working as Planner..." in page.chat and "Pre-Audit" not in page.chat
+    page.run("(live.step({tool: 'read_file', target: 'a.py', ok: true, summary: '1 line'}), live.end())")
+    assert "Agent steps (1)" in page.chat and "Working as" not in page.chat and page.run("chatEl.querySelectorAll('.stage').length") == 1
+    steps = [{"tool": "worker", "target": "Coder", "ok": True, "summary": "s"}, {"tool": "save_brief", "target": "", "ok": True, "summary": "1 files"}]
+    assert "Agent steps (1) Coder — s Handed over the brief" in page.run(f"renderAgentSteps({json.dumps(steps)}).textContent"), "also after a reload"
+
+
 # -- the new cards ---------------------------------------------------------------------------------------------------------
 
 

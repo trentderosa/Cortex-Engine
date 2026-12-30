@@ -19,6 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from starlette.testclient import TestClient  # noqa: E402
 
 from gpt_project.api import app  # noqa: E402
+from gpt_project.core import local_workers  # noqa: E402
+
+local_workers.DEFAULT_MODE = "single"  # these checks are about the agent in one conversation; live_workers_check.py is about the others
 
 FILES = {
     "cart.py": "def total(prices, discount=0):\n    \"\"\"Sum of the prices, minus a discount in percent.\"\"\"\n    return sum(prices) * (1 - discount)\n",

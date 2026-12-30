@@ -88,6 +88,15 @@ class CommandRunner:
         return {"exit_code": done.exit_code, "timed_out": done.timed_out, "seconds": done.seconds, "output": done.output, "notes": notes}
 
 
+def files_with(folder: Workspace, changes: list[Change], look: Callable[[Workspace], object]) -> object:
+    """What look finds in a copy of the folder in which these changes, which still wait, are made."""
+    with tempfile.TemporaryDirectory(prefix="cortex-look-") as place:
+        copy = Path(place).resolve()
+        folder.export(copy)
+        _apply(copy, changes)
+        return look(Workspace(str(copy)))
+
+
 def _apply(copy: Path, changes: list[Change]) -> list[str]:
     """Put the waiting changes into the copy. Every place is looked up in the files as they are, so two versions of one never mix."""
     workspace = Workspace(str(copy))

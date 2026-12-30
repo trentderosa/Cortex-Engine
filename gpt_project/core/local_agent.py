@@ -13,6 +13,7 @@ import queue
 import re
 import threading
 import time
+from dataclasses import dataclass, field
 from typing import Callable, Generator
 
 from . import agent_memory, local_review
@@ -80,6 +81,7 @@ proposed change as a diff, so don't repeat the code in your answer.
 After you built a feature, or a pull request was merged, close the answer with a recap for someone who doesn't read code: 2 or 3 short sentences in
 plain English about what it can do now, and then one short example of how to use it, such as the command to type. Leave the recap out for
 questions, small fixes, and as long as the work isn't finished. Show only commands and options that really exist, and output only if you saw it."""
+CODING_RULES = AGENT_PROMPT[AGENT_PROMPT.index("2. Read the part") : AGENT_PROMPT.index("7. Propose changes only")]  # also for the workers (local_workers.py)
 _CHANGES = "propose_file_edit and propose_new_file SUGGEST a change. Nothing is written until the user approves it."
 _CHANGES_AUTO = """propose_file_edit and propose_new_file write the change to the folder at once. The user has switched on Full Autonomy for this
   project: you work without asking first, and the user sees every step and can undo each change."""
@@ -408,9 +410,11 @@ def build_messages(
     return [{"role": "system", "content": system}, *history, {"role": "user", "content": f"{context}{changes}User message:\n{question}"}]
 
 
-def _arguments(name: str, raw: object, browsing: bool = False) -> dict:
-    """The arguments of a call, checked against the tool's own description. browsing: only the browser's tools exist, and else they don't."""
-    known = [tool for tool in _PARAMETERS if (tool in _BROWSER_NAMES) == browsing]
+def _arguments(name: str, raw: object, browsing: bool = False, tools: dict[str, dict] | None = None) -> dict:
+    """The arguments of a call, checked against the tool's own description. browsing: only the browser's tools exist, and else they don't.
+    tools: the parameters of the only tools there are, for a worker."""
+    described = _PARAMETERS if tools is None else tools
+    known = [tool for tool in described if (tool in _BROWSER_NAMES) == browsing]
     if name not in known:
         raise WorkspaceError(f"There is no tool called '{name}'. The tools are: {', '.join(known)}.")
     if isinstance(raw, str):
@@ -420,9 +424,9 @@ def _arguments(name: str, raw: object, browsing: bool = False) -> dict:
             raw = None
     if not isinstance(raw, dict):
         raise WorkspaceError(f"{name} needs its arguments as a JSON object.")
-    allowed = _PARAMETERS[name]["properties"]
+    allowed = described[name]["properties"]
     unknown = [key for key in raw if key not in allowed]
-    missing = [key for key in _PARAMETERS[name]["required"] if raw.get(key) is None]
+    missing = [key for key in described[name]["required"] if raw.get(key) is None]
     if unknown or missing:
         problem = f"does not take: {', '.join(map(str, unknown))}" if unknown else f"also needs: {', '.join(missing)}"
         raise WorkspaceError(f"{name} {problem}. Its arguments are: {', '.join(allowed)}.")
@@ -571,24 +575,64 @@ def _live(work: Callable[[Callable[[dict], None]], object], signal: StopSignal, 
     return value
 
 
-def _run_tool(
-    workspace: Workspace | None, name: str, raw: object, proposed: list[Change], runner: CommandRunner | None, commands: list[Command],
-    git: GitRepo | None = None, github: GitHub | None = None, git_actions: list[GitAction] | None = None,
-    pilot: Autopilot | None = None, most_commands: int = MAX_COMMANDS, merger: Merger | None = None,
-    browser: Browser | None = None,
-) -> tuple[str, dict]:
+@dataclass
+class Work:
+    """What a turn has done so far. The workers of one turn (local_workers.py) share it."""
+
+    steps: list[dict] = field(default_factory=list)
+    proposed: list[Change] = field(default_factory=list)
+    commands: list[Command] = field(default_factory=list)
+    git_actions: list[GitAction] = field(default_factory=list)
+
+
+@dataclass
+class Finish:
+    """A tool that ends the turn of a worker, because what it hands over is its result. take: (text for the model, short summary), or WorkspaceError."""
+
+    tool: dict
+    take: Callable[[dict], tuple[str, str]]
+    last: str  # what the model is told when it has used all its steps
+
+    @property
+    def name(self) -> str:
+        return self.tool["function"]["name"]
+
+
+@dataclass
+class Bench:
+    """What the tools of a turn work with. known: the parameters of the only tools there are, or None for all of them."""
+
+    workspace: Workspace | None
+    work: Work
+    runner: CommandRunner | None = None
+    git: GitRepo | None = None
+    github: GitHub | None = None
+    pilot: Autopilot | None = None
+    merger: Merger | None = None
+    browser: Browser | None = None
+    most_commands: int = MAX_COMMANDS
+    known: dict[str, dict] | None = None
+    finish: Finish | None = None
+    files: set[str] | None = None  # the only ones that may be committed, or None for all
+
+
+def _run_tool(bench: Bench, name: str, raw: object) -> tuple[str, dict]:
     """(what the model is told, the step as the user sees it)"""
+    workspace, runner, git, github, merger, browser = bench.workspace, bench.runner, bench.git, bench.github, bench.merger, bench.browser
+    proposed, commands, pilot = bench.work.proposed, bench.work.commands, bench.pilot
     pilot = pilot if pilot and pilot.on() else None
     step = {"tool": name[:60], "target": _target(name, raw), "ok": True, "summary": ""}
     try:
-        arguments = _arguments(name, raw, browser is not None)
-        if browser:
+        arguments = _arguments(name, raw, browser is not None, bench.known)
+        if bench.finish and name == bench.finish.name:
+            text, step["summary"] = bench.finish.take(arguments)
+        elif browser:
             browser.label = ""
             text, step["summary"] = getattr(browser, name)(**arguments)
             step["target"] = browser.label or step["target"]
         elif name == "run_command":
             step["target"] = show(arguments["argv"])[:200]
-            text, step["summary"] = _command(runner, arguments, proposed, commands, pilot, most_commands)
+            text, step["summary"] = _command(runner, arguments, proposed, commands, pilot, bench.most_commands)
         elif name in _GIT_NAMES:
             if git is None:
                 raise WorkspaceError("This folder is not a git repository.")
@@ -607,6 +651,9 @@ def _run_tool(
             elif name == "gh_view_pr":
                 text, step["summary"] = github.view_pr(**arguments)
             else:
+                if name == "git_commit_and_push" and bench.files is not None:
+                    if others := sorted({workspace.locate(str(path)) for path in arguments["files"]} - bench.files):
+                        raise WorkspaceError(f"These files are not part of this task, so they stay as they are: {', '.join(others)[:200]}. Commit only the files of the task.")
                 if name == "gh_merge_pr":
                     action = merger.propose(**arguments)
                 else:
@@ -617,7 +664,7 @@ def _run_tool(
                     text, step["summary"] = f"Done. {' '.join(result.values())}", " ".join(result.values())[:300]
                 else:
                     pilot = None
-                    git_actions.append(action)
+                    bench.work.git_actions.append(action)
                     text, step["summary"] = "Not done yet: the user has to approve this first.", "waiting for your approval"
         elif name.startswith("propose_"):
             text, step["summary"] = _propose(workspace, name, arguments, proposed, runner is not None, pilot)
@@ -653,7 +700,7 @@ def _read_again(
         if read["name"] in _GITHUB_READS:
             text = read["text"]
         elif time.monotonic() < deadline:
-            text, step = _run_tool(workspace, read["name"], read["arguments"], [], None, [], git)
+            text, step = _run_tool(Bench(workspace, Work(), git=git), read["name"], read["arguments"])
             text = text if step["ok"] else ""
         else:
             text = ""
@@ -689,13 +736,13 @@ class _Progress:
         elif name in ("review_pr_diff", "gh_merge_pr", "gh_close_pr"):
             self.unreviewed = False
 
-    def left(self, can_run: bool) -> str:
-        """What to remind the model of, once for each step."""
+    def left(self, can_run: bool, tools: set[str] | frozenset[str] = frozenset(_PARAMETERS)) -> str:
+        """What to remind the model of, once for each step, and only if it has the tool for it."""
         for open_, key, text in (
-            (self.untested and can_run, "test", "you changed files and have not run them since. Compile and test them now with run_command"),
-            (self.uncommitted, "commit", "you made a branch for this task, and the work on it is not committed yet"),
-            (self.unopened, "pr", "you pushed the branch and did not open a pull request"),
-            (self.unreviewed, "review", "you opened a pull request and did not call review_pr_diff yet"),
+            (self.untested and can_run and "run_command" in tools, "test", "you changed files and have not run them since. Compile and test them now with run_command"),
+            (self.uncommitted and "git_commit_and_push" in tools, "commit", "you made a branch for this task, and the work on it is not committed yet"),
+            (self.unopened and "gh_open_pr" in tools, "pr", "you pushed the branch and did not open a pull request"),
+            (self.unreviewed and "review_pr_diff" in tools, "review", "you opened a pull request and did not call review_pr_diff yet"),
         ):
             if open_ and key not in self.told:
                 self.told.add(key)
@@ -726,6 +773,32 @@ def _detail(name: str, text: str, step: dict, changes: list[Change], commands: l
     return {"detail": text[:MAX_LIVE_CHARS], "kind": "text"} if name in ("review_pr_diff", "gh_pr_checks") else None
 
 
+def take_step(bench: Bench, name: str, raw: object, signal: StopSignal) -> Generator[tuple[str, dict], None, tuple[str, dict]]:
+    """One call: yields its progress and the step, and returns (what the model is told, the step). The app itself also takes steps this way."""
+    work, pilot = bench.work, bench.pilot
+
+    def act(tell: Callable[[dict], None]) -> tuple[str, dict]:
+        _listen(tell, bench.runner, bench.merger)
+        try:
+            ran = len(work.commands)
+            text, step = _run_tool(bench, name, raw)
+            if bench.finish and name == bench.finish.name and step["ok"]:
+                tell({"detail": text[:MAX_LIVE_CHARS], "kind": "text"})
+            elif detail := _detail(name, text, step, pilot.written if step.get("auto") else work.proposed, work.commands[ran:]):
+                tell(detail)
+        finally:
+            _listen(None, bench.runner, bench.merger)
+        work.steps.append(step)
+        if pilot:
+            pilot.log(work.steps)  # here, so that it is kept also if nobody waits for it any more
+        return text, step
+
+    yield "progress", _begins(name, raw)
+    text, step = yield from _live(act, signal, finish=name in _ACTS)
+    yield "step", step
+    return text, step
+
+
 def run_agent(
     llm,
     workspace: Workspace | None,
@@ -740,6 +813,13 @@ def run_agent(
     pilot: Autopilot | None = None,
     merger: Merger | None = None,
     browser: Browser | None = None,
+    work: Work | None = None,
+    only: set[str] | None = None,
+    limits: tuple[int, int] | None = None,
+    finish: Finish | None = None,
+    nudge: Callable[[], str] | None = None,
+    files: set[str] | None = None,
+    remind: bool = True,
 ) -> Generator[tuple[str, object], None, None]:
     """Yields ("token", text), ("step", step), ("progress", news) and at the end ("done", {answer, steps, changes, commands, git_actions, stopped, carry}).
 
@@ -751,6 +831,10 @@ def run_agent(
     pilot: with Full Autonomy. It does and saves the changes and git actions itself, so they are not in the result.
     browser: this turn looks at websites. Then it has no folder and no other tools.
     signal: when the user stops the turn, it still ends with "done", with "stopped" set and everything it did so far.
+
+    For one worker of a turn (local_workers.py):
+    work: what the turn has done so far, which this adds to. only: the names of its tools; there are no others. limits: its steps and commands.
+    finish: the tool that ends it ("finished" in "done"). nudge: what it is told, once, when it ends with text (nothing if that is empty). files: the only ones it may commit. remind: of what it has begun, see _Progress.
     """
     signal = signal or StopSignal()
     if runner:
@@ -771,15 +855,22 @@ def run_agent(
         tools = _for_autonomy(tools)
     if browser:
         tools = BROWSER_TOOLS
-    most_steps, most_commands = (AUTO_STEPS, AUTO_COMMANDS) if pilot else (MAX_STEPS, MAX_COMMANDS)
+    if only is not None:
+        tools = [tool for tool in tools if tool["function"]["name"] in only]
+    if finish:
+        tools = [*tools, finish.tool]
+    names = {tool["function"]["name"] for tool in tools}
+    work = work or Work()
+    steps, proposed, commands, git_actions = work.steps, work.proposed, work.commands, work.git_actions
+    most_steps, most_commands = limits or ((AUTO_STEPS, AUTO_COMMANDS) if pilot else (MAX_STEPS, MAX_COMMANDS))
+    most_commands += len(commands)
+    known_tools = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools} if only is not None else None
+    bench = Bench(workspace, work, runner, git, github, pilot, merger, browser, most_commands, known_tools, finish, files)
     budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (400 if browser else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
     if workspace:
         workspace.read_chars = min(MAX_READ_CHARS, max(workspace.read_chars, budget))  # about a third of the prompt
     progress, revision, seen, known, reminded = _Progress(), 0, {}, 0, False
-    steps: list[dict] = []
-    proposed: list[Change] = []
-    commands: list[Command] = []
-    git_actions: list[GitAction] = []
+    finished = broke = False
     failed: set[str] = set()
     used = 0
     stop = ""
@@ -791,10 +882,11 @@ def run_agent(
     try:
         messages += _read_again(workspace, reads, git, signal, min(CARRIED_TOKENS, budget // 3))
         while True:
+            closing = bool(stop)  # this is its last reply
             agent_memory.fit(messages, budget)
             content, thinking, calls, reason, broken = "", "", [], "", False
             try:
-                for kind, data in llm.chat_tools(messages, [] if stop else tools, max_output, model, signal, effort=None if retried else effort, num_ctx=context):
+                for kind, data in llm.chat_tools(messages, tools if not stop else [finish.tool] if finish else [], max_output, model, signal, effort=None if retried else effort, num_ctx=context):
                     signal.check()
                     if kind == "content":
                         content += data
@@ -811,13 +903,19 @@ def run_agent(
                     raise
                 broken = True  # Ollama answers with an error when it can't parse the model's tool call
             if stop:
-                calls = []
+                calls = [call for call in calls if finish and call["function"]["name"] == finish.name]
             content = _RAW_CALL.sub("", content).strip()
             if not calls:
                 if content and not broken:
                     if reason == "length":
                         content += "\n\n(This answer was cut off because it became too long.)"
-                    left = progress.left(runner is not None and len(commands) < most_commands) if pilot and pilot.on() and not stop and used < most_steps and not content.rstrip(" *_)\"'").endswith("?") else ""  # a question is for the user
+                    open_end = not stop and used < most_steps and not content.rstrip(" *_)\"'").endswith("?")  # a question is for the user
+                    if nudge and open_end and (missing := nudge()):
+                        messages.append({"role": "assistant", "content": content})
+                        messages.append({"role": "user", "content": f"[Cortex Engine: {missing}]"})
+                        nudge, reminded = None, True
+                        continue
+                    left = progress.left(runner is not None and len(commands) < most_commands, names) if remind and pilot and pilot.on() and open_end else ""
                     if not left:
                         break
                     messages.append({"role": "assistant", "content": content})
@@ -847,30 +945,17 @@ def run_agent(
             content, retried = "", False
             for call in calls:
                 name, raw = call["function"]["name"], call["function"].get("arguments")
+                ends = finish is not None and name == finish.name
                 if not stop and used == most_steps:
                     stop = "limit"
-                if stop:
+                if stop and not ends:
                     text = "Not run."
                 else:
-                    used += 1
-
-                    def work(tell: Callable[[dict], None], name=name, raw=raw) -> tuple[str, dict]:
-                        _listen(tell, runner, merger)
-                        try:
-                            ran = len(commands)
-                            text, step = _run_tool(workspace, name, raw, proposed, runner, commands, git, github, git_actions, pilot, most_commands, merger, browser)
-                            if detail := _detail(name, text, step, pilot.written if step.get("auto") else proposed, commands[ran:]):
-                                tell(detail)
-                        finally:
-                            _listen(None, runner, merger)
-                        steps.append(step)
-                        if pilot:
-                            pilot.log(steps)  # here, so that it is kept also if nobody waits for it any more
-                        return text, step
-
-                    yield "progress", _begins(name, raw)
-                    text, step = yield from _live(work, signal, finish=name in _ACTS)
-                    yield "step", step
+                    used += 0 if ends else 1
+                    text, step = yield from take_step(bench, name, raw, signal)
+                    if ends and step["ok"]:
+                        finished = True
+                        break
                     signal.check()
                     if browser and browser.handoff:
                         stop = "user"
@@ -900,6 +985,11 @@ def run_agent(
                     elif git_actions:
                         stop = "git"
                 messages.append({"role": "tool", "tool_name": name, "content": text, **({"tool_call_id": call["id"]} if call.get("id") else {})})
+            if finished:
+                break
+            if closing:  # what it handed over was not right either
+                content = "I stopped before I could finish."
+                break
             if not stop and used == most_steps:
                 stop = "limit"
             if stop == "approval":
@@ -914,7 +1004,7 @@ def run_agent(
             elif stop:
                 more = "" if pilot or browser else f". With Full Autonomy it can be {AUTO_STEPS}"
                 why, summary = (text.format(steps=most_steps, more=more) for text in _STOPS[stop])
-                messages.append({"role": "user", "content": _FINISH.format(why=why)})
+                messages.append({"role": "user", "content": f"[Cortex Engine: {why} {finish.last}]" if finish else _FINISH.format(why=why)})
                 steps.append({"tool": "stop", "target": "", "ok": False, "summary": summary})
                 yield "step", steps[-1]
     except Stopped:
@@ -929,6 +1019,7 @@ def run_agent(
         if not pilot or pilot.run is None:
             raise
         # Files have changed already, so this turn must be saved like any other.
+        broke = True
         content = f"I had to stop before I was done: {exc.user_message} What I did so far is listed here."
         steps.append({"tool": "stop", "target": "", "ok": False, "summary": "The model stopped answering"})
         yield "step", steps[-1]
@@ -939,5 +1030,6 @@ def run_agent(
         yield "replace", content  # on the page, instead of both answers
     yield "done", {
         "answer": content, "steps": steps, "changes": proposed, "commands": commands, "git_actions": git_actions, "stopped": stopped, "carry": carry,
+        "finished": finished, "failed": broke, "stop": stop,
         "browser_actions": browser.actions if browser and not stopped else [],
     }  # fmt: skip

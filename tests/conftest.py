@@ -121,6 +121,14 @@ def _agent_context(monkeypatch):
     monkeypatch.setattr(LLMWrapper, "agent_context", lambda self, model=None: self.settings.agent_num_ctx)
 
 
+@pytest.fixture(autouse=True)
+def _one_agent(monkeypatch):
+    """The tests of the agent script the replies of one conversation. test_local_workers.py tests Auto and the workers."""
+    from gpt_project.core import local_workers
+
+    monkeypatch.setattr(local_workers, "DEFAULT_MODE", "single")
+
+
 @pytest.fixture()
 def client(api_client):
     # The TestClient is session-scoped, so cookies set by /auth/register or /auth/login in one

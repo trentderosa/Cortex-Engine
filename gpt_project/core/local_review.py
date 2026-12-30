@@ -99,7 +99,7 @@ def ask(llm, messages: list[dict], model: str | None, stop: StopSignal, effort: 
     return text
 
 
-def _by_the_page(text: str) -> bool:
+def by_the_page(text: str) -> bool:
     """Whether the page wrote this message after a click, and not the user."""
     return text.startswith(("Approved. ", "The command has run: ")) and text.rstrip().endswith(("Continue if there is more to do.", "Continue with its result."))
 
@@ -114,7 +114,7 @@ def own_messages(branch: str, files: Iterable[str], said: list[tuple[int, str]],
     from before the work on it began that led only to edits of files outside this pull request.
     In doubt a message stays: without it the reviewer could not see that something is missing.
     """
-    said = [(number, text) for number, text in said if not _by_the_page(text)]
+    said = [(number, text) for number, text in said if not by_the_page(text)]
     # Those of the turn that is running have no message yet (a negative number), and only the question can have led to them.
     # A branch that was only proposed is no work on it. A commit is, even if it still waits.
     work = [
@@ -143,7 +143,7 @@ def own_messages(branch: str, files: Iterable[str], said: list[tuple[int, str]],
 
 def request_text(messages: list[str]) -> str:
     """What the user asked for, from their messages about this change. The first and the newest ones matter most."""
-    asked = [text.strip() for text in messages if text.strip() and not _by_the_page(text)]
+    asked = [text.strip() for text in messages if text.strip() and not by_the_page(text)]
     if not asked:
         return ""
     first, rest, room = asked[0][: MAX_REQUEST_CHARS // 2], [], MAX_REQUEST_CHARS // 2 - 100

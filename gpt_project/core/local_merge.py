@@ -18,7 +18,7 @@ from .dependencies import C_FILES, JUNIT_JAR
 from .local_commands import CUT, Command, CommandRunner, show, summarize
 from .local_git import GitError, one_line, split_paths
 from .local_github import MAX_CHECKS, GitAction, GitHub, gh, gh_json
-from .local_workspace import Workspace
+from .local_workspace import Workspace, WorkspaceError
 from .sandbox import MAX_SECONDS
 from .stop_signal import StopSignal
 
@@ -45,6 +45,52 @@ _JAVA_TESTS = [
     "sh", "-c", f"find . -name '*.java' -exec javac -cp {JUNIT_JAR} -encoding UTF-8 -d /tmp/out {{}} + && "
     f"java -jar {JUNIT_JAR} execute --scan-class-path=/tmp/out --class-path=/tmp/out --include-classname='.*' --fail-if-no-tests --disable-banner",
 ]  # fmt: skip
+
+
+def test_commands(names: list[str], read: Callable[[str], str], junit: Callable[[], bool]) -> list[list[str]]:
+    """How a project with these files is tested. Found here, so that the model can't choose something that always passes."""
+    commands = [["python", "-m", "pytest", "-q"]] if any(fake_tests.PYTHON_TEST.fullmatch(name) for name in names) else []
+    if "package.json" in names:
+        try:
+            script = json.loads(read("package.json"))["scripts"]["test"]
+        except (ValueError, KeyError, TypeError):
+            script = ""
+        if isinstance(script, str) and script.strip() and "no test specified" not in script:
+            commands.append(["npm", "test"])
+    makefile = next((name for name in _MAKEFILES if name in names), None)
+    if makefile and any(name.lower().endswith(C_FILES) for name in names) and _MAKE_TEST.search(read(makefile)):
+        commands.append(_C_TESTS)
+    if any(name.lower().endswith(".java") for name in names) and junit():
+        commands.append(_JAVA_TESTS)
+    return commands
+
+
+def folder_tests(folder: Workspace) -> list[list[str]]:
+    """How the project in this folder is tested, as its files are now."""
+    names = folder.files()
+
+    def read(name: str) -> str:
+        try:
+            return folder.read_text(name)
+        except WorkspaceError:
+            return ""
+
+    return test_commands(names, read, lambda: any("org.junit" in read(name) for name in names if name.lower().endswith(".java")))
+
+
+def tested_nothing(argv: list[str], output: str, cut: bool) -> str | None:
+    """Why a command that succeeded still proves nothing."""
+    if argv == _C_TESTS:
+        if re.search(r"^make: (?:Nothing to be done for 'test'|'test' is up to date)", output, re.MULTILINE):
+            return "its test rule runs nothing"
+        if re.search(r"^make(?:\[\d+\])?: .*\(ignored\)\s*$", output, re.MULTILINE):
+            return "a step failed, and the Makefile ignores that"
+        if cut:
+            return "it printed so much that a failed step could have been missed. The tests have to print less"
+    # Also if every test is switched off, or one of them ended the whole run.
+    if argv == _JAVA_TESTS and not re.search(r"^\[\s*[1-9]\d* tests successful\s*\]", output, re.MULTILINE):
+        return "no JUnit test was run to its end"
+    return None
 
 
 def _called(argv: list[str]) -> str:
@@ -78,6 +124,7 @@ class Merger:
         self.request: Callable[[str, list[str]], str] = lambda branch, files: ""  # what the user asked for, only for the pull request of this branch
         self.tell: Callable[[str], None] = lambda text: None  # gets what is happening now
         self.reviews = 0
+        self.last: dict | None = None  # the result of the newest review of this turn
 
     def _stop(self) -> StopSignal:
         return self.repo.stop or StopSignal()
@@ -125,7 +172,7 @@ class Merger:
         branch, head, pr = self._own_pr(now)
         base, files = self._changed(now, head)
         self._all_committed(files)
-        result = self.store.get_review(self.workspace_id, self.name, base, head)
+        self.last = result = self.store.get_review(self.workspace_id, self.name, base, head)
         if result is None:  # the same commit is never reviewed again, or asking often enough would make every review clean
             reviewer = self.choose() if self.choose else None
             if reviewer:
@@ -141,6 +188,7 @@ class Merger:
             result = local_review.review(material, self.part_tokens, self.ask, tests.problems, self.tell)
             if reviewer:
                 result.update(model=reviewer.model, note=reviewer.note)
+            self.last = result
             if result["clean"] or result["findings"]:  # else only something could not be read, and with other settings it might
                 self.store.save_review(self.workspace_id, self.name, base, head, result)
         elif self.chosen and result.get("model") not in (None, self.chosen) and self.chosen not in (result.get("note") or ""):
@@ -245,39 +293,11 @@ class Merger:
         return passed[:MAX_CHECKS]
 
     def _test_commands(self, head: str) -> list[list[str]]:
-        """How this project is tested. Found here, so that the model can't choose something that always passes."""
-        names = split_paths(self.repo.git("ls-tree", "-r", "--name-only", "-z", head))
-        commands = [["python", "-m", "pytest", "-q"]] if any(fake_tests.PYTHON_TEST.fullmatch(name) for name in names) else []
-        if "package.json" in names:
-            try:
-                script = json.loads(self.repo.git("cat-file", "blob", f"{head}:package.json"))["scripts"]["test"]
-            except (ValueError, KeyError, TypeError):
-                script = ""
-            if isinstance(script, str) and script.strip() and "no test specified" not in script:
-                commands.append(["npm", "test"])
-        makefile = next((name for name in _MAKEFILES if name in names), None)
-        if makefile and any(name.lower().endswith(C_FILES) for name in names) and _MAKE_TEST.search(self.repo.git("cat-file", "blob", f"{head}:{makefile}")):
-            commands.append(_C_TESTS)
-        if any(name.lower().endswith(".java") for name in names):
+        def junit() -> bool:
             found = self.repo.run(["grep", "-l", "-z", "-F", "-e", "org.junit", head], ok=(0, 1))[1]
-            if any(name.lower().endswith(".java") for name in split_paths(found)):
-                commands.append(_JAVA_TESTS)
-        return commands
+            return any(name.lower().endswith(".java") for name in split_paths(found))
 
-    @staticmethod
-    def _tested_nothing(argv: list[str], output: str, cut: bool) -> str | None:
-        """Why a command that succeeded still proves nothing."""
-        if argv == _C_TESTS:
-            if re.search(r"^make: (?:Nothing to be done for 'test'|'test' is up to date)", output, re.MULTILINE):
-                return "its test rule runs nothing"
-            if re.search(r"^make(?:\[\d+\])?: .*\(ignored\)\s*$", output, re.MULTILINE):
-                return "a step failed, and the Makefile ignores that"
-            if cut:
-                return "it printed so much that a failed step could have been missed. The tests have to print less"
-        # Also if every test is switched off, or one of them ended the whole run.
-        if argv == _JAVA_TESTS and not re.search(r"^\[\s*[1-9]\d* tests successful\s*\]", output, re.MULTILINE):
-            return "no JUnit test was run to its end"
-        return None
+        return test_commands(split_paths(self.repo.git("ls-tree", "-r", "--name-only", "-z", head)), lambda name: self.repo.git("cat-file", "blob", f"{head}:{name}"), junit)
 
     def _tests(self, head: str) -> str:
         """Runs the project's tests in the sandbox, on exactly this commit."""
@@ -303,7 +323,7 @@ class Merger:
                     result = runner.run(Command(argv, "", MAX_SECONDS, False))
                 if result["exit_code"] or result["timed_out"]:
                     raise GitError(f"This repository has no checks on GitHub, and its tests did not pass in the sandbox: {_called(argv)}: {summarize(result)}. So it can't be merged. Run them with run_command to see why.")
-                if problem := self._tested_nothing(argv, result["output"], CUT in result["notes"]):
+                if problem := tested_nothing(argv, result["output"], CUT in result["notes"]):
                     raise GitError(f"This repository has no checks on GitHub, and its tests prove nothing: {_called(argv)} succeeded, but {problem}. So it can't be merged.")
                 done.append(f"{_called(argv)}: {summarize(result)}")
         return "; ".join(done)

@@ -60,6 +60,8 @@ turns on an external API or web search.
   tool for it and is not told). It keeps every check above, tries once per turn, leaves pages that sign in before something is done (delete, pay, confirm ...) to the card, and switches itself off after a wrong password.
 - **Cortex and Cortex Code (Trent, 2026-12-29)**: two modes, in Local Cortex only. In Cortex, an answer never opens the project's folder and nothing of folders, sandboxes, GitHub, the Reviewer Model or
   Full Autonomy is shown, except what is already in a chat: its earlier cards stay and still need a click. The page sends `code: false`, and the server then leaves the folder closed. The desktop and the Vault are in both. The hosted page has no modes and never shows what belongs to them.
+- **Workers (Trent, 2026-12-30)**, in Cortex Code only: large tasks go to a Planner, a Coder, a Tester and a Reviewer, one after the other and never two at a time, each with a context of its own and only its own tools. All rules above
+  hold for each of them. Tests count as passed by their exit code, never by what a worker says, and it goes only as far as the user asked (`core/local_workers.py`).
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is

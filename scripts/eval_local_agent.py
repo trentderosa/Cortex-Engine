@@ -558,6 +558,7 @@ def evaluate(user: User, hub: FakeGitHub, task: Task, run: int, solve: bool = Fa
             attached = user.client.put(f"/workspaces/{project}/local-folder", json={"path": str(folder)})
             if attached.status_code != 200:
                 raise CannotGrade(f"attach: {attached.text[:300]}")
+            user.client.put(f"/workspaces/{project}/execution", json={"mode": "single"})  # so that reports can be compared with those from before there were workers
             if remote:
                 user.post(f"/workspaces/{project}/github", {"repo": remote})
             wanted = user.client.get(f"/workspaces/{project}/sandbox").json()["packages"]

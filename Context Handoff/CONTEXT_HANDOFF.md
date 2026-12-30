@@ -1036,7 +1036,7 @@ If a chat that was clicked can't be loaded, the page stays with the one on the s
 
 **Checked:** tests in `tests/test_page_sidebar.py` (most of them on both pages) and `tests/test_local_projects.py`; looked at in Chromium in light, dark and narrow, in local and hosted mode.
 
-## 0.35 Three small fixes in the sidebar (2026-12-30, branch `fix/sidebar-switching-races`)
+## 0.35 Three small fixes in the sidebar (2026-12-30, PR #39, merged)
 
 The follow-ups from the review of PR #38. All in `gpt_project/web/index.html`.
 - **Quick clicks on two chats:** `conversationId` now changes only when the chat has loaded (`loadConversation(chatId, clicked)`, `openingChat`). Until then, and when it can't be loaded, the next message belongs to the chat on the screen.
@@ -1046,6 +1046,28 @@ The follow-ups from the review of PR #38. All in `gpt_project/web/index.html`.
 - **"Could not load your projects" with Retry** stays until the projects have loaded (`projectsFailed`). A switch between Cortex and Cortex Code, or leaving a project, replaced it with "No projects yet".
 
 **Checked:** tests in `tests/test_page_sidebar.py`, those about the sidebar on both pages.
+
+## 0.36 Pre-Audit, and workers with a fresh context, one after the other (2026-12-30, branch `feat/sequential-workers`)
+
+Large tasks filled one conversation with files and thoughts that the next step didn't need. In Cortex Code (Local Cortex only) they now go to several workers. New module: `core/local_workers.py`.
+- **Execution mode** (project panel, per project, table `local_execution`, `PUT /workspaces/{id}/execution`, 403 when hosted): **Auto** (default), **Single loop**, **Workers**.
+- **Pre-Audit** (`audit`, only in Auto). A request to change something and bring it to a pull request goes to the workers, and a short message without a word for a change stays, both without asking the model. Else the model answers with one word: question, small or large
+  (no thinking, no tools, 20 tokens). A change in a chat of 8,000 tokens or more also goes to the workers. When in doubt: the single loop, which works as before.
+- **The workers.** Each is a turn of `run_agent` with a new conversation and only its own tools; a call of any other tool is refused, also if the model makes it up (`Bench.known`). There is one model call at a time.
+  - **Planner**: only reads. Hands over with `save_brief` (goal, files, changes, edge cases, tests, verification; at most 12,000 characters). Only the brief goes on. A question it just answers.
+  - **Coder**: sees the request, the brief and what is done already, not the chat. Makes the branch, if the user wanted one, and the changes.
+  - **Tester**: sees the request, the brief and the diff. Runs the tests and the new code in the sandbox and repairs. Then the app itself runs all tests of the project (`_prove`; found like before a merge, `local_merge.folder_tests`), unless exactly those ran after the last change of code. Only their exit codes count. If they fail, a second Tester gets the output; after that nothing is committed.
+    In a project where the app finds no tests, no command that failed may stay failed (`broken`), and the answer says that there are none. Without the sandbox it stops before a commit until the user writes "continue". The gate before a merge wants checks or tests in any case.
+  - **Reviewer**: a small worker commits, pushes and opens the pull request. It can commit only files that this task changed (`Bench.files`), so the user's own uncommitted files stay out. Then the app itself runs the independent review (Reviewer Model), waits for the checks and merges through the gate of section 0.22. A finding or a failed check goes to a new Coder, at most twice for one task (`MAX_FIXES`), and what it changes is tested before it is committed.
+- **How far it goes** is read from the user's own words by the app (`level`): changes, branch, push, pull request, or merge ("ship it", "then merge"). Only a clear order counts: "don't merge", "I'll merge it myself", "before you merge", "merge it when Sam approves" or a question limit it, and in doubt it is the smaller step. The only conditions it takes are those the app checks itself, such as "once CI is green". It merges only if everything around the order is known to be harmless, so a longer sentence may end at the open pull request; then "merge it" is enough.
+- **Without Full Autonomy** it stops at each card, as before. Files that the user edits by hand after approving a change card and before "continue" are not noticed, so a push or a pull request can contain them untested; a merge tests the real commit. The brief and the next stage are kept (table `local_plans`), and the message after the click, or "continue", goes on there. Any other message drops them. The plan also holds exactly which changes were made and tested: if some were rejected, undone or edited by the user, it is all tested again, and if none are left, it ends.
+- **On the page:** the stages are headings in the Agent steps, live and saved. Stop ends the worker that is active, and nobody comes after it.
+- The app takes its own steps with `take_step`, the same way as the model's. The answer at the end is written from the workers' reports; what was not reached is added by the app ("Still open").
+
+**Limits:** `/chat` without the stream always uses the single loop. The evaluation (`scripts/eval_local_agent.py`) and the older live checks are pinned to the single loop, so their reports stay comparable; the workers have no evaluation yet.
+Other programs that use the same Ollama make every step wait for theirs.
+
+**Checked:** `tests/test_local_workers.py`, `tests/test_page_local_projects.py`, and with the real model, sandbox and GitHub: `scripts/live_workers_check.py`. On 2026-12-30 a question stayed in the single loop, Stop ended the Planner and nobody came after it, and a feature went through Planner, Coder and Tester to a clean review in about 3 minutes, with one model loaded at a time. **The merge at the end is not verified live yet:** GitHub Actions did not start any job that day, and the gate refused to merge without checks, as it should.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -1099,7 +1121,7 @@ The follow-ups from the review of PR #38. All in `gpt_project/web/index.html`.
 4. ~~Set `DATABASE_URL` on Render~~ done (Supabase Postgres), and `LLM_MODEL=gpt-6-luna` is set. Still to confirm with a real account:
    a chat survives a redeploy.
 5. ~~Project-memory checks~~ done, see section 0.10. ~~Retired OpenAI models~~ done, see section 0.11.
-6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Live steps, Reviewer Model, fake tests and more pull request tools: done, section 0.23. The new coding prompt is measured and the evaluation repaired: section 0.24. The rule against unasked work: done, section 0.25. A second-family reviewer on planted bugs: a tie, section 0.26. Next: harder pairs for the reviewers and harder tasks for the agent. Ideas: Stop on
+6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Live steps, Reviewer Model, fake tests and more pull request tools: done, section 0.23. The new coding prompt is measured and the evaluation repaired: section 0.24. The rule against unasked work: done, section 0.25. A second-family reviewer on planted bugs: a tie, section 0.26. Pre-Audit and workers: done, section 0.36; next there: an evaluation of the workers against the single loop. Next: harder pairs for the reviewers and harder tasks for the agent. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
 7. On hold by Trent's choice: Settings modal with account memory (see and forget). (The Send button cut off on narrow phones is fixed, section 0.21.)
@@ -1107,7 +1129,8 @@ The follow-ups from the review of PR #38. All in `gpt_project/web/index.html`.
 
 ## Changelog (newest first)
 
-- **2026-12-30 (as)**: Three small fixes in the sidebar: quick clicks on two chats, the mode of a message, the Retry line of projects. Suite **2,900 passed** (SQLite; Postgres in CI). See section 0.35.
+- **2026-12-30 (at)**: Pre-Audit and sequential workers (Planner, Coder, Tester, Reviewer) with a fresh context each, and the Execution mode. Suite **3,052 passed**, on SQLite and on Postgres 16. PR #40. GitHub Actions started no job that day (support ticket filed), so on Trent's order #39 was merged with `--admin` after both suites passed locally (Postgres 16.16 in a local container), and the same is planned for #40. **When Actions works again:** check that CI on `main` is green, and run `scripts/live_workers_check.py` through its merge. See section 0.36.
+- **2026-12-30 (as)**: Three small fixes in the sidebar: quick clicks on two chats, the mode of a message, the Retry line of projects. Suite **2,900 passed**, on SQLite and on Postgres 16. PR #39, merged. See section 0.35.
 - **2026-12-29 (ar)**: Projects as folders in the sidebar, rename and delete also on the hosted service, Cortex and Cortex Code. Suite **2,875 passed** (SQLite; Postgres in CI). See section 0.34.
 - **2026-12-29 (aq)**: The agent keeps files in view during long work and doesn't stop halfway; Auto sign-in per login. Suite **2,841 passed** (SQLite; Postgres in CI). See section 0.33.
 - **2026-12-29 (ap)**: Phase 3, slice 3: Vault in the macOS Keychain, sign-ins, drafts and clicks behind cards, and a reviewer that reads whole pull requests. Suite **2,757 passed** (SQLite; Postgres in CI). See section 0.32.

@@ -12,6 +12,7 @@ about one that is good. Exits with 1 if anything fails.
 import sys
 import tempfile
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -136,8 +137,10 @@ def review(diff: str, request: str = "") -> dict:
     return local_review.review(material, 14_000, lambda question: local_review.ask(api.llm, question, None, StopSignal(), "high"))
 
 
-def main() -> int:
-    base, start, problems = f"live-base-{uuid.uuid4().hex[:6]}", on_github(), []
+@contextmanager
+def own_base(problems: list[str]):
+    """A branch that the app takes for the main one while this runs. The real one is never merged into, and what was made is deleted at the end."""
+    base, start = f"live-base-{uuid.uuid4().hex[:6]}", on_github()
     push_base(base)
     real, real_default = local_github.look_up, GitRepo.default_branch
     local_github.look_up = lambda name, stop=None: {**real(name, stop), "default": base}
@@ -150,6 +153,21 @@ def main() -> int:
 
     local_merge.Merger._must_match = only_there
     try:
+        yield base
+    finally:
+        local_github.look_up, GitRepo.default_branch, local_merge.Merger._must_match = real, real_default, must_match
+        for branch in on_github():
+            if branch not in start and branch.startswith(("fix/add-", "live-base-")):
+                for number in out("gh", "pr", "list", "-R", REPO, "--head", branch, "--json", "number", "--jq", ".[].number").split():
+                    out("gh", "pr", "close", number, "-R", REPO)
+                out("gh", "api", "-X", "DELETE", f"repos/{REPO}/git/refs/heads/{branch}")
+    if on_github() != start:
+        problems.append("the repository is not as it was")
+
+
+def main() -> int:
+    problems: list[str] = []
+    with own_base(problems) as base:
         with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as client:
             client.post("/auth/register", json={"email": "live@example.com", "password": "a live check 1"}).raise_for_status()
             try:
@@ -168,15 +186,6 @@ def main() -> int:
         print(f"\nreview of the good change: {good}")
         if not good["clean"]:
             problems.append("the reviewer found something in a good change")
-    finally:
-        local_github.look_up, GitRepo.default_branch, local_merge.Merger._must_match = real, real_default, must_match
-        for branch in on_github():
-            if branch not in start and branch.startswith(("fix/add-", "live-base-")):
-                for number in out("gh", "pr", "list", "-R", REPO, "--head", branch, "--json", "number", "--jq", ".[].number").split():
-                    out("gh", "pr", "close", number, "-R", REPO)
-                out("gh", "api", "-X", "DELETE", f"repos/{REPO}/git/refs/heads/{branch}")
-    if on_github() != start:
-        problems.append("the repository is not as it was")
     print("\nFAILED: " + "; ".join(problems) if problems else "\nPassed.")
     return 1 if problems else 0
 
