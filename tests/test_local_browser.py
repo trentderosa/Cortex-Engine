@@ -340,3 +340,14 @@ def test_hosted_mode_has_no_browser(desktop, machine, local, owner, monkeypatch)
     done = chat(local, owner, message=QUESTION)[-1][1]
     assert done["answer"] == "I can't." and "agent" not in done and asked(machine) == []
     assert local.post("/browser-runs/x/stop", headers=owner.headers).status_code == 403
+
+
+def test_in_cortex_the_folder_does_not_keep_the_browser_away(desktop, machine, local, owner, project, monkeypatch):  # noqa: F811
+    """There, no coding agent would answer instead."""
+    machine.does(pages={"open": page()})
+    question = "Open canvas.jmu.edu and tell me how to fix my grade"
+    script(monkeypatch, [call("browser_open_url", url="https://canvas.jmu.edu")], "93%.")
+    done = chat(local, owner, message=question, workspace_id=project, code=False)[-1][1]
+    assert [s["tool"] for s in done["agent"]["steps"]] == ["browser_open_url"]
+    script(monkeypatch, "From the folder.")
+    assert "browser" not in chat(local, owner, message=question, workspace_id=project)[0][1]

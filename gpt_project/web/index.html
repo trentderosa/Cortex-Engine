@@ -3383,7 +3383,7 @@
             workspace_id: turn.projectId || null,
             use_web_search: webAvailable && webSearchEl.checked && !sourcesOnly,
             sources_only: sourcesOnly,
-            code: chosenMode !== "chat",
+            code: codeMode(), // what the switch shows
             user_timezone: browserTimeZone,
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
@@ -3516,6 +3516,7 @@
       } finally {
         hideThinking();
         setAgentRun(null);
+        renderWorkspaceIndicators(); // in Cortex the badge of Full Autonomy goes with the run
         sendEl.disabled = false;
         attachBtnEl.disabled = false;
         chips.forEach(chip => chip.disabled = false);
@@ -3526,9 +3527,16 @@
       return turn;
     }
 
-    async function loadConversation() {
+    // before: the chat that is still on the screen, when another one was chosen. If that one can't be loaded, the next message still belongs to the one on the screen.
+    async function loadConversation(before = null) {
       const opened = conversationId;
       if (!opened) return;
+      const goBack = () => {
+        if (!before) return;
+        setConversationId(before.id);
+        openChatProjectId = before.project;
+        addMeta("That chat could not be opened. Please try again.");
+      };
       if (liveTurn?.conversationId === opened) return liveTurn.kept ? showLiveTurn() : undefined; // it is on the page already
       try {
         const res = await apiFetch(`/conversations/${opened}`);
@@ -3536,7 +3544,10 @@
         if (!res.ok) {
           if (isConversationAccessError(res.status, await res.text())) {
             resetConversationState();
+            goBack();
             await refreshConversationList();
+          } else {
+            goBack();
           }
           return;
         }
@@ -3553,7 +3564,7 @@
         addMeta("Conversation restored.");
         await refreshConversationList();
       } catch (_) {
-        // Ignore restore failures and continue with a fresh visible window.
+        if (conversationId === opened && openChatProjectId === undefined) goBack(); // otherwise go on with a fresh window
       }
     }
 
@@ -3614,8 +3625,9 @@
       btn.innerHTML = `<span class="history-preview">${escapeHtml(convo.title || convo.preview || "New conversation")}</span><span class="history-time">${fmtDate(convo.last_message_at || convo.created_at)}</span>`;
       btn.title = `${convo.title || convo.preview || "New conversation"}\n${fmtDate(convo.last_message_at || convo.created_at)}`;
       btn.addEventListener("click", async () => {
+        const before = { id: conversationId, project: openChatProjectId };
         setConversationId(convo.conversation_id);
-        await loadConversation();
+        await loadConversation(before);
         await refreshConversationList();
         promptEl.focus();
       });
@@ -3623,6 +3635,7 @@
       delBtn.type = "button";
       delBtn.className = "history-del-btn";
       delBtn.title = "Delete conversation";
+      delBtn.focusKey = `delete ${convo.conversation_id}`;
       delBtn.textContent = "×";
       delBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -4308,8 +4321,18 @@
     async function loadProjects() {
       if (!currentUser || !workspaceListEl) return;
       try {
-        const res = await apiFetch("/workspaces");
-        if (!res.ok) return;
+        const res = await apiFetch("/workspaces").catch(() => null);
+        if (!res?.ok) {
+          if (currentUser && !projects.length) {
+            const li = document.createElement("li");
+            li.className = "workspace-empty";
+            const text = document.createElement("span");
+            text.textContent = "Could not load your projects. ";
+            li.append(text, projectButton("link-btn", "Retry", "", () => loadProjects().then(refreshConversationList)));
+            workspaceListEl.replaceChildren(li);
+          }
+          return;
+        }
         const data = await res.json();
         projects = data.workspaces || [];
 

@@ -1030,7 +1030,9 @@ Project settings, Rename and Delete. Members who don't own the project only have
 
 **The modes, in Local Cortex only** (header, kept in this browser, `cortex_mode`). **Cortex**: chats, notes, web, desktop, Vault. **Cortex Code**: also the folder, Create New Repo, sandboxes, GitHub, Reviewer Model and Full Autonomy. Until the first choice, a project with a folder is in Cortex Code.
 Both modes list the same projects and chats, so nothing disappears. In Cortex, the page sends `code: false` with a message and the server doesn't open the folder; the project's panel says so in one line, with a button to Cortex Code. An approved command or git step goes on in Cortex Code, because its work needs the folder.
-An agent that is still at work when the mode changes goes on, with its Stop button and its Full Autonomy badge.
+Cards that are already in a chat stay in both modes and still need a click. An agent that is still at work when the mode changes goes on, with its Stop button and its Full Autonomy badge.
+
+If a chat that was clicked can't be loaded, the page stays with the one on the screen, so that the next message doesn't go to another project. Known: every open folder is loaded again after each answer (one small request each).
 
 **Checked:** tests in `tests/test_page_sidebar.py` (most of them on both pages) and `tests/test_local_projects.py`; looked at in Chromium in light, dark and narrow, in local and hosted mode.
 
@@ -1094,7 +1096,7 @@ An agent that is still at work when the mode changes goes on, with its Stop butt
 
 ## Changelog (newest first)
 
-- **2026-12-29 (ar)**: Projects as folders in the sidebar, rename and delete also on the hosted service, Cortex and Cortex Code. Suite **2,864 passed** (SQLite; Postgres in CI). See section 0.34.
+- **2026-12-29 (ar)**: Projects as folders in the sidebar, rename and delete also on the hosted service, Cortex and Cortex Code. Suite **2,875 passed** (SQLite; Postgres in CI). See section 0.34.
 - **2026-12-29 (aq)**: The agent keeps files in view during long work and doesn't stop halfway; Auto sign-in per login. Suite **2,841 passed** (SQLite; Postgres in CI). See section 0.33.
 - **2026-12-29 (ap)**: Phase 3, slice 3: Vault in the macOS Keychain, sign-ins, drafts and clicks behind cards, and a reviewer that reads whole pull requests. Suite **2,757 passed** (SQLite; Postgres in CI). See section 0.32.
 - **2026-12-29 (ao)**: Phase 3, slice 2: read-only browser tools for the agent in the desktop VM. Suite **2,633 passed** (SQLite; Postgres in CI). See section 0.31.

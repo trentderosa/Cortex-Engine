@@ -147,6 +147,34 @@ def test_a_slow_older_answer_does_not_bring_a_deleted_chat_back(page):  # noqa: 
     assert page.project_chats == ["No chats yet."]
 
 
+@pytest.mark.parametrize("trouble", ["500", "404", "'offline'"])
+def test_a_chat_that_does_not_open_leaves_the_next_message_where_it_was(either, trouble):
+    """Otherwise the text would go to a chat, and perhaps a project with other people in it, that is not on the screen."""
+    page = either  # noqa: F811
+    page.run("createProject('Launch')")
+    page.send()
+    page.run("startNewChat()")
+    page.send()
+    shown = page.run("conversationId")
+    answer = f"{{ if (/conversations.[0-9a-f-]{{36}}$/.test(url)) {{ if ({trouble} === 'offline') throw new Error('offline'); return new Response(JSON.stringify({{ detail: 'Conversation not found.' }}), {{ status: {trouble} }}); }} return real(url, o); }}"
+    page.run(f"(globalThis.real = apiFetch, apiFetch = async (url, o) => {answer}, 0)")
+    page.run("workspaceListEl.querySelector('.history-item-btn').click()")
+    assert page.run("conversationId") == shown and "could not be opened" in page.chat
+    page.run("(apiFetch = real, 0)")
+    page.send("And then?")
+    assert page.run("[conversationId, activeProjectId]") == [shown, None] and len(api.storage.get_messages(shown)) == 4
+
+
+def test_projects_that_do_not_load_are_not_called_missing(either):
+    page = either  # noqa: F811
+    page.run("createProject('Launch')")
+    page.run("(projects = [], network.fail = (url) => url === '/workspaces' ? 500 : null)")
+    page.run("loadProjects()")
+    assert "Could not load your projects" in page.run("workspaceListEl.textContent") and "No projects yet" not in page.run("workspaceListEl.innerHTML")
+    page.run("(network.fail = null, " + MORE + "[0].click())")
+    assert [name for name, _ in page.run(NAMES)] == ["Launch"]
+
+
 def test_signing_out_empties_the_tree(either):
     page = either  # noqa: F811
     page.run("createProject('Launch')")
@@ -201,6 +229,30 @@ def test_cortex_never_starts_the_coding_agent(agent_page, monkeypatch):
     page.run("byId('chatModeBtn').click()")
     page.send("Fix it")
     assert "Read calc.py" not in page.chat and len(api.storage.get_messages(page.run("conversationId"))) == 2
+
+
+def test_what_is_sent_is_what_the_switch_shows(agent_page):
+    page = agent_page  # noqa: F811
+    page.run("(globalThis.real = apiFetch, apiFetch = (url, o) => { if (url === '/chat/stream') globalThis.sent = JSON.parse(o.body).code; return real(url, o); }, 0)")
+    page.run("byId('chatModeBtn').click()")
+    page.send()
+    assert page.run("sent") is False
+    page.run("(chosenMode = null, projects = projects.map(p => ({ ...p, local_folder: undefined })), renderMode())")  # nothing chosen, and its details did not load
+    page.send()
+    assert page.run("sent") is False
+
+
+def test_the_badge_goes_with_the_run(agent_page):
+    page = agent_page  # noqa: F811
+    page.run("(projects[0].local_folder.autonomy = true, loadProjectDetail = async () => {}, renderWorkspaceIndicators())")
+    badge = "byId('autonomyBadge').style.display"
+    assert page.run(badge) == ""
+    page.run("byId('chatModeBtn').click()")
+    assert page.run(badge) == "none"
+    page.run("(setAgentRun({ id: 'x' }), renderWorkspaceIndicators())")
+    assert page.run(badge) == ""
+    page.send()
+    assert page.run(badge) == "none"
 
 
 def test_a_card_of_the_agent_goes_on_in_cortex_code(agent_page, monkeypatch):

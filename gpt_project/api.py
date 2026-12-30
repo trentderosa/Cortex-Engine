@@ -1086,7 +1086,7 @@ def _open_browser(chat_request: ChatRequest, request: Request, user: dict | None
         return None
     messages = storage.get_cited_messages(conversation_id)
     looked = _web_answers(conversation_id)
-    has_folder = bool(workspace and _local_store().get_folder(str(workspace["id"])))
+    has_folder = bool(chat_request.code and workspace and _local_store().get_folder(str(workspace["id"])))
     if not wants_browser(question, bool(messages) and messages[-1]["id"] in looked, has_folder):
         return None
     try:
