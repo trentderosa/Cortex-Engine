@@ -78,6 +78,7 @@ class Merger:
         self.request: Callable[[str, list[str]], str] = lambda branch, files: ""  # what the user asked for, only for the pull request of this branch
         self.tell: Callable[[str], None] = lambda text: None  # gets what is happening now
         self.reviews = 0
+        self.last: dict | None = None  # the result of the newest review of this turn
 
     def _stop(self) -> StopSignal:
         return self.repo.stop or StopSignal()
@@ -125,7 +126,7 @@ class Merger:
         branch, head, pr = self._own_pr(now)
         base, files = self._changed(now, head)
         self._all_committed(files)
-        result = self.store.get_review(self.workspace_id, self.name, base, head)
+        self.last = result = self.store.get_review(self.workspace_id, self.name, base, head)
         if result is None:  # the same commit is never reviewed again, or asking often enough would make every review clean
             reviewer = self.choose() if self.choose else None
             if reviewer:
@@ -141,6 +142,7 @@ class Merger:
             result = local_review.review(material, self.part_tokens, self.ask, tests.problems, self.tell)
             if reviewer:
                 result.update(model=reviewer.model, note=reviewer.note)
+            self.last = result
             if result["clean"] or result["findings"]:  # else only something could not be read, and with other settings it might
                 self.store.save_review(self.workspace_id, self.name, base, head, result)
         elif self.chosen and result.get("model") not in (None, self.chosen) and self.chosen not in (result.get("note") or ""):

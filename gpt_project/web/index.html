@@ -714,6 +714,7 @@
     .agent-steps summary { cursor: pointer; font-weight: 700; }
     .agent-steps ul { list-style: none; margin: 6px 0 0 0; padding: 0; display: grid; gap: 3px; }
     .agent-steps li { overflow-wrap: anywhere; }
+    .agent-steps li.stage { margin-top: 6px; font-weight: 700; color: var(--ink); }
     .agent-steps li.failed { color: var(--error); }
     .agent-steps .running { color: var(--ink); }
     .agent-steps .running::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--brand); animation: step-pulse 1.2s ease-in-out infinite; }
@@ -1106,6 +1107,16 @@
               <div id="reviewerText" class="project-instructions-status" style="overflow-wrap:anywhere;"></div>
               <div id="reviewerStatus" class="project-instructions-status change-problem" role="alert"></div>
             </div>
+            <div id="executionSection" class="project-block" style="display:none;">
+              <label for="executionSelect" class="local-folder-path"><b>Execution mode</b></label>
+              <select id="executionSelect" class="workspace-input" aria-describedby="executionText">
+                <option value="auto">Auto</option>
+                <option value="single">Single loop</option>
+                <option value="workers">Workers</option>
+              </select>
+              <div id="executionText" class="project-instructions-status"></div>
+              <div id="executionStatus" class="project-instructions-status change-problem" role="alert"></div>
+            </div>
             <div id="autonomySection" class="project-block" style="display:none;">
               <label class="project-setting"><input id="autonomyToggle" class="switch" type="checkbox" role="switch"> <span><b>Full Autonomy</b><span id="autonomyText"></span></span></label>
               <div id="autonomyStatus" class="project-instructions-status change-problem" role="alert"></div>
@@ -1403,6 +1414,7 @@
         githubStatusEl.textContent = "";
         reviewerStatusEl.textContent = "";
         document.getElementById("autonomyStatus").textContent = "";
+        document.getElementById("executionStatus").textContent = "";
       }
       document.getElementById("localFolderTitle").textContent = folder ? "Local folder (attached)" : "Local folder";
       document.getElementById("localFolderPath").textContent = folder
@@ -1414,6 +1426,7 @@
       renderNewRepo(available && !folder);
       renderSandbox(folder);
       renderGithub(folder);
+      renderExecution(folder);
       renderAutonomy(folder);
     }
 
@@ -1486,6 +1499,38 @@
     document.getElementById("cancelRepoBtn").addEventListener("click", () => {
       newRepoPlan = null;
       renderLocalFolder(projects.find(p => p.id === activeProjectId));
+    });
+
+    // One conversation for everything, or workers with a fresh context, one after the other.
+    const executionSelectEl = document.getElementById("executionSelect");
+    let executionBusy = false;
+
+    function renderExecution(folder) {
+      document.getElementById("executionSection").style.display = folder ? "" : "none";
+      executionSelectEl.value = folder?.execution || "auto";
+      executionSelectEl.disabled = executionBusy;
+      document.getElementById("executionText").textContent = {
+        single: "Cortex does everything in one conversation. Best for questions and small changes.",
+        workers: "Every task goes to a Planner, a Coder, a Tester and a Reviewer, one after the other and each with a fresh context. Slower, and best for large tasks.",
+      }[executionSelectEl.value] || "Cortex looks at each message first. Questions and small changes stay in one conversation; large tasks, and changes in a long chat, go to workers with a fresh context, one after the other.";
+    }
+
+    executionSelectEl.addEventListener("change", async () => {
+      const projectId = activeProjectId;
+      if (executionBusy || !projectId || shownFolderProjectId !== projectId) return;
+      let status = "";
+      executionBusy = executionSelectEl.disabled = true;
+      try {
+        const res = await apiFetch(`/workspaces/${projectId}/execution`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: executionSelectEl.value }) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+        projects = projects.map(p => (p.id === projectId ? { ...p, ...data } : p));
+      } catch (err) {
+        status = err.message;
+      }
+      executionBusy = false;
+      renderExecution(projects.find(p => p.id === activeProjectId)?.local_folder); // what the server says counts
+      if (activeProjectId === projectId) document.getElementById("executionStatus").textContent = status;
     });
 
     // The server refuses it unless it runs on this computer. It asks before every step whether this is still on.
@@ -1718,6 +1763,7 @@
       review_pr_diff: "Independent review of the pull request", gh_merge_pr: "Asked to merge the pull request of",
       gh_list_prs: "Listed the pull requests", gh_view_pr: "Read the pull request", git_checkout_branch: "Asked to switch to the branch", gh_close_pr: "Asked to close the pull request",
       browser_status: "Checked the desktop's browser", browser_open_url: "Opened", browser_snapshot: "Read the page", browser_click: "Clicked", browser_scroll: "Scrolled", browser_back: "Went back",
+      save_brief: "Handed over the brief",
       browser_type: "Text for", browser_fill_login: "Asked to sign in to", vault_list_domains: "Looked up which websites have a saved login",
     };
 
@@ -1732,6 +1778,7 @@
       gh_open_pr: "Working on the pull request", gh_pr_checks: "Checking the pull request", gh_pr_check_logs: "Reading why a check failed", review_pr_diff: "Independent review of the pull request",
       gh_merge_pr: "Working on the merge", gh_list_prs: "Listing the pull requests", gh_view_pr: "Reading the pull request", git_checkout_branch: "Working on switching the branch", gh_close_pr: "Working on closing the pull request",
       browser_status: "Checking the desktop's browser", browser_open_url: "Opening", browser_snapshot: "Reading the page", browser_click: "Clicking", browser_scroll: "Scrolling", browser_back: "Going back",
+      pre_audit: "Pre-Audit: looking at the size of the task", worker: "Working as", save_brief: "Handing over the brief",
       browser_type: "Typing", browser_fill_login: "Preparing the sign-in for", vault_list_domains: "Looking up the saved logins",
     };
 
@@ -1739,7 +1786,7 @@
     function renderAgentSteps(steps) {
       const box = document.createElement("details");
       box.className = "agent-steps";
-      const count = steps.filter(s => s.tool !== "stop").length;
+      const count = steps.filter(isStep).length;
       const title = document.createElement("summary");
       title.textContent = `Agent steps (${count})`;
       const list = document.createElement("ul");
@@ -1748,9 +1795,16 @@
       return box;
     }
 
+    const isStep = (step) => step.tool !== "stop" && step.tool !== "worker"; // the others are headings
+
     function renderStep(step) {
       const row = document.createElement("li");
       if (!step.ok) row.className = "failed";
+      if (step.tool === "worker") {
+        row.classList.add("stage");
+        row.textContent = showHidden(`${step.target} \u2014 ${step.summary}`);
+        return row;
+      }
       const target = step.target === "." ? "the project folder" : step.target;
       row.textContent = showHidden(step.tool === "stop" ? step.summary : `${(step.auto && AUTO_STEP_LABELS[step.tool]) || STEP_LABELS[step.tool] || step.tool} ${target} \u2014 ${step.summary}`);
       return row;
@@ -1809,7 +1863,7 @@
           open();
           endRow();
           const done = list.appendChild(renderStep(step));
-          if (step.tool !== "stop") title.textContent = `Agent steps (${++count})`;
+          if (isStep(step)) title.textContent = `Agent steps (${++count})`;
           if (!detail) return;
           if (newest) newest.open = false; // one at a time, or a long turn would fill the page
           newest = part("details", "step-view", done);

@@ -64,6 +64,7 @@ from .core.documents import UNREADABLE_PAGE
 from .core.live_data_store import LiveDataStore
 from .core.local_actions import GIT_BUSY, Autopilot, as_change, changing_files, perform_git_action, using_git
 from .core.local_actions import decide_change as settle_change
+from .core import local_workers
 from .core.local_agent import MAX_STEPS, TOOL_TOKENS, build_messages, run_agent
 from .core.local_browser import BY_CARD, Browser, NotDone, Unclear, browser_messages, check_login_page, fill_login, perform, wants_browser
 from .core.vault import Keychain, Vault, VaultError
@@ -1038,9 +1039,10 @@ def _ask_local_agent(
         merger.request = lambda branch, files: request_text(
             own_messages(branch, files, said, question, store.list_git_actions(conversation_id), store.list_changes(conversation_id))
         )
+    history = _mark_web_answers(conversation_id, history)
     messages = build_messages(
         question=question,
-        history=chat_service._trim_history(_mark_web_answers(conversation_id, history)),
+        history=chat_service._trim_history(history),
         folder_name=folder.root.name,
         context=memory_context + files_text,
         earlier_changes=changes,
@@ -1053,7 +1055,20 @@ def _ask_local_agent(
         waiting=waiting if goes_on else [],
         autonomous=pilot is not None,
     )
-    return run_agent(llm, folder, messages, model, runner, signal, git, github, effort, carried if goes_on else [], pilot, merger)
+
+
+    def single() -> Generator[tuple[str, object], None, None]:
+        return run_agent(llm, folder, messages, model, runner, signal, git, github, effort, carried if goes_on else [], pilot, merger)
+
+    mode = store.get_execution(str(workspace["id"])) or local_workers.DEFAULT_MODE
+    if signal is None or mode == "single":  # without the stream nobody could see the workers or stop them
+        store.set_plan(str(workspace["id"]), conversation_id)
+        return single()
+    crew = local_workers.Crew(
+        llm, folder, store, str(workspace["id"]), conversation_id, question, history, memory_context + files_text, workspace["instructions"],
+        model, effort, signal, runner, git, github, pilot, merger,
+    )  # fmt: skip
+    return local_workers.answer(mode, single, crew)
 
 
 def _web_answers(conversation_id: str) -> set[int]:
@@ -2791,7 +2806,8 @@ def _describe_local_folder(workspace_id: str) -> dict | None:
     except WorkspaceError as exc:
         problem = str(exc)
     allowed = [{"argv": argv, "command": show(argv)} for argv in store.list_allowed(workspace_id)]
-    return {"path": path, "problem": problem, "sandbox": store.get_sandbox(workspace_id) is not None, "allowed_commands": allowed, "autonomy": store.get_autonomy(workspace_id, path), **github}
+    return {"path": path, "problem": problem, "sandbox": store.get_sandbox(workspace_id) is not None, "allowed_commands": allowed, "autonomy": store.get_autonomy(workspace_id, path),
+            "execution": store.get_execution(workspace_id) or local_workers.DEFAULT_MODE, **github}  # fmt: skip
 
 
 def _own_local_project(workspace_id: str, request: Request) -> None:
@@ -2895,6 +2911,18 @@ def set_autonomy(workspace_id: str, body: AutonomyRequest, request: Request) -> 
     if not path:
         raise HTTPException(status_code=409, detail="Attach a folder first.")
     _local_store().set_autonomy(workspace_id, path if body.on else None)
+    return {"local_folder": _describe_local_folder(workspace_id)}
+
+
+class ExecutionRequest(BaseModel):
+    mode: Literal["auto", "single", "workers"]
+
+
+@app.put("/workspaces/{workspace_id}/execution", dependencies=[Depends(_check_local_request)])
+def set_execution(workspace_id: str, body: ExecutionRequest, request: Request) -> dict:
+    """How Cortex Code works in this project: in one conversation, with workers one after the other, or whichever fits the message."""
+    _own_local_project(workspace_id, request)
+    _local_store().set_execution(workspace_id, body.mode)
     return {"local_folder": _describe_local_folder(workspace_id)}
 
 
