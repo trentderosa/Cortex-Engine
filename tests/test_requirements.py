@@ -16,7 +16,9 @@ from gpt_project.core.config import BASE_DIR
 # Imported inside try/except with a working fallback, so not required.
 OPTIONAL = {"ddgs"}
 # Never imported by our code, but needed: by FastAPI at startup for Form/File routes, and by uvicorn for the screen of the desktop.
-LOCAL = {"faster_whisper", "av", "numpy"}  # requirements-local.txt: only for Dictate, imported when it is used, and never installed on Render
+# requirements-local.txt: imported only when they are used, and never installed on Render. By the one file that may import them.
+LOCAL_BY_FILE = {"speech.py": {"faster_whisper", "av", "numpy"}, "mac_native.py": {"Quartz", "ApplicationServices", "AppKit"}}
+LOCAL = set().union(*LOCAL_BY_FILE.values())
 IMPLICIT = {"python-multipart", "websockets"}
 
 
@@ -58,9 +60,9 @@ def test_every_runtime_import_is_declared():
     modules = set().union(*(_imported_modules(path.read_text(encoding="utf-8")) for path in files))
     assert {"fastapi", "httpx", "openai", "docx"} <= modules  # the scan really found our imports
     declared = _declared(_read("requirements.in"))
-    speech = _imported_modules(_read("gpt_project/core/speech.py"))
     assert not _undeclared(modules - LOCAL, declared), "add these to requirements.in and regenerate requirements.txt"
-    assert LOCAL <= speech and not any(LOCAL & _imported_modules(path.read_text(encoding="utf-8")) for path in files if path.name != "speech.py")
+    for path in files:
+        assert LOCAL & _imported_modules(path.read_text(encoding="utf-8")) == LOCAL_BY_FILE.get(path.name, set()), path
     assert IMPLICIT <= declared
 
 

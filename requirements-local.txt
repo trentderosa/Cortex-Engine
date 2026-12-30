@@ -1,4 +1,4 @@
-# Exact versions of what Dictate adds to requirements.txt, for Local Cortex only. Do not edit by hand. To upgrade, run (and put this comment back):
+# Exact versions of what Dictate and Mac Control add to requirements.txt, for Local Cortex only. Do not edit by hand. To upgrade, run (and put this comment back):
 #   uv pip compile requirements-local.in --universal --python-version 3.11 -c requirements.txt --no-annotate --no-header -o requirements-local.txt
 anyio==4.16.0 ; sys_platform != 'emscripten'
 av==18.1.1 ; python_full_version < '3.12'
@@ -22,6 +22,11 @@ numpy==2.6.0 ; python_full_version >= '3.12'
 onnxruntime==1.32.0
 packaging==26.4
 protobuf==7.37.1
+pyobjc-core==13.1 ; sys_platform == 'darwin'
+pyobjc-framework-applicationservices==13.1 ; sys_platform == 'darwin'
+pyobjc-framework-cocoa==13.1 ; sys_platform == 'darwin'
+pyobjc-framework-coretext==13.1 ; sys_platform == 'darwin'
+pyobjc-framework-quartz==13.1 ; sys_platform == 'darwin'
 pyyaml==6.0.5
 tokenizers==0.23.3
 tqdm==4.70.2

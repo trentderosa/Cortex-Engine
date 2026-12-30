@@ -645,7 +645,7 @@ def test_short_follow_ups_keep_the_screen(question):
     assert all(wants_browser(question, True, has_folder) for has_folder in (False, True)) and not wants_browser(question, False, True)
 
 
-@pytest.mark.parametrize("question", ["Click on Files", "Click the Code button", "Select the diamond", "scroll down to the tests section", "Click the Files link and go back to the folder page"])
+@pytest.mark.parametrize("question", ["Click on Files", "Click the Code button", "Select the diamond", "add a box around it", "scroll down to the tests section", "Click the Files link and go back to the folder page"])
 def test_a_click_on_something_that_is_called_like_code(question):
     assert wants_browser(question, True, True)
 
@@ -657,7 +657,7 @@ def test_going_back_to_a_page_is_not_leaving_the_browser(question):
 
 @pytest.mark.parametrize("question", [
     "add a button to the login page", "move the helper into utils", "remove the unused lines", "type hints are missing, add them", "drop the users table migration", "change the button colour in the CSS", "add a text field to the signup form component",
-    "rename the field in the model", "click handlers don't fire", "add an arrow component", "select the users from the table with a query", "switch to the code", "Click handler in app.js", "undo the last commit",
+    "scroll is janky on the settings view, fix it", "drag and drop is broken in the upload widget", "double click fires twice, fix it", "undo your last edit", "rename the field in the model", "click handlers don't fire", "add an arrow component", "select the users from the table with a query", "switch to the code", "Click handler in app.js", "undo the last commit",
 ])  # fmt: skip
 def test_code_is_for_the_folder_also_after_a_look_at_the_browser(question):
     assert not wants_browser(question, True, True)

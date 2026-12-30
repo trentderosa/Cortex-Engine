@@ -712,6 +712,8 @@
     .switch:checked { background: #c2570c; } /* not blue: it lets Cortex act without asking */
     .switch:checked::after { left: 18px; }
     .switch:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+    .sidebar-toggle.mac-on { background: #b3261e; border-color: #b3261e; color: #fff; }
+    .autonomy-badge.mac-badge { background: #b3261e; }
     .autonomy-badge { display: inline-block; margin: 6px 0 0 6px; padding: 5px 10px; border-radius: 999px; background: #c2570c; color: #fff; font-size: 11px; font-weight: 700; }
     textarea.workspace-input { display: block; resize: vertical; font-family: inherit; line-height: 1.5; min-height: 110px; }
     .project-instructions-status { font-size: 13px; line-height: 1.45; color: var(--muted); }
@@ -974,8 +976,10 @@
           <div id="headerTitle" class="title">Conversation</div>
           <div id="headerWorkspaceBadge" class="workspace-chip muted" style="display:none;margin-top:6px;"></div>
           <span id="autonomyBadge" class="autonomy-badge" style="display:none;">Full Autonomy is on</span>
+          <span id="macBadge" class="autonomy-badge mac-badge" role="status" style="display:none;">Mac Control is on: Cortex can use this Mac. To stop it, move the mouse to the top left corner.</span>
         </div>
         <div class="header-actions">
+          <button id="macControlBtn" class="sidebar-toggle" type="button" style="display:none;" aria-pressed="false" title="Lets Cortex see and use this Mac: click, draw, type and scroll. Off until you switch it on.">Mac Control: off</button>
           <button id="openVaultBtn" class="sidebar-toggle" type="button" style="display:none;" aria-haspopup="dialog">Vault</button>
           <button id="toggleDesktopBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="desktopPane" aria-expanded="false">Desktop</button>
           <button id="toggleProjectPanelBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="projectPanel">Project</button>
@@ -1320,10 +1324,66 @@
       document.getElementById("modeSwitch").style.display = local ? "" : "none";
       document.getElementById("headerTitle").style.display = local ? "none" : "";
       dictateBtnEl.style.display = local ? "" : "none";
+      if (!currentUser && macOn) setMacOn(false); // signing out switches it off
+      if (local && currentUser && !macReset) {
+        macReset = true;
+        switchMacControl(false).catch(() => { macReset = false; });
+      }
+      renderMacControl();
       formEl.classList.toggle("can-dictate", local);
       document.getElementById("codeModeBtn").setAttribute("aria-pressed", String(codeMode()));
       document.getElementById("chatModeBtn").setAttribute("aria-pressed", String(!codeMode()));
     }
+
+    // Mac Control. The server decides whether it is on. It is off again whenever this page opens, and it can switch itself off (the mouse in the corner).
+    const MAC_URL = "/api/local/mac-control";
+    let macOn = false, macKey = "", macTimer = null, macReset = false;
+
+    function renderMacControl() {
+      const local = !!authRuntime?.local_only;
+      const button = document.getElementById("macControlBtn");
+      button.style.display = local && currentUser ? "" : "none";
+      button.classList.toggle("mac-on", macOn);
+      button.setAttribute("aria-pressed", String(macOn));
+      button.textContent = `Mac Control: ${macOn ? "ON" : "off"}`;
+      document.getElementById("macBadge").style.display = local && macOn ? "" : "none";
+    }
+
+    function setMacOn(on) {
+      macOn = on;
+      clearInterval(macTimer);
+      if (on) macTimer = setInterval(checkMacControl, 1500);
+      renderMacControl();
+    }
+
+    async function switchMacControl(on) {
+      const res = await apiFetch(MAC_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+      macKey = data.key || (data.on ? macKey : ""); // told only once
+      setMacOn(data.on);
+    }
+
+    async function checkMacControl() {
+      try {
+        const res = await apiFetch(MAC_URL);
+        const data = await res.json();
+        if (!macOn || (res.ok && data.on)) return;
+        setMacOn(false);
+        addMeta((res.ok && data.why) || "Mac Control is off.");
+      } catch (_) { /* asked again soon */ }
+    }
+
+    document.getElementById("macControlBtn").addEventListener("click", async () => {
+      const button = document.getElementById("macControlBtn");
+      button.disabled = true;
+      try {
+        await switchMacControl(!macOn);
+      } catch (err) {
+        addMeta(err.message);
+      }
+      button.disabled = false;
+    });
 
     // The user switches: a chat belongs to the mode it was started in, so this begins a new one, in the same project. The old chat stays in the sidebar.
     async function switchMode(mode) {
@@ -1793,6 +1853,8 @@
       gh_list_prs: "Listed the pull requests", gh_view_pr: "Read the pull request", git_checkout_branch: "Asked to switch to the branch", gh_close_pr: "Asked to close the pull request",
       browser_status: "Checked the desktop's browser", browser_open_url: "Opened", browser_snapshot: "Read the page", browser_click: "Clicked", browser_scroll: "Scrolled", browser_back: "Went back",
       screen_look: "Looked at the screen:", screen_click: "Click at", screen_double_click: "Double-click at", screen_drag: "Drag from", screen_scroll: "Scrolled at", screen_type: "Text at", screen_key: "Key",
+      mac_look: "Looked at this Mac's screen:", mac_click: "Click on this Mac at", mac_double_click: "Double-click on this Mac at", mac_right_click: "Right-click on this Mac at", mac_drag: "Drag on this Mac from", mac_scroll: "Scrolled on this Mac at",
+      mac_type: "Text on this Mac:", mac_key: "Key on this Mac:", mac_frontmost_app: "Checked which app is in front",
       save_brief: "Handed over the brief",
       browser_type: "Text for", browser_fill_login: "Asked to sign in to", vault_list_domains: "Looked up which websites have a saved login",
     };
@@ -1809,6 +1871,8 @@
       gh_merge_pr: "Working on the merge", gh_list_prs: "Listing the pull requests", gh_view_pr: "Reading the pull request", git_checkout_branch: "Working on switching the branch", gh_close_pr: "Working on closing the pull request",
       browser_status: "Checking the desktop's browser", browser_open_url: "Opening", browser_snapshot: "Reading the page", browser_click: "Clicking", browser_scroll: "Scrolling", browser_back: "Going back",
       screen_look: "Looking at the screen", screen_click: "Clicking on the screen", screen_double_click: "Double-clicking on the screen", screen_drag: "Dragging on the screen", screen_scroll: "Scrolling on the screen", screen_type: "Typing on the screen", screen_key: "Pressing a key",
+      mac_look: "Looking at this Mac's screen", mac_click: "Clicking on this Mac", mac_double_click: "Double-clicking on this Mac", mac_right_click: "Right-clicking on this Mac", mac_drag: "Dragging on this Mac", mac_scroll: "Scrolling on this Mac",
+      mac_type: "Typing on this Mac", mac_key: "Pressing a key on this Mac", mac_frontmost_app: "Checking which app is in front",
       pre_audit: "Pre-Audit: looking at the size of the task", worker: "Working as", save_brief: "Handing over the brief",
       browser_type: "Typing", browser_fill_login: "Preparing the sign-in for", vault_list_domains: "Looking up the saved logins",
     };
@@ -2036,10 +2100,12 @@
         card.appendChild(part);
         return part;
       };
-      const heads = { login: ["Sign in to this website?", "Sign-in"], draft: ["Fill in this text?", "Text for a website"], click: ["Click this button?", "Click on a website"],
+      const MAC_HEADS = { click: ["Click here on your Mac?", "Click on this Mac"], double: ["Double-click here on your Mac?", "Double-click on this Mac"], right: ["Right-click here on your Mac?", "Right-click on this Mac"], drag: ["Drag from the cross to the square on your Mac?", "Drag on this Mac"],
+        scroll: ["Scroll here on your Mac?", "Scrolling on this Mac"], type: ["Type this on your Mac?", "Text on this Mac"], key: ["Press this on your Mac?", "Key press on this Mac"] };
+      const heads = { mac: MAC_HEADS[details.how], login: ["Sign in to this website?", "Sign-in"], draft: ["Fill in this text?", "Text for a website"], click: ["Click this button?", "Click on a website"],
         screen: { click: ["Click here?", "Click on the screen"], double: ["Double-click here?", "Double-click on the screen"], drag: ["Drag from the cross to the square?", "Drag on the screen"], type: ["Click here and type this?", "Text on the screen"], key: ["Press this key?", "Key press"] }[details.how] };
       add("change-head", heads[kind][waiting ? 0 : 1]);
-      add("command-line", details.where === "window" ? "In the desktop, outside of the web page" : details.host ? showHidden(`https://${details.host}`) : "In the desktop's browser");
+      add("command-line", kind === "mac" ? showHidden(`App: ${details.app}`) : details.where === "window" ? "In the desktop, outside of the web page" : details.host ? showHidden(`https://${details.host}`) : "In the desktop's browser");
       if (kind === "click") add("command-line", showHidden(`${details.href ? "Link" : "Button"}: ${details.label}`));
       if (details.seen) add("change-reason", showHidden(`On the page it says: ${details.seen}`));
       if (details.href) add("change-reason", showHidden(`Leads to: ${details.href}`));
@@ -2058,6 +2124,25 @@
         }
         if (waiting) add("change-reason", "This can send, change or delete something. Look at the Desktop panel before you approve it.");
       }
+      if (kind === "mac") {
+        if (details.key) add("command-line", showHidden(`Key: ${details.key}`));
+        if (details.text) add("command-line", showHidden(details.text));
+        if (details.direction) add("command-line", `Direction: ${details.direction}`);
+        if (details.label) add("change-reason", showHidden(`${details.how === "drag" ? "From" : ["key", "type"].includes(details.how) ? "It goes to" : "There is"}: ${details.label}`));
+        if (details.to) add("change-reason", showHidden(`To: ${details.to}`));
+        if (/^[A-Za-z0-9+/=]+$/.test(details.picture || "")) {
+          const picture = document.createElement("img");
+          picture.className = "screen-part";
+          picture.alt = details.how === "drag" ? "The way on the screen, from the red cross to the red square" : ["key", "type"].includes(details.how) ? "The screen of this Mac" : "This place on the screen, marked with a red cross";
+          picture.src = `data:image/png;base64,${details.picture}`;
+          card.appendChild(picture);
+        } else if (waiting && !details.valid) {
+          add("change-reason", "This card is no longer valid. Ask Cortex to do it again.");
+        } else if (waiting) {
+          add("change-reason", "There is no picture, because a password could be on the screen. Look at your screen before you approve it.");
+        }
+        if (waiting) add("change-reason", showHidden(`Why you are asked: ${details.why}`));
+      }
       for (const field of details.fields || []) {
         add("change-reason", showHidden(field.label + (field.filled ? " (has text already)" : "")));
         add("command-line", showHidden(field.text));
@@ -2072,7 +2157,7 @@
       problem.className = "change-problem";
       problem.setAttribute("role", "alert");
       const choices = !waiting ? [] : kind === "login" ? [["approve", "Fill in and sign in", true], ["reject", "Reject"], ["approve", "Only fill in", false]]
-        : [["approve", kind === "draft" ? "Fill in" : kind === "screen" && details.how === "type" ? "Type it" : kind === "screen" && details.how === "key" ? "Press it" : kind === "screen" && details.how === "drag" ? "Drag it" : "Click it"], ["reject", "Reject"]];
+        : [["approve", kind === "draft" ? "Fill in" : ["screen", "mac"].includes(kind) && { type: "Type it", key: "Press it", drag: "Drag it", scroll: "Scroll" }[details.how] || "Click it"], ["reject", "Reject"]];
       const buttons = choices.map(([decision, label, submit]) => {
         const button = document.createElement("button");
         button.type = "button";
@@ -2083,7 +2168,7 @@
           problem.textContent = "";
           state.textContent = decision === "approve" ? "Working..." : "";
           try {
-            const body = decision === "approve" ? { ...(login ? { ...login.read(), submit } : {}) } : undefined;
+            const body = decision === "approve" ? { ...(kind === "mac" ? { mac_key: macKey } : {}), ...(login ? { ...login.read(), submit } : {}) } : undefined;
             const res = await apiFetch(`/browser-actions/${action.id}/${decision}`, { method: "POST", ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
             const data = await res.json();
             if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
@@ -2092,7 +2177,7 @@
               card.parentNode.insertBefore(renderBrowserCard(data), card);
               card.remove();
             }
-            if (data.status === "done" && data.result.go_on) await continueAfter(data, `Approved. In the browser: ${data.result.summary}\nContinue if there is more to do.`);
+            if (data.status === "done" && data.result.go_on) await continueAfter(data, `Approved. ${data.kind === "mac" ? "On this Mac" : "In the browser"}: ${data.result.summary}\nContinue if there is more to do.`);
           } catch (err) {
             login?.forget();
             state.textContent = "";
@@ -2352,7 +2437,7 @@
       if (openingChat && openingChat.id !== conversationId) return; // the user is on the way to another chat
       if (coding && !codeMode()) setMode("code"); // the card's work goes on where the agent has the folder
       addBubble(message, "user");
-      await sendMessage(message, true, false); // files chosen for the user's own next message stay where they are
+      await sendMessage(message, true, false, newTurn(decided.kind === "mac" && macOn)); // files chosen for the user's own next message stay where they are
     }
 
     async function refreshLocalFolder(projectId) {
@@ -3344,11 +3429,11 @@
     // filled, until the user comes back. Nothing but Stop, or closing the page, ends it.
     let liveTurn = null;
 
-    function newTurn() {
+    function newTurn(mac = macOn) {
       forgetTurn();
       if (openingChat?.id !== conversationId) openingChat = null; // who writes in this chat stays in it
       // code: what the switch shows now. It may change while files upload or models load.
-      return (liveTurn = { conversationId, projectId: activeProjectId, code: codeMode(), kept: null, done: false });
+      return (liveTurn = { conversationId, projectId: activeProjectId, code: codeMode(), mac, kept: null, done: false });
     }
 
     // Everything that empties the chat goes through here.
@@ -3495,6 +3580,7 @@
             use_web_search: webAvailable && webSearchEl.checked && !sourcesOnly,
             sources_only: sourcesOnly,
             code: turn.code,
+            mac: turn.mac,
             user_timezone: browserTimeZone,
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
