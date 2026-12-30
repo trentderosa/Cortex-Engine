@@ -1129,7 +1129,7 @@ Other programs that use the same Ollama make every step wait for theirs.
 
 ## Changelog (newest first)
 
-- **2026-12-30 (at)**: Pre-Audit and sequential workers (Planner, Coder, Tester, Reviewer) with a fresh context each, and the Execution mode. Suite **3,049 passed** (SQLite; Postgres in CI). See section 0.36.
+- **2026-12-30 (at)**: Pre-Audit and sequential workers (Planner, Coder, Tester, Reviewer) with a fresh context each, and the Execution mode. Suite **3,052 passed** (SQLite; Postgres in CI). See section 0.36.
 - **2026-12-30 (as)**: Three small fixes in the sidebar: quick clicks on two chats, the mode of a message, the Retry line of projects. Suite **2,900 passed** (SQLite; Postgres in CI). PR #39. See section 0.35.
 - **2026-12-29 (ar)**: Projects as folders in the sidebar, rename and delete also on the hosted service, Cortex and Cortex Code. Suite **2,875 passed** (SQLite; Postgres in CI). See section 0.34.
 - **2026-12-29 (aq)**: The agent keeps files in view during long work and doesn't stop halfway; Auto sign-in per login. Suite **2,841 passed** (SQLite; Postgres in CI). See section 0.33.
