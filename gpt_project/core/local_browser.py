@@ -442,7 +442,7 @@ def _do(desktop: Desktop, request: dict, seconds: float = SECONDS) -> dict:
     if answer is None:
         raise NotDone("The desktop was started by an older version of Cortex Engine. Click Desktop, then Stop, then Start.")
     if answer.get("problem") == "closed":
-        raise NotDone("Chromium is closed in the desktop, so nothing was done.")
+        raise NotDone("Chromium is closed in the desktop.")
     if "refused" in answer:
         raise NotDone(_line(answer["refused"], 400))
     if "partly" in answer:
@@ -482,6 +482,8 @@ def fill_login(desktop: Desktop, host: str, username: str, password: str, submit
     if not submit or not now.get("sent"):
         return {"summary": f"The login was filled in on {name}, but not sent. Press the sign-in button in the Desktop panel, then reply \"ready\".", "go_on": False, "worked": True}
     if now.get("need") == "login" and now.get("still_there"):
+        if password and "password" not in now["done"]:
+            return {"summary": f"Only the user name was filled in on {name}. Look at the Desktop panel: it may be wrong, or you have to finish the sign-in there. Then reply \"ready\".", "go_on": False, "worked": False}
         more = " It also asks for a captcha." if now.get("captcha") else ""
         return {"summary": f"{name} still shows its sign-in page.{more} Look at the Desktop panel: the user name or password may be wrong.", "go_on": False, "worked": False}
     if now.get("sign_in") is False:

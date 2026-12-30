@@ -199,13 +199,16 @@ LOGIN = r"""(host, values, submit, called) => {
   const names = found.filter(el => isName(el) && (!pass || el.form === pass.form));
   const user = names.find(el => /username|email/.test(auto(el))) || (pass ? names.filter(el => found.indexOf(el) < found.indexOf(pass)).pop() : names.find(el => /user|log ?in|e-?mail|e-?id|account|identifier/i.test(words(el))));
   const form = (pass || user)?.form;
-  const says = el => [el.innerText, el.localName === "input" ? el.value : "", el.getAttribute("aria-label"), el.title, el.alt].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  const says = el => [el.innerText, el.localName === "input" ? el.value : "", el.getAttribute("aria-label"), el.title, el.alt].map(s => (s || "").replace(/\s+/g, " ").trim()).filter(Boolean);
   const ACTS = /\b(delet|remov|pay|purchas|buy|order|transfer|send|confirm|cancel|clos|deactivat|disabl|chang|updat|sav|subscrib|invit|sign ?up|regist|creat|join|agree|accept|authori[sz]|allow|with\b|reset|forgot)/i;
-  const buttons = form ? [...form.elements].filter(el => ["submit", "image"].includes(el.type) && usable(el)) : [];
-  const named = el => /^\W*((sign|log)[ -]?(in|on)|login)\b/i.test(says(el)) && !ACTS.test(says(el));
-  const goesOn = el => /^\W*(next|continue|submit|go|enter)\W*$/i.test(says(el));
-  const button = buttons.find(named) || (called ? buttons.find(goesOn) : null);
-  const signs = !!button || called && !buttons.some(el => says(el));
+  const big = el => { const b = el.getBoundingClientRect(); return b.width > 8 && b.height > 8 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); };
+  const sends = form ? [...form.elements].filter(el => ["submit", "image"].includes(el.type) && big(el)) : []; // also those that wait for the fields
+  const named = el => says(el).some(s => /^\W*((sign|log)[ -]?(in|on)|login)\b/i.test(s)) && !says(el).some(s => ACTS.test(s));
+  const goesOn = el => says(el).length > 0 && says(el).every(s => /^\W*(next|continue|submit|go|enter|verify)\W*$/i.test(s));
+  const button = sends.find(named) || (called ? sends.find(goesOn) : null);
+  // Without such a button Enter has to do it. Then nothing around the fields may say that it does something else.
+  const others = [...(form || document).querySelectorAll("button, input[type=submit], input[type=image], input[type=button], [role=button]")];
+  const signs = !!button || called && !others.some(el => form ? !named(el) && says(el).some(s => !/^\W*(show|hide|next|continue|submit|go|enter|verify)\b/i.test(s)) : says(el).some(s => /\b(delet|remov|deactivat|pay|purchas|buy|transfer|send|confirm)/i.test(s)));
   const isHttps = (el, name) => !el?.hasAttribute(name) || new URL(el.getAttribute(name) || location.href, document.baseURI).protocol === "https:";
   let safe = true;
   try { safe = isHttps(form, "action") && isHttps(button, "formaction"); } catch (_) { safe = false; }
@@ -544,7 +547,7 @@ class Chromium:
         for number, (kept, place, text) in enumerate(fields):
             try:
                 self.put(session, kept, place, text)
-            except rules.Refused as exc:
+            except (rules.Refused, Gone) as exc:
                 self.snapshot = None
                 return {"partly": f"{number} of {len(fields)} fields were filled in, and maybe a part of the next one. {exc}"}
         self.stop.wait(0.3)
@@ -566,8 +569,11 @@ class Chromium:
         if any(found[key] != request[key] for key in ("label", "href", "seen")):
             raise rules.Refused(CHANGED)
         self.same_host(session, request)
-        self.press(session, kept, place)
-        self.snapshot = None
+        self.snapshot = None  # one approval is one click, whatever happens now
+        try:
+            self.press(session, kept, place)
+        except Gone:
+            return {"partly": "The page did not answer to the click. It may have been done."}
         try:
             self.settle(session)
         except (Gone, rules.Refused):
@@ -636,7 +642,7 @@ class Chromium:
     def without_secrets(self, value):
         """A page can show a login that was filled in, or put it into its address. Nothing of it goes back."""
         if isinstance(value, dict):
-            return {key: found if key in ("host", "need") else self.without_secrets(found) for key, found in value.items()}
+            return {key: found if key in ("host", "need", "start") else self.without_secrets(found) for key, found in value.items()}
         if isinstance(value, list):
             return [self.without_secrets(found) for found in value]
         if not isinstance(value, str):

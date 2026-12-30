@@ -356,6 +356,20 @@ def test_what_is_never_clicked(item):
         rules.needs_card(item)
 
 
+def test_a_click_that_gets_no_answer_is_never_repeated(chromium, driver):
+    looked(chromium, SEND)
+    chromium.now, real = SEND, chromium.call
+    act = {"do": "act", "start": "start-1", "id": 1, "label": "Send", "seen": "Send", "href": "", "host": "canvas.jmu.edu"}
+
+    def call(method, *args, **params):
+        if params.get("type") == "mouseReleased":
+            raise driver.Gone("too slow")
+        return real(method, *args, **params)
+
+    chromium.call = call
+    assert "may have been done" in chromium.answer(act)["partly"] and "refused" in chromium.answer(act)
+
+
 # -- signing in ----------------------------------------------------------------------------------------
 
 FILL = {"do": "fill", "host": "login.example.com", "username": "Trent@Example.com", "password": "p&ss w0rd!", "submit": True}
