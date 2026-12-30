@@ -636,7 +636,7 @@ def _run_tool(bench: Bench, name: str, raw: object) -> tuple[str, dict]:
     pilot = pilot if pilot and pilot.on() else None
     step = {"tool": name[:60], "target": _target(name, raw), "ok": True, "summary": ""}
     try:
-        arguments = _arguments(name, raw, browser is not None, bench.known)
+        arguments = _arguments(name, raw, browser is not None and bench.known is None, bench.known)
         if bench.finish and name == bench.finish.name:
             text, step["summary"] = bench.finish.take(arguments)
         elif browser:
@@ -842,7 +842,7 @@ def run_agent(
     ("replace", text): the answer is only this, and not what came as tokens before.
     carry: when the turn has to wait for the user, or has used all its steps, what it had read (else None). Give it to the next turn as carried.
     pilot: with Full Autonomy. It does and saves the changes and git actions itself, so they are not in the result.
-    browser: this turn looks at websites. Then it has no folder and no other tools.
+    browser: this turn looks at websites, or uses the Mac (a MacTurn). Then it has no folder and no other tools.
     signal: when the user stops the turn, it still ends with "done", with "stopped" set and everything it did so far.
 
     For one worker of a turn (local_workers.py):
@@ -876,7 +876,7 @@ def run_agent(
     if pilot:
         tools = _for_autonomy(tools)
     if browser:
-        tools = BROWSER_TOOLS
+        tools = getattr(browser, "tools", BROWSER_TOOLS)  # a MacTurn has its own
     if only is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in only]
     if finish:
@@ -886,7 +886,7 @@ def run_agent(
     steps, proposed, commands, git_actions = work.steps, work.proposed, work.commands, work.git_actions
     most_steps, most_commands = limits or ((AUTO_STEPS, AUTO_COMMANDS) if pilot else (MAX_STEPS, MAX_COMMANDS))
     most_commands += len(commands)
-    known_tools = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools} if only is not None else None
+    known_tools = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools} if only is not None or browser and tools is not BROWSER_TOOLS else None
     bench = Bench(workspace, work, runner, git, github, pilot, merger, browser, most_commands, known_tools, finish, files)
     budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (1400 if browser else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
     if workspace:

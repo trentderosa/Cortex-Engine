@@ -1,3 +1,10 @@
-# Only for Local Cortex on your own computer: Dictate, which turns speech into text on this computer. Render and Docker never install it.
-# scripts/setup_dictation.py installs requirements-local.txt, which is generated from this file.
+# Only for Local Cortex on your own computer. Render and Docker never install it.
+# scripts/setup_dictation.py and scripts/setup_mac_control.py install requirements-local.txt, which is generated from this file.
+
+# Dictate, which turns speech into text on this computer
 faster-whisper>=1.2.1
+
+# Mac Control, which sees and uses this Mac
+pyobjc-framework-ApplicationServices>=13.1 ; sys_platform == "darwin"
+pyobjc-framework-Cocoa>=13.1 ; sys_platform == "darwin"
+pyobjc-framework-Quartz>=13.1 ; sys_platform == "darwin"

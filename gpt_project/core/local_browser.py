@@ -128,7 +128,7 @@ _START = r"^\W*(?:(?:now|then|ok(?:ay)?|please|and|next|also|great|good|yes|agai
 _POINTER = re.compile(_START + r"(?:(?:(?:double|right|left)[- ]?)?click|tap|drag|scroll|zoom)\b(?![- ]?(?:handlers?|listeners?|events?)\b)", re.IGNORECASE)
 _DRAWS = re.compile(
     _START + r"(?:(?:draw|sketch|paint|erase|undo|redo|select|press|hit)\b|type\b(?! (?:hints?|errors?|annotations?|checks?|checking)\b)[^.?!\n]{1,80}\b(?:in|into|on|there|here)\b"
-    r"|(?:add|write|put|delete|remove|move|rename|connect|label|fill|make|change|edit)\b[^.?!\n]{0,60}\b(?:circle|ellipse|rectangle|square|triangle|diamond|arrow|shape|drawing|canvas|diagram|sticky note|in the box)\b)",
+    r"|(?:add|write|put|delete|remove|move|rename|connect|label|fill|make|change|edit)\b[^.?!\n]{0,60}\b(?:circles?|ellipses?|rectangles?|squares?|triangles?|diamonds?|arrows?|shapes?|box(?:es)?|drawing|canvas|diagram|sticky notes?)\b)",
     re.IGNORECASE,
 )
 _HANDS = re.compile(
@@ -143,6 +143,7 @@ _SURELY_CODE = re.compile(
     r"|unused|handlers?|listeners?|components?|templates?|models?|tables?|quer(?:y|ies)|migrations?|helpers?|utils?|class(?:es)?|methods?|css|html|logs?|logging|config(?:uration)?|schema|database|props?|hooks?)\b|" + _CODE_FILE,
     re.IGNORECASE,
 )
+_BROKEN = re.compile(r"\b(?:fix|debug|profile) (?:it|this|that)\b|\b(?:is|are|looks?|feels?) (?:broken|janky|slow|laggy)\b|\byour (?:last|latest) (?:edit|change)\b", re.IGNORECASE)
 _NO_BROWSER = re.compile(r"\b(?:without|stop using|don't use|do not use|no longer need|done with|forget) (?:using )?(?:the |my )?(?:desktop(?:'s)?(?: browser)?|browser|chromium|screen(?! reader))\b", re.IGNORECASE)
 _TO_CODE = re.compile(r"\b(?:back|switch|return) to (?:the |my |our )?(?:code|coding|files?|folder|project)\b(?!\s*(?:page|tab|view|button|link|section|menu|list|site|on|in|at)\b)", re.IGNORECASE)
 
@@ -151,7 +152,7 @@ def wants_browser(question: str, went_on: bool, has_folder: bool) -> bool:
     """Whether this message is about a website or the desktop's screen. went_on: the turn before it had the browser. has_folder: without the browser, the coding agent answers."""
     if question.startswith(BY_CARD):
         return went_on
-    if _NO_BROWSER.search(question) or (has_folder and _TO_CODE.search(question)):
+    if _NO_BROWSER.search(question) or (has_folder and (_TO_CODE.search(question) or went_on and _BROKEN.search(question) and not re.search(r"https?://", question))):
         return False
     if went_on and not _UPLOADED.search(question):
         if _POINTER.search(question) and not (has_folder and _NAMES_FILE.search(question)):
