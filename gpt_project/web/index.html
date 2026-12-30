@@ -1337,7 +1337,7 @@
 
     // Mac Control. The server decides whether it is on. It is off again whenever this page opens, and it can switch itself off (the mouse in the corner).
     const MAC_URL = "/api/local/mac-control";
-    let macOn = false, macTimer = null, macReset = false;
+    let macOn = false, macKey = "", macTimer = null, macReset = false;
 
     function renderMacControl() {
       const local = !!authRuntime?.local_only;
@@ -1360,6 +1360,7 @@
       const res = await apiFetch(MAC_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
       const data = await res.json();
       if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+      macKey = data.key || "";
       setMacOn(data.on);
     }
 
@@ -2135,6 +2136,8 @@
           picture.alt = details.how === "drag" ? "The way on the screen, from the red cross to the red square" : ["key", "type"].includes(details.how) ? "The screen of this Mac" : "This place on the screen, marked with a red cross";
           picture.src = `data:image/png;base64,${details.picture}`;
           card.appendChild(picture);
+        } else if (waiting && !details.valid) {
+          add("change-reason", "This card is no longer valid. Ask Cortex to do it again.");
         } else if (waiting) {
           add("change-reason", "There is no picture, because a password could be on the screen. Look at your screen before you approve it.");
         }
@@ -2165,7 +2168,7 @@
           problem.textContent = "";
           state.textContent = decision === "approve" ? "Working..." : "";
           try {
-            const body = decision === "approve" ? { ...(login ? { ...login.read(), submit } : {}) } : undefined;
+            const body = decision === "approve" ? { ...(kind === "mac" ? { mac_key: macKey } : {}), ...(login ? { ...login.read(), submit } : {}) } : undefined;
             const res = await apiFetch(`/browser-actions/${action.id}/${decision}`, { method: "POST", ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
             const data = await res.json();
             if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");

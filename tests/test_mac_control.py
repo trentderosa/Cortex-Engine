@@ -410,7 +410,7 @@ def test_risky_apps_need_a_card_for_everything(control, mac, name, bundle, act):
     text, summary = act(hand)
     assert "approve" in text and summary == "waiting for your approval" and mac.done == [] and hand.handoff
     (card,) = hand.actions
-    assert card["kind"] == "mac" and card["details"]["app"] == name and "always asks" in card["details"]["why"] and card["details"]["picture"]
+    assert card["kind"] == "mac" and card["details"]["app"] == name and "always asks" in card["details"]["why"] and picture(control, card)
     with pytest.raises(WorkspaceError, match="decide about the card"):
         hand.mac_key("Escape")
 
@@ -422,24 +422,24 @@ def test_password_apps_need_a_card_and_get_no_text_and_no_picture(control, mac, 
     with pytest.raises(WorkspaceError, match="nothing is typed"):
         hand.mac_type("hunter2")
     hand.mac_key("Enter")
-    assert mac.done == [] and "picture" not in hand.actions[0]["details"]
+    assert mac.done == [] and not picture(control, hand.actions[0])
 
 
-@pytest.mark.parametrize("app", [AGENT, App(33, "CoreServicesUIAgent", "com.apple.coreservices.uiagent"), App(34, "x", "com.apple.CoreServicesUIAgent")])
+@pytest.mark.parametrize("app", [AGENT, App(33, "CoreServicesUIAgent", "com.apple.coreservices.uiagent"), App(34, "x", "com.apple.CoreServicesUIAgent"), App(35, "x", "com.apple.accessibility.universalAccessAuthWarn")])
 def test_dialogs_of_macos(control, mac, hand, app):
     mac.shown.insert(0, Window(app, "", (0, 0, 9, 9), 1000))
     with pytest.raises(WorkspaceError, match="nothing is typed"):
         hand.mac_type("hunter2")
     hand.mac_key("Enter")
-    assert mac.done == [] and "dialog" in hand.actions[0]["details"]["why"] and "picture" not in hand.actions[0]["details"]
+    assert mac.done == [] and "dialog" in hand.actions[0]["details"]["why"] and not picture(control, hand.actions[0])
 
 
-def test_secure_input_makes_a_card_for_a_click_and_refuses_text(hand, mac):
+def test_secure_input_makes_a_card_for_a_click_and_refuses_text(control, hand, mac):
     mac.secure = True
     with pytest.raises(WorkspaceError, match="nothing is typed"):
         hand.mac_type("hunter2")
     hand.mac_click(50, 50)
-    assert mac.done == [] and "password" in hand.actions[0]["details"]["why"] and "picture" not in hand.actions[0]["details"]
+    assert mac.done == [] and "password" in hand.actions[0]["details"]["why"] and not picture(control, hand.actions[0])
 
 
 @pytest.mark.parametrize("app, labels, act, asks", [
@@ -447,6 +447,7 @@ def test_secure_input_makes_a_card_for_a_click_and_refuses_text(hand, mac):
     (NOTES, ["Bold"], lambda h: h.mac_click(50, 60), False), (NOTES, ["Send"], lambda h: h.mac_scroll(50, 60, "up"), False),
     (NOTES, [], lambda h: h.mac_key("Cmd+Q"), True), (NOTES, [], lambda h: h.mac_key("cmd+return"), True), (NOTES, [], lambda h: h.mac_key("Cmd+Z"), False), (NOTES, [], lambda h: h.mac_key("Cmd+Backspace"), False),
     (FINDER, [], lambda h: h.mac_key("Cmd+Backspace"), True), (FINDER, ["report.pdf"], lambda h: h.mac_drag(50, 60, 90, 90), True), (FINDER, ["Move to Trash"], lambda h: h.mac_click(50, 60), True), (FINDER, ["Empty Trash"], lambda h: h.mac_click(50, 60), True),
+    (NOTES, ["Force Quit\u2026"], lambda h: h.mac_click(50, 60), True), (FINDER, ["setup.command"], lambda h: h.mac_double_click(50, 60), True), (FINDER, ["report.pdf"], lambda h: h.mac_double_click(50, 60), False), (FINDER, ["setup.command"], lambda h: h.mac_key("Cmd+Down"), True),
     (FINDER, [], lambda h: h.mac_click(50, 60), True), (FINDER, ["Documents"], lambda h: h.mac_click(50, 60), False), (FINDER, [], lambda h: h.mac_key("Down"), False), (DOCK, ["Trash"], lambda h: h.mac_drag(50, 60, 90, 90), True),
 ])  # fmt: skip
 def test_what_sends_deletes_or_closes(control, mac, app, labels, act, asks):
@@ -454,6 +455,38 @@ def test_what_sends_deletes_or_closes(control, mac, app, labels, act, asks):
     hand = fresh(control)
     act(hand)
     assert bool(hand.actions) is asks and bool(mac.done) is not asks
+
+
+SPOTLIGHT = App(17, "Spotlight", "com.apple.Spotlight")
+
+
+@pytest.mark.parametrize("focus, act, asks", [
+    (Element(CHROME, ("Delete account",), role="AXButton"), lambda h: h.mac_key("Enter"), True), (Element(CHROME, ("Send",), role="AXButton"), lambda h: h.mac_key("Space"), True), (Element(CHROME, ("Send",), role="AXButton"), lambda h: h.mac_key("Shift+Enter"), True),
+    (Element(CHROME, (), role="AXButton"), lambda h: h.mac_key("Enter"), True), (Element(NOTES, ("Name",), default="Delete"), lambda h: h.mac_key("Enter"), True), (Element(NOTES, ("Name",), default="Delete"), lambda h: h.mac_type("a\n"), True), (Element(NOTES, ("Name",), default="Delete"), lambda h: h.mac_type("a"), False),
+    (Element(CHROME, ("Type a message",)), lambda h: h.mac_type("hi\n"), True), (Element(CHROME, ("Type a message",)), lambda h: h.mac_key("Space"), False), (Element(CHROME, ("Search",)), lambda h: h.mac_key("Enter"), False), (Element(CHROME, ("Send",)), lambda h: h.mac_key("Cmd+Space"), False),
+    (Element(App(18, "Mitteilungen", "com.apple.notificationcenterui")), lambda h: h.mac_type("ok\n"), True), (Element(SPOTLIGHT), lambda h: h.mac_type("Freeform"), False), (Element(SPOTLIGHT), lambda h: h.mac_key("Enter"), False), (Element(SPOTLIGHT), lambda h: h.mac_type("send message"), True),
+    (Element(SPOTLIGHT), lambda h: h.mac_key("Tab"), True), (Element(SPOTLIGHT), lambda h: h.mac_type("setup.command"), True), (Element(App(19, "PyCharm", "com.jetbrains.pycharm")), lambda h: h.mac_type("ls"), True),
+])  # fmt: skip
+def test_keys_that_press_a_button_or_send(control, mac, focus, act, asks):
+    mac.focused = focus
+    hand = fresh(control)
+    act(hand)
+    assert bool(hand.actions) is asks and bool(mac.done) is not asks
+
+
+def test_the_finders_menus_ask_in_every_language(control, mac):
+    shows(mac, FINDER)
+    mac.element = Element(FINDER, ("In den Papierkorb legen",), role="AXMenuItem")
+    hand = fresh(control)
+    hand.mac_click(50, 60)
+    assert hand.actions and mac.done == []
+
+
+def test_scrolling_ends_when_another_window_comes_up(hand, mac):
+    mac.on = lambda did: shows(mac, TERMINAL) if did[0] == "wheel" else None
+    with pytest.raises(WorkspaceError, match="came up"):
+        hand.mac_scroll(50, 50, "down")
+    assert len(mac.done) == 2
 
 
 def test_what_the_model_read_on_a_page_can_only_add_a_card(control, mac):
@@ -495,6 +528,33 @@ def test_it_never_uses_cortex_engines_own_window(control, mac, title):
     assert mac.done
 
 
+@pytest.mark.parametrize("how", ["behind a popup", "from accessibility", "its developer tools"])
+def test_its_own_window_is_known_in_other_ways_too(control, mac, how):
+    shows(mac, CHROME, "Cortex Engine - x")
+    if how == "behind a popup":
+        mac.shown.insert(0, Window(CHROME, "", WHOLE, 0))
+    elif how == "from accessibility":
+        mac.shown = [Window(CHROME, "", WHOLE, 0)]
+        mac.element, mac.focused = Element(CHROME, window="Cortex Engine - x"), Element(CHROME, window="Cortex Engine - x")
+    else:
+        mac.shown = [Window(CHROME, "DevTools - 127.0.0.1:8000/", WHOLE, 0)]
+    hand = fresh(control)
+    for act in (lambda: hand.mac_click(50, 60), lambda: hand.mac_key("Enter")):
+        with pytest.raises(WorkspaceError, match="Cortex Engine itself"):
+            act()
+    assert mac.done == []
+
+
+def test_another_window_of_the_same_browser_can_be_used(control, mac):
+    shows(mac, CHROME, "Excalidraw")
+    mac.shown.append(Window(CHROME, "Cortex Engine - x", WHOLE, 0))
+    mac.element, mac.focused = Element(CHROME, window="Excalidraw"), Element(CHROME, window="Excalidraw")
+    hand = fresh(control)
+    hand.mac_drag(50, 60, 90, 90)
+    hand.mac_key("r")
+    assert hand.actions == [] and mac.done
+
+
 # -- the card and what it does -----------------------------------------------------------------------------
 
 
@@ -504,6 +564,12 @@ def ask(control, mac, app=TERMINAL, act=lambda h: h.mac_click(150, 100)):
     act(hand)
     mac.done.clear()
     return hand.actions[0]["details"]
+
+
+def picture(control, card):
+    """What the page gets. It is only in memory."""
+    assert "picture" not in card["details"]
+    return control.asked[card["details"]["asked"]]["picture"]
 
 
 def test_an_approved_click_is_done_once(control, mac):
@@ -551,6 +617,40 @@ def test_an_approval_is_only_for_what_the_card_showed(control, mac, change):
     assert mac.done == []
 
 
+@pytest.mark.parametrize("change", ["title", "pixels"])
+@pytest.mark.parametrize("act", [lambda h: h.mac_type("rm -rf build"), lambda h: h.mac_key("Enter")])
+def test_text_and_keys_go_only_to_the_window_on_the_card(control, mac, act, change):
+    details = ask(control, mac, act=act)
+    if change == "title":
+        mac.shown = [Window(TERMINAL, "ssh prod-server", WHOLE, 0), *mac.shown]
+    else:
+        mac.pixels = b"\xff" + mac.pixels[1:]
+    with pytest.raises(NotDone, match="has changed"):
+        mc.do_approved(control, 1, details)
+    assert mac.done == []
+
+
+def test_the_card_for_a_key_shows_only_its_window(control, mac):
+    mac_window = (40, 30, 140, 110)
+    shows(mac, TERMINAL)
+    mac.shown = [Window(TERMINAL, "", mac_window, 0), Window(NOTES, "", WHOLE, 0)]
+    hand = fresh(control)
+    hand.mac_key("Enter")
+    assert pixels_of(picture(control, hand.actions[0]))[:2] == (100, 80)
+
+
+def test_a_card_can_be_tried_again_until_something_was_done(control, mac):
+    details = ask(control, mac)
+    with control.work(StopSignal()), pytest.raises(mc.Busy):
+        mc.do_approved(control, 1, details)
+    before, mac.pixels = mac.pixels, bytes(len(mac.pixels) - 1) + b"\1"
+    mac.pixels = b"\xff" * len(before)
+    with pytest.raises(NotDone):
+        mc.do_approved(control, 1, details)
+    mac.pixels = before
+    assert mc.do_approved(control, 1, details)["go_on"] and details["asked"] not in control.asked
+
+
 def test_an_app_that_does_not_come_back(control, mac):
     details = ask(control, mac)
     mac.focused, mac.bring_to_front = Element(CHROME), lambda pid: None
@@ -574,10 +674,10 @@ def pixels_of(data):
 
 
 def test_the_card_shows_a_red_cross_at_the_place(control, mac):
-    width, height, red = pixels_of(ask(control, mac)["picture"])
+    width, height, red = pixels_of(picture(control, {"details": ask(control, mac)}))
     left, top, *_ = mc.card_box({"x": 150, "y": 100}, SIZE)
     assert (width, height) == (300, 160) and {round((min(p[k] for p in red) + max(p[k] for p in red)) / 2) for k in (0, 1)} == {150 - left, 100 - top}
-    *_, both = pixels_of(ask(control, mac, act=lambda h: h.mac_drag(60, 60, 240, 140))["picture"])
+    *_, both = pixels_of(picture(control, {"details": ask(control, mac, act=lambda h: h.mac_drag(60, 60, 240, 140))}))
     left, top, *_ = mc.card_box({"x": 60, "y": 60, "x2": 240, "y2": 140}, SIZE)
     assert {(60 - left - 12, 60 - top), (240 - left - 10, 140 - top - 10)} <= both
 
@@ -657,13 +757,23 @@ def test_the_events_for_the_mouse_and_the_keyboard(quartz):
 
 
 @pytest.mark.parametrize("screen, hands, words", [(True, True, []), (False, True, ["Screen Recording"]), (True, False, ["Accessibility"]), (False, False, ["Screen Recording", "Accessibility"])])
-def test_permissions(quartz, screen, hands, words):
+def test_permissions(quartz, monkeypatch, screen, hands, words):
+    monkeypatch.setattr(MacNative, "windows", lambda self: [])
     quartz.screen, quartz.ax.trusted = screen, hands
     problem = MacNative().problem()
     assert all(word in problem and "System Settings > Privacy & Security" in problem for word in words) if words else problem is None
     assert quartz.calls == [], "macOS shows its questions only when the user switches it on"
     MacNative().problem(ask=True)
     assert len(quartz.calls) == len(words)
+
+
+@pytest.mark.parametrize("errors, works", [([0], True), ([-25211, 0], True), ([-25211, -25211], False), ([], True)])
+def test_macos_says_trusted_and_still_refuses(quartz, monkeypatch, errors, works):
+    monkeypatch.setattr(MacNative, "windows", lambda self: [Window(App(pid, "x", ""), "", WHOLE, 0) for pid in range(len(errors))])
+    quartz.ax.AXUIElementCreateApplication = lambda pid: pid
+    quartz.ax.AXUIElementCopyAttributeValue = lambda pid, name, out: (errors[pid], None)
+    problem = MacNative().problem()
+    assert problem is None if works else "Accessibility" in problem and "start Cortex Engine again" in problem
 
 
 def test_without_the_packages_and_on_other_systems(quartz, monkeypatch):
@@ -730,7 +840,10 @@ def app_mac(monkeypatch, mac):
 
 
 def on(local, owner):  # noqa: F811
-    assert local.post(URL, json={"on": True}, headers=owner.headers).json()["on"] is True
+    """The key that only the page gets that switched it on."""
+    answer = local.post(URL, json={"on": True}, headers=owner.headers).json()
+    assert answer["on"] is True and len(answer["key"]) == 32
+    return {"mac_key": answer["key"]}
 
 
 @pytest.mark.parametrize("method, path, body", [("GET", URL, None), ("POST", URL, {"on": True}), ("POST", URL, {"on": False}), ("POST", URL, {}), ("POST", "/browser-actions/1/approve", {}), ("POST", "/browser-runs/x/stop", None)])
@@ -770,7 +883,7 @@ def test_a_message_needs_the_switch(local, owner, app_mac, monkeypatch):  # noqa
 
 
 def test_from_the_message_to_the_approved_click(local, owner, app_mac, mac, monkeypatch, caplog):  # noqa: F811
-    on(local, owner)
+    key = on(local, owner)
     shows(mac, TERMINAL, "secret title")
     script(monkeypatch, [call("mac_look")], [call("mac_click", x=150, y=100)], "Please approve it.")
     monkeypatch.setattr(api.llm, "look", lambda *a: {"answer": "A secret prompt.", "items": []}, raising=False)
@@ -779,11 +892,27 @@ def test_from_the_message_to_the_approved_click(local, owner, app_mac, mac, monk
         (card,) = done["agent"]["browser_actions"]
         assert mac.done == [] and card["kind"] == "mac" and card["details"]["app"] == "Terminal" and card["details"]["picture"] and "asked" not in card["details"]
         path = f"/browser-actions/{card['id']}/approve"
-        assert local.post(path, json={}, headers=User(local).headers).status_code == 404 and mac.done == []
-        answer = local.post(path, json={}, headers=owner.headers).json()
-    assert answer["status"] == "done" and [d[0] for d in mac.done] == ["move", "down", "up"] and local.post(path, json={}, headers=owner.headers).status_code == 409
+        with api.storage._connect() as conn:
+            (row,) = conn.execute("SELECT details FROM local_browser_actions WHERE id = ?", (card["id"],)).fetchall()
+        assert card["details"]["valid"] and card["details"]["picture"][:40] not in row[0] and "picture" not in row[0], "it is only in memory"
+        assert local.post(path, json=key, headers=User(local).headers).status_code == 404 and mac.done == []
+        for wrong in ({}, {"mac_key": "0" * 32}, {"mac_key": "\u00fc"}):
+            assert local.post(path, json=wrong, headers=owner.headers).status_code == 409 and mac.done == []
+        assert local.post(URL, json={"on": True}, headers=owner.headers).json()["key"] == "" and "key" not in local.get(URL, headers=owner.headers).json()
+        answer = local.post(path, json=key, headers=owner.headers).json()
+    assert answer["status"] == "done" and [d[0] for d in mac.done] == ["move", "down", "up"] and not app_mac.asked and local.post(path, json=key, headers=owner.headers).status_code == 409
     assert "secret" not in caplog.text and card["details"]["picture"][:40] not in caplog.text
     assert done["conversation_id"] in str(done) and api._web_answers(done["conversation_id"]) and not api._web_answers(done["conversation_id"], api._WEB_TOOLS)
+
+
+def test_a_rejected_card_loses_its_picture(local, owner, app_mac, mac, monkeypatch):  # noqa: F811
+    on(local, owner)
+    shows(mac, TERMINAL)
+    script(monkeypatch, [call("mac_look")], [call("mac_key", key="Enter")], "Please approve it.")
+    monkeypatch.setattr(api.llm, "look", lambda *a: {"answer": "", "items": []}, raising=False)
+    (card,) = chat(local, owner, message="Press Enter", mac=True)[-1][1]["agent"]["browser_actions"]
+    assert app_mac.asked and local.post(f"/browser-actions/{card['id']}/reject", headers=owner.headers).json()["details"]["picture"] == ""
+    assert not app_mac.asked and mac.done == []
 
 
 def test_full_autonomy_changes_nothing(control, mac):
@@ -816,7 +945,7 @@ def test_while_it_works_the_page_can_only_stop_it(local, owner, app_mac, mac):  
         assert local.get(URL, headers=owner.headers).json() == {"on": True, "why": "", "working": True}
         assert local.post("/browser-runs/x/stop", headers=owner.headers).status_code == 404
         assert local.post(URL, json={"on": False}, headers=owner.headers).json()["on"] is False
-        assert signal.is_set()
+        assert signal.is_set() and not app_mac.busy()
     assert local.post("/browser-actions/1/approve", json={}, headers=owner.headers).status_code == 404
 
 
@@ -870,6 +999,36 @@ def test_the_switch_on_the_page(web, app_mac, mac):
 
 
 @needs_node
+def test_closing_the_page_in_the_middle_ends_the_turn(web, server, app_mac, mac, monkeypatch):  # noqa: F811
+    """With a real server and a real connection: the test client can't hang up."""
+    import httpx
+
+    user = api.storage.get_user_by_email(web.email)
+    headers = {"Authorization": f"Bearer {api.storage.create_session(int(user['id']))}"}
+    assert app_mac.switch_on(int(user["id"])) is None
+    script(monkeypatch, [call("mac_look")], [call("mac_type", text="x" * 2000)], "never")
+    monkeypatch.setattr(api.llm, "look", lambda *a: {"answer": "", "items": []}, raising=False)
+    with httpx.Client(base_url=server, headers=headers, timeout=10) as http:
+        with http.stream("POST", "/chat/stream", json={"message": "Type it", "mac": True}) as answer:
+            assert answer.status_code == 200, answer.read()
+            until(lambda: len(mac.done) > 2, 10)
+            assert app_mac.busy()
+        until(lambda: not app_mac.busy())
+        done = len(mac.done)
+        assert done < 150 and app_mac._on_for and not api._agent_runs and not api._browser_runs
+        time.sleep(0.2)
+        assert len(mac.done) == done and http.post("/browser-actions/1/approve", json={}).status_code == 404, "nothing goes on, and the page is not locked"
+
+
+@needs_node
+def test_the_page_keeps_the_key_for_its_cards(web, app_mac):
+    web.run("switchMacControl(true)")
+    assert web.run("macKey") == app_mac.key != ""
+    web.run("switchMacControl(false)")
+    assert web.run("macKey") == ""
+
+
+@needs_node
 def test_a_problem_is_shown(web, app_mac, mac):
     mac.trouble = "macOS has not allowed this yet: Accessibility"
     web.run(f"{BUTTON}.click()")
@@ -908,14 +1067,14 @@ def test_only_messages_sent_while_it_is_on_ask_for_it(web):
 @needs_node
 @pytest.mark.parametrize("details, words", [
     ({"how": "click", "label": "Send \u202e<b>", "picture": "UElD"}, ["Click here on your Mac?", "App: Mail", "There is: Send", "Why you are asked: Mail always asks first.", "Click it"]), ({"how": "type", "text": "Dear all"}, ["Type this on your Mac?", "Dear all", "no picture", "Type it"]),
-    ({"how": "key", "key": "Cmd+Q", "picture": "UElD"}, ["Press this", "Key: Cmd+Q", "Press it"]), ({"how": "drag", "label": "a", "to": "Trash", "picture": "UElD"}, ["From: a", "To: Trash", "Drag it"]), ({"how": "scroll", "direction": "up", "picture": "UElD"}, ["Direction: up", "Scroll"]), ({"how": "right", "picture": "UElD"}, ["Right-click here", "Click it"]),
+    ({"how": "key", "key": "Cmd+Q", "picture": "UElD"}, ["Press this", "Key: Cmd+Q", "Press it"]), ({"how": "key", "key": "Enter", "valid": False, "picture": ""}, ["no longer valid"]), ({"how": "drag", "label": "a", "to": "Trash", "picture": "UElD"}, ["From: a", "To: Trash", "Drag it"]), ({"how": "scroll", "direction": "up", "picture": "UElD"}, ["Direction: up", "Scroll"]), ({"how": "right", "picture": "UElD"}, ["Right-click here", "Click it"]),
 ])  # fmt: skip
 def test_the_card_on_the_page(web, details, words):
     import json
 
-    action = {"id": 5, "conversation_id": "c", "kind": "mac", "status": "pending", "result": None, "details": {"host": "", "app": "Mail", "why": "Mail always asks first.", **details}}
+    action = {"id": 5, "conversation_id": "c", "kind": "mac", "status": "pending", "result": None, "details": {"host": "", "app": "Mail", "why": "Mail always asks first.", "valid": True, **details}}
     web.run(f"(globalThis.card = renderBrowserCard({json.dumps(action)}), 1)")
     text = web.run("card.textContent")
     assert [word for word in words if word not in text] == [], text
     assert "\u202e" not in text and "Desktop panel" not in text
-    assert web.run("card.querySelectorAll('*').filter(e => e.tag === 'img').map(e => e.src)") == (["data:image/png;base64,UElD"] if "picture" in details else [])
+    assert web.run("card.querySelectorAll('*').filter(e => e.tag === 'img').map(e => e.src)") == (["data:image/png;base64,UElD"] if details.get("picture") else [])

@@ -39,22 +39,25 @@ SECURE = "A password field is active on this Mac, so no picture of the screen is
 # By the app's identifier, which its name in another language does not change. The names are for apps that have none.
 _ASKS = {
     "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "co.zeit.hyper",  # commands
-    "com.microsoft.vscode", "com.todesktop.230313mzl4w4u92", "com.apple.dt.xcode", "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",  # these can run commands too
+    "com.microsoft.vscode", "com.todesktop.230313mzl4w4u92", "com.apple.dt.xcode", "com.microsoft.vscodeinsiders", "com.vscodium", "dev.zed.zed", "com.exafunction.windsurf", "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",  # these can run commands too
     "com.apple.systempreferences", "com.apple.activitymonitor", "com.apple.diskutility", "com.apple.migrateassistant", "com.apple.installer",
     "com.apple.mail", "com.apple.mobilesms", "com.microsoft.outlook", "com.readdle.smartemail-mac", "com.tinyspeck.slackmacgap", "com.hnc.discord", "net.whatsapp.whatsapp", "ru.keepcoder.telegram", "org.telegram.desktop",
-    "org.whispersystems.signal-desktop", "com.microsoft.teams2", "com.microsoft.teams", "com.apple.facetime",  # these send something to other people
+    "org.whispersystems.signal-desktop", "com.microsoft.teams2", "com.microsoft.teams", "com.apple.facetime", "com.apple.notificationcenterui",  # these send something to other people
 }  # fmt: skip
 _PRIVATE = {"com.apple.keychainaccess", "com.apple.passwords", "com.1password.1password", "com.agilebits.onepassword7", "com.agilebits.onepassword-osx", "com.bitwarden.desktop", "com.lastpass.lastpassmacdesktop", "com.dashlane.dashlanephonefinal", "org.keepassxc.keepassxc"}
-_DIALOGS = {"com.apple.securityagent", "com.apple.coreservicesuiagent", "com.apple.localauthentication.uiagent", "com.apple.authkituiservice", "com.apple.universalaccessauthwarn"}
-_ASKS_NAMES = {"terminal", "iterm2", "iterm", "warp", "system settings", "system preferences", "mail", "messages", "activity monitor", "disk utility", "script editor", "cursor", "installer"}
+_DIALOGS = {"com.apple.securityagent", "com.apple.coreservicesuiagent", "com.apple.localauthentication.uiagent", "com.apple.authkituiservice", "com.apple.accessibility.universalaccessauthwarn"}
+_ASKS_NAMES = {"terminal", "iterm2", "iterm", "warp", "system settings", "system preferences", "mail", "messages", "activity monitor", "disk utility", "script editor", "cursor", "installer", "notification center"}
 _PRIVATE_NAMES = {"keychain access", "passwords", "1password", "1password 7", "bitwarden", "lastpass", "dashlane", "keepassxc"}
 _DIALOG_NAMES = {"securityagent", "coreservicesuiagent", "coreautha", "universalaccessauthwarn"}
 _ACTS = re.compile(
     r"\b(?:send|submit|post|publish|tweet|delete|remove|erase|discard|empty (?:the )?(?:trash|bin)|move to (?:the )?(?:trash|bin)|pay|buy|purchase|order|check ?out|donate|transfer|subscribe|unsubscribe|deactivate|sign ?out|log ?out"
-    r"|shut ?down|restart|install|uninstall|allow|authorize|grant|reset|format|don.?t save)\b", re.IGNORECASE)  # fmt: skip
+    r"|shut ?down|restart|force quit|install|uninstall|allow|authorize|grant|reset|format|don.?t save)\b", re.IGNORECASE)  # fmt: skip
+_SENDS = re.compile(r"\b(?:message|reply|comment|chat|mail)\b", re.IGNORECASE)  # a field where Enter may send
+_RUNS = re.compile(r"\.(?:command|terminal|tool|sh|zsh|app|pkg|mpkg|dmg|workflow|scpt|applescript|action|shortcut|jar|py|mobileconfig|prefpane|inetloc|fileloc|webloc)\b", re.IGNORECASE)
+_TOOLS_WINDOW = re.compile(r"^(?:DevTools|Developer Tools|Web Inspector)\b.*(?:127\.0\.0\.1|localhost|\[::1\]|Cortex Engine)", re.IGNORECASE)
 # Wherever they are pressed. Those of the Finder are about files.
 _KEYS_ASK = {"Cmd+Q", "Cmd+Option+Escape", "Cmd+Shift+Q", "Cmd+Option+Shift+Q", "Cmd+Ctrl+Q", "Cmd+Option+Shift+Escape", "Cmd+Enter", "Cmd+Shift+Enter", "Ctrl+Enter", "Cmd+Shift+D"}
-_FINDER_KEYS = {"Cmd+Backspace", "Cmd+Option+Backspace", "Cmd+Shift+Backspace", "Cmd+Option+Shift+Backspace", "Cmd+Delete", "Cmd+Option+V", "Cmd+V", "Cmd+X"}
+_FINDER_KEYS = {"Cmd+Backspace", "Cmd+Option+Backspace", "Cmd+Shift+Backspace", "Cmd+Option+Shift+Backspace", "Cmd+Delete", "Cmd+Option+V", "Cmd+V", "Cmd+X", "Cmd+O", "Cmd+Down", "Cmd+Shift+Down"}
 _LEAVES = re.compile(r"Cmd\+(?:Tab|Space|T|N|`|[1-9])|Cmd\+Shift\+N|Escape")  # what may be pressed in Cortex Engine's own window: it leads away from it
 
 PROMPT = """You are Cortex Engine. In this chat turn you can see and use the user's own Mac, because the user has switched Mac Control on.
@@ -139,6 +142,7 @@ class MacControl:
         self._why = ""  # why it is off, if the user has not switched it off
         self._start = ""  # another one each time it is switched on, so that older cards are void
         self._signals: set[StopSignal] = set()
+        self.key = ""  # only the page that switched it on has this, and it is needed to approve a card
         self._last = 0.0  # when it last used the mouse or the keyboard
         self.asked: OrderedDict[str, dict] = OrderedDict()  # what the pending cards showed. Only in memory
 
@@ -157,7 +161,7 @@ class MacControl:
         with self._lock:
             if self._on_for is not None:
                 return None if self._on_for == user_id else "Mac Control is in use by another account."
-            self._on_for, self._why, self._start = user_id, "", secrets.token_hex(8)
+            self._on_for, self._why, self._start, self.key = user_id, "", secrets.token_hex(8), secrets.token_hex(16)
             threading.Thread(target=self._watch, args=(self._start,), daemon=True).start()
         return None
 
@@ -166,9 +170,10 @@ class MacControl:
         with self._lock:
             if self._on_for is None:
                 return
-            self._on_for, self._why, self._start = None, why, ""
+            self._on_for, self._why, self._start, self.key = None, why, "", ""
             self.asked.clear()
             signals = list(self._signals)
+            self._signals.clear()  # each of them ends before its next movement, so nothing has to wait for them
         for signal in signals:
             signal.stop()
 
@@ -275,11 +280,12 @@ class Hands:
         finally:  # never leave the button down
             self.native.mouse("up", *at)
 
-    def scroll(self, x: int, y: int, direction: str) -> None:
+    def scroll(self, x: int, y: int, direction: str, still: Callable[[], None] = lambda: None) -> None:
         self._step()
         self.native.mouse("move", x, y)
         for _ in range(5):
             self._step(0.03)
+            still()
             self.native.wheel(3 if direction == "up" else -3)
 
     def key(self, held: tuple[str, ...], name: str) -> None:
@@ -423,17 +429,19 @@ class MacTurn:
     def _ask(self, request: dict, found: dict, why: str) -> tuple[str, str]:
         details = {"host": "", "how": request["how"], "app": _line(found["name"], 80), "label": _line(found["label"], 120), "to": _line(found["to"], 120), "why": why, **{key: request[key] for key in ("x", "y", "x2", "y2", "text", "key", "direction") if key in request}}
         part = None
+        picture = ""
         if not no_picture(self.native):
-            box = card_box(request, self._try(self.native.size))
+            box = card_box(request, self._try(self.native.size), found["box"])
             pixels = self._try(self.native.picture)
             if not no_picture(self.native):
                 width = self.native.size()[0]
                 part = crop(pixels, width, box)
                 places = _places(request)
-                details["picture"] = png(pixels, width, box, *places[:2], step=1 + (box[2] - box[0] > 800) + (box[2] - box[0] > 1200))
+                picture = png(pixels, width, box, *places[:2], step=1 + (box[2] - box[0] > 800) + (box[2] - box[0] > 1200))
         number = secrets.token_hex(8)
         details["asked"] = number
-        self.control.asked[number] = {"request": request, "found": found, "part": part, "start": self.start}
+        # The picture stays in memory and is never saved: it can show anything that is on this Mac.
+        self.control.asked[number] = {"request": request, "found": found, "part": part, "start": self.start, "picture": picture}
         while len(self.control.asked) > 20:
             self.control.asked.popitem(last=False)
         self.actions.append({"kind": "mac", "details": details})
@@ -476,6 +484,7 @@ def target(native: MacNative, request: dict) -> dict:
     """What an action would reach. apps: everything it could belong to, because a window can lie over another one."""
     windows, secure, focus = native.windows(), native.secure_input(), native.focus()
     apps: list[App | None] = [focus.app]
+    front = next((w for w in windows if w.layer == 0 and focus.app and w.app.pid == focus.app.pid), None)
     elements: list[Element] = []
     titles = []
     for x, y in _places(request):
@@ -483,14 +492,14 @@ def target(native: MacNative, request: dict) -> dict:
         elements.append(element)
         window = next((w for w in windows if w.layer == 0 and w.holds(x, y)), None)
         apps += [element.app, *([window.app] if window else [])]
-        if window and (element.app is None or element.app.pid == window.app.pid):
-            titles.append(window.title)
+        # Small windows without a title (a popup, the line with an address) can lie over the real one, so without a sure title all of them count.
+        titles += [element.window] if element.window else [w.title for w in windows if w.layer == 0 and w.holds(x, y) and (w is window or element.app is None or w.app.pid == element.app.pid)]
     if not elements:  # it goes to what has the focus
         elements = [focus]
-        titles = [next((w.title for w in windows if w.layer == 0 and focus.app and w.app.pid == focus.app.pid), "")]
+        titles = [focus.window] if focus.window else [w.title for w in windows if w.layer == 0 and focus.app and w.app.pid == focus.app.pid]
     shown = elements[0].app or (apps[2] if len(apps) > 2 else None) or focus.app
     return {
-        "windows": windows, "front": focus.app, "apps": apps, "elements": elements, "titles": titles, "name": shown.name if shown else "an unknown app",
+        "windows": windows, "front": focus.app, "apps": apps, "elements": elements, "titles": titles, "box": front.box if front else None, "name": shown.name if shown else "an unknown app",
         "secure": secure or focus.secure or any(element.secure for element in elements),
         "dialog": any(_is(window.app, _DIALOGS, _DIALOG_NAMES) for window in windows) or any(_is(app, _DIALOGS, _DIALOG_NAMES) for app in apps),
         "label": " / ".join(elements[0].labels[:2]), "to": " / ".join(elements[1].labels[:2]) if len(elements) > 1 else "",
@@ -499,7 +508,7 @@ def target(native: MacNative, request: dict) -> dict:
 
 def never(request: dict, found: dict) -> str | None:
     """What is not done with a card either."""
-    if any(title.startswith(OWN_WINDOW) for title in found["titles"]) and not (request["how"] == "key" and _LEAVES.fullmatch(request["key"])):
+    if any(title.startswith(OWN_WINDOW) or _TOOLS_WINDOW.search(title) for title in found["titles"]) and not (request["how"] == "key" and _LEAVES.fullmatch(request["key"])):
         return "This is the window of Cortex Engine itself, which only the user may use. Switch to another app or window first, for example with Cmd+Tab or Cmd+Space, and look again."
     if request["how"] == "type" and (found["secure"] or found["dialog"] or any(_is(app, _PRIVATE, _PRIVATE_NAMES) for app in found["apps"])):
         return SECURE
@@ -510,7 +519,7 @@ def risks(request: dict, found: dict) -> str:
     """Why the user has to approve this first, or "" if it is done at once."""
     how, apps = request["how"], found["apps"]
     for app in apps:
-        if _is(app, _ASKS | _PRIVATE, _ASKS_NAMES | _PRIVATE_NAMES):
+        if _is(app, _ASKS | _PRIVATE, _ASKS_NAMES | _PRIVATE_NAMES) or app is not None and app.bundle.lower().startswith("com.jetbrains."):
             return f"{_line(app.name, 60)} always asks first."
     if found["dialog"]:
         return "macOS shows a dialog about a password or a permission."
@@ -522,11 +531,23 @@ def risks(request: dict, found: dict) -> str:
         return f"This can send, change or delete something: {_line(word, 60)}"
     if how == "key" and request["key"] in _KEYS_ASK:
         return "This combination can close, send or log out."
+    focus = found["elements"][0]
+    spotlight = any(app is not None and app.bundle.lower() == "com.apple.spotlight" for app in apps)
+    presses = how == "type" and "\n" in request["text"] or how == "key" and re.fullmatch(r"(?:(?:Ctrl|Option|Shift)\+)*(?:Enter|Space)", request["key"])
+    if presses:
+        if word := next((label for label in (*focus.labels, focus.default) if _ACTS.search(label) or _SENDS.search(label) and not request.get("key", "").endswith("Space")), None):
+            return f"Enter or Space can send, change or delete something here: {_line(word, 60)}"
+        if focus.role == "AXButton" and not focus.labels:
+            return "It is not clear which button this presses."
+    if spotlight and (how == "key" and request["key"] == "Tab" or how == "type" and (_ACTS.search(request["text"]) or _SENDS.search(request["text"]) or _RUNS.search(request["text"]))):
+        return "Spotlight can send or run something with this."
     if any(_finder(app) for app in apps):
         if how == "drag" or how == "key" and request["key"] in _FINDER_KEYS:
             return "This can move or delete files in the Finder."
-        if how in ("click", "double") and not found["label"]:
-            return "It is not clear what this does in the Finder."
+        if how in ("click", "double") and (not found["label"] or focus.role == "AXMenuItem"):  # its menus can delete, and have another name in each language
+            return "This can open, move or delete files in the Finder."
+        if how == "double" and _RUNS.search(found["label"]):
+            return f"This can run a program: {_line(found['label'], 60)}"
     if how == "drag" and any(app is not None and app.bundle.lower() == "com.apple.dock" for app in apps):
         return "This drags something onto the Dock or the Trash."
     return ""
@@ -546,21 +567,24 @@ def act(hands: Hands, request: dict, found: dict) -> None:
     elif how == "drag":
         hands.drag(request["x"], request["y"], request["x2"], request["y2"], still)
     elif how == "scroll":
-        hands.scroll(request["x"], request["y"], request["direction"])
+        hands.scroll(request["x"], request["y"], request["direction"], still)
     elif how == "type":
         hands.type(request["text"], still)
     else:
+        still()
         hands.key(*read_key(request["key"])[1:])
 
 
 # -- the card ------------------------------------------------------------------------------------------
 
 
-def card_box(request: dict, size: tuple[int, int]) -> tuple[int, int, int, int]:
-    """The part of the screen that a card shows: around the places, or for a key and a text everything."""
+def card_box(request: dict, size: tuple[int, int], window: tuple[float, float, float, float] | None = None) -> tuple[int, int, int, int]:
+    """The part of the screen that a card shows: around the places, or for a key and a text the window they go to."""
     places = _places(request)
     if not places:
-        return 0, 0, *size
+        left, top, right, bottom = (round(n) for n in window or (0, 0, *size))
+        box = max(0, left), max(0, top), min(size[0], right), min(size[1], bottom)
+        return box if box[0] < box[2] and box[1] < box[3] else (0, 0, *size)
     wide, high = (170, 80) if len(places) == 1 else (80, 60)
     return max(0, min(x for x, _ in places) - wide), max(0, min(y for _, y in places) - high), min(size[0], max(x for x, _ in places) + wide), min(size[1], max(y for _, y in places) + high)
 
@@ -574,7 +598,7 @@ def do_approved(control: MacControl, user_id: int, details: dict) -> dict:
     """What a card showed, once, if it is all still as it was. {summary, go_on}"""
     if not control.is_on(user_id):
         raise NotDone(OFF)
-    asked = control.asked.pop(details.get("asked") or "", None)
+    asked = control.asked.get(details.get("asked") or "")
     if not asked or asked["start"] != control.start:
         raise NotDone("This card is no longer valid. Ask Cortex to do it again.")
     signal, native, request, before = StopSignal(), control.native, asked["request"], asked["found"]
@@ -585,11 +609,13 @@ def do_approved(control: MacControl, user_id: int, details: dict) -> dict:
             try:
                 _back_to(native, before, signal)  # the user's click on the card brought the browser to the front
                 now = target(native, request)
-                same = lambda found: [[app and app.pid for app in found["apps"]], found["label"], found["to"], found["secure"], found["dialog"]]  # noqa: E731
+                same = lambda found: [[app and app.pid for app in found["apps"]], found["titles"], found["label"], found["to"], found["secure"], found["dialog"]]  # noqa: E731
                 if same(now) != same(before) or never(request, now):
                     raise NotDone("The screen has changed since the card was made, so nothing was done. Ask Cortex to look again.")
-                if asked["part"] is not None and "x" in request:
-                    _looks_the_same(native, request, asked["part"], signal)
+                if asked["part"] is not None:
+                    _looks_the_same(native, card_box(request, native.size(), before["box"]), asked["part"], signal)
+                if control.asked.pop(details["asked"], None) is None:  # once
+                    raise NotDone("This card is no longer valid. Ask Cortex to do it again.")
                 began = True
                 act(hands, request, now)
             except MacError as exc:
@@ -617,12 +643,12 @@ def _back_to(native: MacNative, before: dict, signal: StopSignal) -> None:
     raise NotDone(f"{_line(front.name, 60)} could not be brought to the front, so nothing was done.")
 
 
-def _looks_the_same(native: MacNative, request: dict, part: bytes, signal: StopSignal) -> None:
-    size = native.size()
-    for _ in range(6):  # a cursor in a field for text blinks
+def _looks_the_same(native: MacNative, box: tuple[int, int, int, int], part: bytes, signal: StopSignal) -> None:
+    width = native.size()[0]
+    for _ in range(10):  # a cursor in a field for text blinks
         if why := no_picture(native):
             raise NotDone(why)
-        if crop(native.picture(), size[0], card_box(request, size)) == part:
+        if crop(native.picture(), width, box) == part:
             return
         signal.wait(0.15)
     raise NotDone("The screen has changed there since the card was made, so nothing was done. Ask Cortex to look again.")

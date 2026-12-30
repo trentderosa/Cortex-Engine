@@ -9,11 +9,12 @@ import ctypes
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 SETUP = "~/.venvs/cortex-engine/bin/python scripts/setup_mac_control.py"
 SCREEN_PANE, HANDS_PANE = ("System Settings > Privacy & Security > " + name for name in ("Screen & System Audio Recording", "Accessibility"))
+API_DISABLED = -25211  # kAXErrorAPIDisabled
 SHOTS = "/usr/sbin/screencapture"
 
 _LETTERS = "a0 s1 d2 f3 h4 g5 z6 x7 c8 v9 b11 q12 w13 e14 r15 y16 t17 o31 u32 i34 p35 l37 j38 k40 n45 m46"
@@ -55,6 +56,9 @@ class Element:
     app: App | None = None
     labels: tuple[str, ...] = field(default=())
     secure: bool = False  # a field for a password
+    role: str = ""  # of the button, link or menu item there
+    window: str = ""  # the title of its window
+    default: str = ""  # only for the focus: the button of its window that Enter presses
 
 
 class MacNative:
@@ -75,7 +79,8 @@ class MacNative:
         missing = []
         if not q.CGPreflightScreenCaptureAccess() and not (ask and q.CGRequestScreenCaptureAccess()):
             missing.append(f"Screen Recording ({SCREEN_PANE})")
-        if not ax.AXIsProcessTrusted() and not (ask and ax.AXIsProcessTrustedWithOptions({ax.kAXTrustedCheckOptionPrompt: True})):
+        trusted = ax.AXIsProcessTrusted() or (ask and ax.AXIsProcessTrustedWithOptions({ax.kAXTrustedCheckOptionPrompt: True}))
+        if not trusted or not self._answers():
             missing.append(f"Accessibility ({HANDS_PANE})")
         if not missing:
             return None
@@ -83,6 +88,14 @@ class MacNative:
             f"macOS has not allowed this yet: {' and '.join(missing)}. Switch it on there for the app that you start Cortex Engine from, for example Terminal, "
             "then quit that app, start Cortex Engine again, and switch Mac Control on."
         )
+
+    def _answers(self) -> bool:
+        """Whether accessibility really works. macOS can say that this process is trusted and still refuse everything, until the permission is given again or the app is restarted."""
+        import ApplicationServices as ax
+
+        pids = list(dict.fromkeys(window.app.pid for window in self.windows() if window.layer == 0))[:5]
+        errors = [ax.AXUIElementCopyAttributeValue(ax.AXUIElementCreateApplication(pid), "AXRole", None)[0] for pid in pids]
+        return not errors or any(error != API_DISABLED for error in errors)
 
     # -- looking -------------------------------------------------------------------------------
     def size(self) -> tuple[int, int]:
@@ -172,20 +185,36 @@ class MacNative:
 
         error, pid = ax.AXUIElementGetPid(element, None)
         app = None if error or not pid else self._app(int(pid))
-        labels, secure, now = [], False, element
+        labels, secure, now, kind = [], False, element, ""
         for step in range(4):  # what is hit can be the text inside a button
             if now is None:
                 break
             role = str(self._ask(now, "AXRole") or "")
             if step and role not in ("AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXCell", "AXGroup"):
                 break
+            kind = kind or (role if role in ("AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton") else "")
             secure = secure or str(self._ask(now, "AXSubrole") or "") == "AXSecureTextField"
             for name in ("AXTitle", "AXDescription", *(("AXValue",) if role == "AXStaticText" else ())):
                 value = self._ask(now, name)
                 if isinstance(value, str) and value.strip():
                     labels.append(" ".join(value.split())[:120])
             now = self._ask(now, "AXParent")
-        return Element(app, tuple(dict.fromkeys(labels)), secure)
+        window = self._ask(element, "AXWindow")
+        return Element(app, tuple(dict.fromkeys(labels)), secure, kind, self._title(window))
+
+    def _title(self, element: object, *names: str) -> str:
+        for name in names or ("AXTitle",):
+            value = self._ask(element, name) if element is not None else None
+            if isinstance(value, str) and value.strip():
+                return " ".join(value.split())[:200]
+        return ""
+
+    def _default_button(self, app: App | None) -> str:
+        import ApplicationServices as ax
+
+        window = self._ask(ax.AXUIElementCreateApplication(app.pid), "AXFocusedWindow") if app else None
+        button = self._ask(window, "AXDefaultButton") if window is not None else None
+        return self._title(button, "AXTitle", "AXDescription") if button is not None else ""
 
     def at(self, x: float, y: float) -> Element:
         import ApplicationServices as ax
@@ -200,13 +229,17 @@ class MacNative:
         whole = self._everything()
         element = self._ask(whole, "AXFocusedUIElement")
         if element is not None:
-            return self._describe(element)
+            found = self._describe(element)
+            return replace(found, default=self._default_button(found.app))
         app = self._ask(whole, "AXFocusedApplication")
         if app is None:
             front = next((window.app for window in self.windows() if window.layer == 0), None)
             return Element(front)
         error, pid = ax.AXUIElementGetPid(app, None)
-        return Element(None if error else self._app(int(pid)))
+        if error:
+            return Element()
+        known = self._app(int(pid))
+        return Element(known, window=self._title(self._ask(app, "AXFocusedWindow")), default=self._default_button(known))
 
     def bring_to_front(self, pid: int) -> None:
         import ApplicationServices as ax

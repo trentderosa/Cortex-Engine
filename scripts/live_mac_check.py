@@ -5,12 +5,13 @@ Usage: ~/.venvs/cortex-engine/bin/python scripts/live_mac_check.py
 import base64
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from gpt_project.core.mac_control import MacControl, MacTurn, no_picture, png  # noqa: E402
+from gpt_project.core.mac_control import MacControl, MacTurn, never, no_picture, png, risks, target  # noqa: E402
 from gpt_project.core.mac_native import MacNative  # noqa: E402
 
 failed = []
@@ -58,6 +59,15 @@ else:
     text, name = MacTurn(control).mac_frontmost_app()
     check("mac_frontmost_app", name != "unknown" and "UNTRUSTED" in text, name)
 if not problem:
+    front = native.focus()
+    check("what has the focus is known, with the title of its window", front.app and front.window)
+    under = native.at(x, y)
+    check("what lies under the mouse is known", under.app)
+    began = time.monotonic()
+    found = target(native, {"how": "click", "x": round(x), "y": round(y)})
+    check("a look before each action is quick", time.monotonic() - began < 0.5, f"{time.monotonic() - began:.2f} s")
+    own = never({"how": "key", "key": "Enter"}, target(native, {"how": "key", "key": "Enter"})) is not None
+    print("     in front is Cortex Engine's own window:", own, "| a click under the mouse would", "ask first" if risks({"how": "click", "x": 0, "y": 0}, found) else "happen at once")
     if why := no_picture(native):
         print("No picture now:", why)
     else:

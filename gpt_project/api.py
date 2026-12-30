@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import re
+import secrets
 import time
 import threading
 import uuid
@@ -22,7 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.responses import StreamingResponse
-from typing import Annotated, Generator, Literal
+from typing import Annotated, Callable, Generator, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlsplit
 
@@ -1187,7 +1188,7 @@ def _ask_mac_agent(
     except Busy as exc:
         raise LLMError(str(exc)) from exc
     finally:
-        signal.stop()  # also when the page is closed: nothing goes on without the user
+        signal.stop()
 
 
 def _users_now(chat_request: ChatRequest) -> datetime:
@@ -1276,6 +1277,22 @@ class _TurnStream(StreamingResponse):
             await asyncio.shield(closing)
 
 
+class _MacStream(_TurnStream):
+    """With Mac Control, closing the page also stops the step that is going on, and not only what comes after it."""
+
+    def __init__(self, events: Generator[str, None, None], stop: Callable[[], None]):
+        super().__init__(events, media_type="text/event-stream")
+        self._stop = stop
+
+    async def listen_for_disconnect(self, receive) -> None:
+        await super().listen_for_disconnect(receive)
+        self._stop()
+
+    async def __call__(self, scope, receive, send) -> None:
+        # With this version Starlette listens for the end of the connection. With a later one it only notices it when it sends something.
+        await super().__call__({**scope, "asgi": {**scope.get("asgi", {}), "spec_version": "2.3"}}, receive, send)
+
+
 _recovering = threading.Lock()
 
 
@@ -1328,7 +1345,9 @@ def _public_browser_action(action: dict) -> dict:
     details = action["details"]
     shown = {"host": details["host"]}
     if action["kind"] == "mac":
-        shown.update({key: details[key] for key in ("how", "app", "label", "x", "y", "x2", "y2", "to", "text", "key", "direction", "why", "picture") if key in details})
+        asked = mac_control.asked.get(details.get("asked") or "")
+        shown.update({key: details[key] for key in ("how", "app", "label", "x", "y", "x2", "y2", "to", "text", "key", "direction", "why") if key in details})
+        shown.update(valid=asked is not None, picture=asked["picture"] if asked else "")
     if action["kind"] == "click":
         shown.update(label=details["label"], href=details["href"][:300], seen=details["seen"] if details["seen"] != details["label"] else "")
     elif action["kind"] == "draft":
@@ -2236,9 +2255,11 @@ def switch_mac_control(body: SwitchMacControl, user: dict = Depends(_mac_user)) 
     """Only the user's click on the switch gets here. Off ends what is going on at once. The page also sends off when it opens."""
     if not body.on:
         mac_control.switch_off()
-    elif problem := mac_control.switch_on(int(user["id"])):
+        return mac_control.status(int(user["id"]))
+    was_on = mac_control.is_on(int(user["id"]))
+    if problem := mac_control.switch_on(int(user["id"])):
         raise HTTPException(status_code=409, detail=problem)
-    return mac_control.status(int(user["id"]))
+    return {**mac_control.status(int(user["id"])), "key": "" if was_on else mac_control.key}  # told once, so that no other page can approve the cards
 
 
 @app.get("/conversations/{conversation_id}", response_model=ConversationResponse)
@@ -2714,7 +2735,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         final_web_results = []
         final_used_web = False
         sent_content = False
-        agent = None
+        agent = events = None
         try:
             if browser:
                 _browser_runs[run_id] = int(user["id"])
@@ -2722,7 +2743,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 yield _sse_error(PROJECT_GONE, 404, False)
                 return
             yield f"event: meta\ndata: {json.dumps(meta)}\n\n"
-            for event_type, event_data in (_ask_mac_agent if mac else _ask_browser_agent)(
+            events = (_ask_mac_agent if mac else _ask_browser_agent)(
                 browser, conversation_id, history, sanitized_message, active_model, signal, effort, chat_request
             ) if browser else _ask_local_agent(
                 folder, conversation_id, workspace, history, memory_context, files.text, sanitized_message, active_model, signal, effort, pilot
@@ -2740,7 +2761,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
                 sources_only=sources_only,
                 project_instructions=workspace["instructions"] if workspace else None,
                 effort=effort,
-            ):
+            )
+            for event_type, event_data in events:
                 if event_type == "token":
                     sent_content = True
                     yield f"event: token\ndata: {json.dumps({'token': event_data})}\n\n"
@@ -2769,6 +2791,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             yield _sse_error(GENERIC_SERVER_ERROR, 503, sent_content)
             return
         finally:
+            if mac and events:
+                events.close()
             _agent_runs.pop(run_id, None)
             _browser_runs.pop(run_id, None)
         citations = find_citations(final_answer, files.passages)
@@ -2802,6 +2826,8 @@ def chat_stream(chat_request: ChatRequest, request: Request):
         if folder or browser:
             payload["agent"] = _agent_work(conversation_id)[turn[1]]
         yield f"event: done\ndata: {json.dumps(payload)}\n\n"
+    if mac:
+        return _MacStream(event_gen(), signal.stop)
     return _TurnStream(event_gen(), media_type="text/event-stream")
 
 
@@ -3619,6 +3645,7 @@ class ApproveBrowserAction(BaseModel):
     label: str = Field(default="", max_length=80)
     save: bool = False
     submit: bool = True
+    mac_key: str = Field(default="", max_length=100)  # for a card about this Mac: what only the page knows that switched Mac Control on
 
 
 _running_browser_actions: set[int] = set()  # only here, like _running_commands
@@ -3636,8 +3663,9 @@ def _own_browser_action(action_id: int, user: dict) -> dict:
 @app.post("/browser-actions/{action_id}/reject")
 def reject_browser_action(action_id: int, user: dict = Depends(_local_user)) -> dict:
     with _running_lock:
-        _own_browser_action(action_id, user)
+        action = _own_browser_action(action_id, user)
         _local_store().settle_browser_action(action_id, "rejected")
+        mac_control.asked.pop(action["details"].get("asked") or "", None)  # with its picture
     return _public_browser_action(_local_store().get_browser_action(int(user["id"]), action_id))
 
 
@@ -3649,6 +3677,8 @@ def approve_browser_action(action_id: int, body: ApproveBrowserAction, request: 
         _running_browser_actions.add(action_id)
     try:
         if action["kind"] == "mac":
+            if not mac_control.key or not secrets.compare_digest(body.mac_key.encode(), mac_control.key.encode()):
+                raise NotDone("Mac Control was switched off or on again since then. Ask Cortex to do it again.")
             result = do_approved(mac_control, int(user["id"]), action["details"])
         else:
             desktop = _desktop(request)
