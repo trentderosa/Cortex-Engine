@@ -165,6 +165,116 @@ def test_a_chat_that_does_not_open_leaves_the_next_message_where_it_was(either, 
     assert page.run("[conversationId, activeProjectId]") == [shown, None] and len(api.storage.get_messages(shown)) == 4
 
 
+OPEN = "historyListEl.querySelectorAll('.history-item-btn').find(b => b.html.includes('{}')).click()"
+
+
+def three_chats(page):  # noqa: F811
+    """Chats "Question 0" and "Question 1" in the list, and a third one on the screen."""
+    fill(page, 2)
+    page.send("On the screen")
+    chats = {c["preview"]: c["conversation_id"] for c in api.storage.list_conversations(user_id=user_id(page))}
+    return page.run("conversationId"), chats["Question 0"], chats["Question 1"]
+
+
+@pytest.mark.parametrize("trouble", ["500", "404"])
+def test_two_quick_clicks_where_the_second_chat_fails(either, trouble):
+    """The first chat never came on the screen, so the next message must not go there."""
+    page = either  # noqa: F811
+    shown, first, second = three_chats(page)
+    page.run(f"(network.delay = (url) => url.endsWith('{first}') ? 150 : 0, network.fail = (url) => url.endsWith('{second}') ? {trouble} : null, 0)")
+    page.run("void (globalThis.slow = " + OPEN.format("Question 0") + ")")
+    page.run(OPEN.format("Question 1"))
+    page.run("slow")
+    page.run("(network.delay = network.fail = null, 0)")
+    assert page.run("conversationId") == shown and "On the screen" in page.chat and "could not be opened" in page.chat
+    page.send("And then?")
+    assert [len(api.storage.get_messages(c)) for c in (shown, first, second)] == [4, 1, 1]
+
+
+def test_two_quick_clicks_open_the_second_chat(either):
+    page = either  # noqa: F811
+    shown, first, second = three_chats(page)
+    page.run(f"(network.delay = (url) => url.endsWith('{first}') ? 150 : 0, 0)")
+    page.run("void (globalThis.slow = " + OPEN.format("Question 0") + ")")
+    page.run(OPEN.format("Question 1"))
+    page.run("slow")
+    assert page.run("conversationId") == second and "Question 1" in page.chat and "Question 0" not in page.chat
+
+
+@pytest.mark.parametrize("then, stays", [("sendMessage('And then?').then(() => 0)", True), ("newChatEl.click()", False)])
+def test_who_goes_on_before_a_chat_has_loaded_is_not_moved(either, then, stays):
+    page = either  # noqa: F811
+    shown, first, _ = three_chats(page)
+    page.run(f"(network.delay = (url) => url.endsWith('{first}') ? 150 : 0, 0)")
+    page.run("void (globalThis.slow = " + OPEN.format("Question 0") + ")")
+    assert page.run("conversationId") == shown, "it is not on the screen yet"
+    page.run(then)
+    page.run("slow")
+    assert page.run("conversationId") == (shown if stays else None) and "Question 0" not in page.chat
+    assert [len(api.storage.get_messages(c)) for c in (shown, first)] == [4 if stays else 2, 1]
+
+
+def test_a_chat_clicked_during_an_answer_still_opens(either):
+    page = either  # noqa: F811
+    shown, first, _ = three_chats(page)
+    page.run(f"(network.delay = (url) => url.endsWith('{first}') ? 300 : 0, 0)")
+    page.run("void (globalThis.answer = sendMessage('And then?').then(() => 0))")
+    page.run("void (globalThis.slow = " + OPEN.format("Question 0") + ")")
+    page.run("answer")
+    page.run("slow")
+    assert page.run("conversationId") == first and "Question 0" in page.chat
+    assert [len(api.storage.get_messages(c)) for c in (shown, first)] == [4, 1]
+
+
+@pytest.mark.parametrize("on_screen", [False, True])
+def test_a_chat_deleted_while_it_loads_does_not_come_back(either, on_screen):
+    page = either  # noqa: F811
+    shown, first, _ = three_chats(page)
+    gone = shown if on_screen else first
+    page.run(f"(network.delay = (url, o) => url.endsWith('{gone}') && o?.method !== 'DELETE' ? 200 : 0, 0)")
+    page.run(f"void (globalThis.slow = loadConversation('{gone}', true))")
+    page.run(f"(async () => {{ await new Promise(r => setTimeout(r, 80)); await deleteConversation('{gone}'); }})()")  # the server has answered already
+    page.run("slow")
+    assert page.run("conversationId") == (None if on_screen else shown) and "Question 0" not in page.chat and "could not be opened" not in page.chat
+    assert page.run("localStorage.getItem(KEY)") == (None if on_screen else shown)
+
+
+def test_a_card_does_not_go_on_when_the_user_is_leaving(either):
+    page = either  # noqa: F811
+    shown, first, _ = three_chats(page)
+    page.run(f"(network.delay = (url) => url.endsWith('{first}') ? 150 : 0, 0)")
+    page.run("void (globalThis.slow = " + OPEN.format("Question 0") + ")")
+    page.run(f"continueAfter({{ conversation_id: '{shown}' }}, 'Approved. Continue if there is more to do.')")
+    page.run("slow")
+    assert page.run("conversationId") == first and len(api.storage.get_messages(shown)) == 2
+
+
+def test_a_chat_that_loads_when_the_session_ends_is_not_shown(either):
+    page = either  # noqa: F811
+    _, first, _ = three_chats(page)
+    page.run(f"(network.delay = (url) => url.endsWith('{first}') ? 150 : 0, 0)")
+    page.run("void (globalThis.slow = " + OPEN.format("Question 0") + ")")
+    page.run("endSession()")
+    page.run("slow")
+    assert "Question 0" not in page.chat and "session has ended" in page.chat
+
+
+def test_the_retry_line_of_projects_stays(either):
+    page = either  # noqa: F811
+    page.run("createProject('Launch')")
+    page.run("leaveProject()")
+    page.run("(projects = [], network.fail = (url) => url === '/workspaces' ? 500 : null)")
+    page.run("loadProjects()")
+    page.run("setMode('code')")
+    page.run("setMode('chat')")
+    page.run("leaveProject()")
+    assert "Could not load your projects" in page.run("workspaceListEl.textContent") and "No projects yet" not in page.run("workspaceListEl.innerHTML")
+    page.run("(network.fail = null, " + MORE + "[0].click())")
+    assert [name for name, _ in page.run(NAMES)] == ["Launch"]
+    page.run("(globalThis.confirm = () => true, deleteProject(projects[0]))")
+    assert "No projects yet" in page.run("workspaceListEl.innerHTML")
+
+
 def test_projects_that_do_not_load_are_not_called_missing(either):
     page = either  # noqa: F811
     page.run("createProject('Launch')")
@@ -238,6 +348,23 @@ def test_what_is_sent_is_what_the_switch_shows(agent_page):
     page.send()
     assert page.run("sent") is False
     page.run("(chosenMode = null, projects = projects.map(p => ({ ...p, local_folder: undefined })), renderMode())")  # nothing chosen, and its details did not load
+    page.send()
+    assert page.run("sent") is False
+
+
+@pytest.mark.parametrize("before, after", [("chat", "code"), ("code", "chat")])
+def test_a_switch_after_sending_is_for_the_next_message(agent_page, before, after):
+    """Files upload and models load before the message goes out. It keeps the mode in which it was sent."""
+    page = agent_page  # noqa: F811
+    page.run("(globalThis.real = apiFetch, apiFetch = (url, o) => { if (url === '/chat/stream') globalThis.sent = JSON.parse(o.body).code; return real(url, o); }, 0)")
+    page.run(f"(setMode('{before}'), modelsLoaded = false, globalThis.load = loadModels, loadModels = async () => {{ setMode('{after}'); await load(); }}, 0)")
+    page.send()
+    assert page.run("[sent, chosenMode]") == [before == "code", after]
+
+
+def test_the_hosted_page_never_asks_for_the_coding_agent(hosted):
+    page = hosted  # noqa: F811
+    page.run("(chosenMode = 'code', globalThis.real = apiFetch, apiFetch = (url, o) => { if (url === '/chat/stream') globalThis.sent = JSON.parse(o.body).code; return real(url, o); }, 0)")
     page.send()
     assert page.run("sent") is False
 

@@ -1195,6 +1195,7 @@
 
     let conversationId = localStorage.getItem(KEY) || null;
     let openChatProjectId; // project of the open chat: null = none, undefined = no chat open or not known yet
+    let openingChat = null; // the chat that was clicked and is still loading. Until it is here, conversationId is the one on the screen
     let historyRequest = 0;
     let currentUser = null;
     const MAX_RENDERED_ITEMS = 220;
@@ -1226,6 +1227,7 @@
     const headerWorkspaceBadgeEl = document.getElementById("headerWorkspaceBadge");
     let activeProjectId = null;
     let projects = [];
+    let projectsFailed = false; // the list could not be loaded, so "no projects" would be wrong
     let workspaceCreatorOpen = false;
     let authRuntime = null;
 
@@ -1250,6 +1252,7 @@
     }
 
     function setConversationId(id, options = {}) {
+      if (!options.keepOpening) openingChat = null; // the user has gone somewhere else
       const normalized = String(id || "").trim();
       if (normalized !== conversationId) openChatProjectId = undefined;
       conversationId = normalized || null;
@@ -2246,6 +2249,7 @@
 
     async function continueAfter(decided, message, coding = false) {
       if (conversationId !== decided.conversation_id || sendEl.disabled) return;
+      if (openingChat && openingChat.id !== conversationId) return; // the user is on the way to another chat
       if (coding && !codeMode()) setMode("code"); // the card's work goes on where the agent has the folder
       addBubble(message, "user");
       await sendMessage(message, true, false); // files chosen for the user's own next message stay where they are
@@ -2485,7 +2489,10 @@
     }
 
     function setAuthState(user) {
-      if (currentUser && !user && liveTurn?.kept) forgetTurn(); // the next person here must not see it
+      if (currentUser && !user) { // the next person here must not see any of it
+        if (liveTurn?.kept) forgetTurn();
+        openingChat = null;
+      }
       currentUser = user || null;
       const loggedIn = !!currentUser;
       renderDesktop();
@@ -2511,6 +2518,7 @@
         if (notesListEl) notesListEl.innerHTML = "";
         activeProjectId = null;
         projects = [];
+        projectsFailed = false;
         projectChats.clear();
         shownInstructions = { projectId: null, text: "" };
         projectInstructionsEl.value = "";
@@ -3237,7 +3245,9 @@
 
     function newTurn() {
       forgetTurn();
-      return (liveTurn = { conversationId, projectId: activeProjectId, kept: null, done: false });
+      if (openingChat?.id !== conversationId) openingChat = null; // who writes in this chat stays in it
+      // code: what the switch shows now. It may change while files upload or models load.
+      return (liveTurn = { conversationId, projectId: activeProjectId, code: codeMode(), kept: null, done: false });
     }
 
     // Everything that empties the chat goes through here.
@@ -3336,7 +3346,7 @@
       // The user may go to another chat meanwhile, so this uses the turn's own chat and project, never the open ones.
       const useChat = (id) => {
         turn.conversationId = id;
-        if (!turn.kept) setConversationId(id);
+        if (!turn.kept) setConversationId(id, { keepOpening: true });
         else if (id) rememberConversationId(id);
       };
       const sourcesOnly = sourcesOnlyActive();
@@ -3383,7 +3393,7 @@
             workspace_id: turn.projectId || null,
             use_web_search: webAvailable && webSearchEl.checked && !sourcesOnly,
             sources_only: sourcesOnly,
-            code: codeMode(), // what the switch shows
+            code: turn.code,
             user_timezone: browserTimeZone,
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
@@ -3527,44 +3537,44 @@
       return turn;
     }
 
-    // before: the chat that is still on the screen, when another one was chosen. If that one can't be loaded, the next message still belongs to the one on the screen.
-    async function loadConversation(before = null) {
-      const opened = conversationId;
-      if (!opened) return;
-      const goBack = () => {
-        if (!before) return;
-        setConversationId(before.id);
-        openChatProjectId = before.project;
-        addMeta("That chat could not be opened. Please try again.");
+    // Opens a chat. Until it has loaded, and if it can't be loaded, the next message still belongs to the one on the screen.
+    async function loadConversation(chatId = conversationId, clicked = false) {
+      if (!chatId) return;
+      const request = openingChat = { id: chatId };
+      const failed = () => {
+        openingChat = null;
+        if (clicked) addMeta("That chat could not be opened. Please try again.");
       };
-      if (liveTurn?.conversationId === opened) return liveTurn.kept ? showLiveTurn() : undefined; // it is on the page already
+      if (liveTurn?.conversationId === chatId) { // it is on the page already
+        openingChat = null;
+        return liveTurn.kept ? showLiveTurn() : undefined;
+      }
       try {
-        const res = await apiFetch(`/conversations/${opened}`);
-        if (conversationId !== opened) return; // the user has gone on to another chat
+        const res = await apiFetch(`/conversations/${chatId}`);
+        if (openingChat !== request) return; // the user has gone on to another chat
         if (!res.ok) {
-          if (isConversationAccessError(res.status, await res.text())) {
-            resetConversationState();
-            goBack();
-            await refreshConversationList();
-          } else {
-            goBack();
-          }
+          const gone = isConversationAccessError(res.status, await res.text());
+          if (openingChat !== request) return;
+          if (gone && !clicked) resetConversationState();
+          failed();
+          if (gone) await refreshConversationList();
           return;
         }
         const data = await res.json();
-        if (conversationId !== opened) return;
+        if (openingChat !== request) return;
+        setConversationId(chatId);
         clearChat();
         followChatProject(data.workspace_id);
         for (const msg of data.messages.slice(-60)) {
           const content = addBubble(msg.content, msg.role === "user" ? "user" : "bot");
-          addCitations(content, conversationId, msg.id, msg.citations);
+          addCitations(content, chatId, msg.id, msg.citations);
           addAgentWork(content, msg.agent);
           if (msg.sources_only) addSourcesOnlyBadge(content.parentElement.querySelector(".bubble-actions"), msg.citations);
         }
         addMeta("Conversation restored.");
         await refreshConversationList();
       } catch (_) {
-        if (conversationId === opened && openChatProjectId === undefined) goBack(); // otherwise go on with a fresh window
+        if (openingChat === request) failed();
       }
     }
 
@@ -3586,8 +3596,9 @@
           return;
         }
         if (liveTurn?.conversationId === convId) forgetTurn();
+        if (openingChat?.id === convId) openingChat = null; // it was still loading, and must not come back
         if (conversationId === convId) {
-          setConversationId(null);
+          setConversationId(null, { keepOpening: true });
           clearChat();
           addMeta("Conversation deleted. Start a new one.");
         }
@@ -3625,9 +3636,7 @@
       btn.innerHTML = `<span class="history-preview">${escapeHtml(convo.title || convo.preview || "New conversation")}</span><span class="history-time">${fmtDate(convo.last_message_at || convo.created_at)}</span>`;
       btn.title = `${convo.title || convo.preview || "New conversation"}\n${fmtDate(convo.last_message_at || convo.created_at)}`;
       btn.addEventListener("click", async () => {
-        const before = { id: conversationId, project: openChatProjectId };
-        setConversationId(convo.conversation_id);
-        await loadConversation(before);
+        await loadConversation(convo.conversation_id, true);
         await refreshConversationList();
         promptEl.focus();
       });
@@ -4112,6 +4121,15 @@
       if (!workspaceListEl) return;
       const chosen = document.activeElement?.focusKey; // the list is built again after every answer: the keyboard keeps its place
       workspaceListEl.innerHTML = "";
+      if (!projects.length && projectsFailed) {
+        const li = document.createElement("li");
+        li.className = "workspace-empty";
+        const text = document.createElement("span");
+        text.textContent = "Could not load your projects. ";
+        li.append(text, projectButton("link-btn", "Retry", "", () => loadProjects().then(refreshConversationList)));
+        workspaceListEl.appendChild(li);
+        return;
+      }
       if (!projects.length) {
         workspaceListEl.innerHTML = `<li class='workspace-empty'>No projects yet. Press + New to create one${codeMode() ? ", then give it a folder or a new GitHub repository" : ""}.</li>`;
         return;
@@ -4324,17 +4342,14 @@
         const res = await apiFetch("/workspaces").catch(() => null);
         if (!res?.ok) {
           if (currentUser && !projects.length) {
-            const li = document.createElement("li");
-            li.className = "workspace-empty";
-            const text = document.createElement("span");
-            text.textContent = "Could not load your projects. ";
-            li.append(text, projectButton("link-btn", "Retry", "", () => loadProjects().then(refreshConversationList)));
-            workspaceListEl.replaceChildren(li);
+            projectsFailed = true;
+            renderProjectsList();
           }
           return;
         }
         const data = await res.json();
         projects = data.workspaces || [];
+        projectsFailed = false;
 
         // Restore the open chat's project, or with no chat open the one used last.
         if (!activeProjectId) {
