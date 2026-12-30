@@ -16,6 +16,7 @@ from gpt_project.core.config import BASE_DIR
 # Imported inside try/except with a working fallback, so not required.
 OPTIONAL = {"ddgs"}
 # Never imported by our code, but needed: by FastAPI at startup for Form/File routes, and by uvicorn for the screen of the desktop.
+LOCAL = {"faster_whisper", "av", "numpy"}  # requirements-local.txt: only for Dictate, imported when it is used, and never installed on Render
 IMPLICIT = {"python-multipart", "websockets"}
 
 
@@ -57,7 +58,9 @@ def test_every_runtime_import_is_declared():
     modules = set().union(*(_imported_modules(path.read_text(encoding="utf-8")) for path in files))
     assert {"fastapi", "httpx", "openai", "docx"} <= modules  # the scan really found our imports
     declared = _declared(_read("requirements.in"))
-    assert not _undeclared(modules, declared), "add these to requirements.in and regenerate requirements.txt"
+    speech = _imported_modules(_read("gpt_project/core/speech.py"))
+    assert not _undeclared(modules - LOCAL, declared), "add these to requirements.in and regenerate requirements.txt"
+    assert LOCAL <= speech and not any(LOCAL & _imported_modules(path.read_text(encoding="utf-8")) for path in files if path.name != "speech.py")
     assert IMPLICIT <= declared
 
 
@@ -88,6 +91,12 @@ def test_the_tests_run_on_the_pinned_versions():
         if installed is None or installed not in item.specifier:
             wrong[item.name] = installed
     assert wrong == {}, "run: uv pip install -r requirements-dev.txt"
+
+
+def test_dictate_needs_no_other_version_of_what_render_installs():
+    local, shared = ({_normalize(item.name): str(item.specifier) for item in _requirements(name) if not item.marker or item.marker.evaluate()} for name in ("requirements-local.txt", "requirements.txt"))
+    assert "faster-whisper" in local and "faster-whisper" not in shared
+    assert [name for name in local.keys() & shared.keys() if local[name] != shared[name]] == []
 
 
 def test_render_and_docker_use_the_same_python():

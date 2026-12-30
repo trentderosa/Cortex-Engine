@@ -1,0 +1,3 @@
+# Only for Local Cortex on your own computer: Dictate, which turns speech into text on this computer. Render and Docker never install it.
+# scripts/setup_dictation.py installs requirements-local.txt, which is generated from this file.
+faster-whisper>=1.2.1

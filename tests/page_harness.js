@@ -103,7 +103,7 @@ const quiet = { log() {}, warn() {}, error() {}, info() {} };
 const context = vm.createContext({
   document, localStorage, fetch: pageFetch, network, byId, cookies, console: quiet, navigator: {}, confirm: () => true,
   Option, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, requestAnimationFrame: (fn) => setTimeout(fn, 0),
-  TextDecoder, TextEncoder, FormData, Blob, File, URL, URLSearchParams, Response, NodeFilter: {}, location: { href: base, search: "", reload() {} },
+  TextDecoder, TextEncoder, FormData, Blob, File, URL, URLSearchParams, Response, AbortController, NodeFilter: {}, location: { href: base, search: "", reload() {} },
   history: { replaceState() {} }, addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
 });
 context.window = context;

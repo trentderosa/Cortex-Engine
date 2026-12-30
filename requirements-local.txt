@@ -1,0 +1,29 @@
+# Exact versions of what Dictate adds to requirements.txt, for Local Cortex only. Do not edit by hand. To upgrade, run (and put this comment back):
+#   uv pip compile requirements-local.in --universal --python-version 3.11 -c requirements.txt --no-annotate --no-header -o requirements-local.txt
+anyio==4.16.0 ; sys_platform != 'emscripten'
+av==18.1.1 ; python_full_version < '3.12'
+av==19.1.0 ; python_full_version >= '3.12'
+click==8.5.1
+colorama==0.4.6 ; sys_platform == 'win32'
+ctranslate2==4.9.5
+faster-whisper==1.2.1
+filelock==4.7.0
+flatbuffers==26.12.11
+fsspec==2026.9.0
+h11==0.16.0 ; sys_platform != 'emscripten'
+hf-xet==1.8.2 ; platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'
+httpcore2==2.18.2 ; sys_platform != 'emscripten'
+httpx2==2.18.2
+httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
+huggingface-hub==2.9.0
+idna==3.22
+numpy==2.4.6 ; python_full_version < '3.12'
+numpy==2.6.0 ; python_full_version >= '3.12'
+onnxruntime==1.32.0
+packaging==26.4
+protobuf==7.37.1
+pyyaml==6.0.5
+tokenizers==0.23.3
+tqdm==4.70.2
+truststore==0.10.5 ; sys_platform != 'emscripten'
+typing-extensions==4.16.0

@@ -393,6 +393,15 @@
       grid-row: 1;
     }
     #stop { background: #b42318; }
+    /* Dictate, in Local Cortex only: one more column, so the hosted page keeps its own three. */
+    form.can-dictate { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+    form.can-dictate #send, form.can-dictate #stop { grid-column: 4; }
+    #dictateBtn { grid-column: 3; grid-row: 1; min-width: 46px; padding: 0; display: grid; place-items: center; }
+    #dictateBtn[aria-pressed="true"] { border-color: #b42318; color: #b42318; }
+    .dictation { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--ink); }
+    .dictation.recording::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #d92d20; animation: step-pulse 1.2s ease-in-out infinite; }
+    .dictation-text { overflow-wrap: anywhere; min-width: 0; }
+    @media (prefers-reduced-motion: reduce) { .dictation.recording::before { animation: none; } }
     .attachment-tray {
       grid-column: 1 / -1;
       grid-row: 2;
@@ -1016,8 +1025,17 @@
         <button id="attachBtn" class="attach-btn" type="button">Attach</button>
         <input id="fileInput" type="file" multiple style="display:none" />
         <input id="prompt" autocomplete="off" placeholder="Ask anything..." />
+        <button id="dictateBtn" class="attach-btn" type="button" style="display:none" aria-pressed="false" aria-label="Dictate" title="Dictate (Option+D). Your voice never leaves this computer.">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        </button>
         <button id="send" class="send" type="submit">Send</button>
         <button id="stop" class="send" type="button" style="display:none" title="Stop the agent">Stop</button>
+        <div id="dictation" class="dictation" style="display:none">
+          <span id="dictationText" class="dictation-text" role="status"></span>
+          <span id="dictationTime" aria-hidden="true"></span>
+          <button id="dictationStopBtn" class="section-toggle-btn" type="button">Stop and insert</button>
+          <button id="dictationCancelBtn" class="section-toggle-btn" type="button">Cancel</button>
+        </div>
         <div id="attachmentTray" class="attachment-tray" aria-live="polite"></div>
         <div id="starterPrompts" class="starter-prompts">
           <label id="sourcesOnlyToggle" class="sources-toggle"><input id="sourcesOnly" type="checkbox"> <span id="sourcesOnlyLabel">Sources only</span></label>
@@ -1156,6 +1174,7 @@
     const attachBtnEl = document.getElementById("attachBtn");
     const fileInputEl = document.getElementById("fileInput");
     const attachmentTrayEl = document.getElementById("attachmentTray");
+    const dictateBtnEl = document.getElementById("dictateBtn");
     const newChatEl = document.getElementById("newChat");
     const webSearchEl = document.getElementById("webSearch");
     const webSearchToggleEl = document.getElementById("webSearchToggle");
@@ -1299,6 +1318,8 @@
       const local = !!authRuntime?.local_only;
       document.getElementById("modeSwitch").style.display = local ? "" : "none";
       document.getElementById("headerTitle").style.display = local ? "none" : "";
+      dictateBtnEl.style.display = local ? "" : "none";
+      formEl.classList.toggle("can-dictate", local);
       document.getElementById("codeModeBtn").setAttribute("aria-pressed", String(codeMode()));
       document.getElementById("chatModeBtn").setAttribute("aria-pressed", String(!codeMode()));
     }
@@ -3760,6 +3781,132 @@
 
     attachBtnEl.addEventListener("click", () => {
       fileInputEl.click();
+    });
+
+    // Dictate, in Local Cortex only. The recording goes to this app on this computer and nowhere else, and is kept nowhere.
+    let dictation = null; // the one that is starting, recording or being turned into text
+    const DICTATION_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]; // Chrome and Firefox, then Safari
+
+    // state: starting, recording, writing, problem, or null when there is nothing to show.
+    function showDictation(state, text = "") {
+      const row = document.getElementById("dictation");
+      row.style.display = state ? "" : "none";
+      row.classList.toggle("recording", state === "recording");
+      dictateBtnEl.setAttribute("aria-pressed", String(state === "recording"));
+      dictateBtnEl.disabled = state === "starting" || state === "writing";
+      document.getElementById("dictationText").textContent = text;
+      document.getElementById("dictationTime").textContent = "";
+      document.getElementById("dictationStopBtn").style.display = state === "recording" ? "" : "none";
+      document.getElementById("dictationCancelBtn").textContent = state === "problem" ? "Close" : "Cancel";
+      keepStopInReach();
+    }
+
+    function microphoneProblem(err) {
+      if (["NotAllowedError", "SecurityError"].includes(err.name)) return "The microphone is blocked. Allow it for this page next to the address at the top, and for your browser in System Settings > Privacy & Security > Microphone. Then try again.";
+      if (["NotFoundError", "OverconstrainedError"].includes(err.name)) return "No microphone was found. Connect one, then try again.";
+      if (["NotReadableError", "AbortError"].includes(err.name)) return "The microphone could not be started. Another app may be using it. Please try again.";
+      return err.plain ? err.message : "Dictate could not be reached. Check that Cortex Engine is still running, then try again.";
+    }
+
+    const plainError = (message) => Object.assign(new Error(message), { plain: true });
+    const turnMicrophoneOff = (run) => run.stream?.getTracks().forEach(track => track.stop());
+
+    // Ends a dictation without its text. The microphone goes off in every case.
+    function endDictation(problem = "") {
+      const run = dictation;
+      dictation = null;
+      if (run) {
+        clearInterval(run.clock);
+        run.request.abort();
+        if (run.recorder && run.recorder.state !== "inactive") run.recorder.stop();
+        turnMicrophoneOff(run);
+      }
+      showDictation(problem ? "problem" : null, problem);
+    }
+
+    async function startDictation() {
+      if (dictation || !authRuntime?.local_only) return;
+      const run = dictation = { request: new AbortController(), pieces: [] };
+      showDictation("starting", "Starting the microphone...");
+      try {
+        if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw plainError("This browser can't record here. Open Cortex Engine at http://127.0.0.1 in Chrome or Safari.");
+        // First whether it can be turned into text at all, so that nobody speaks for nothing.
+        const res = await apiFetch("/api/local/transcribe", { signal: run.request.signal });
+        const ready = await res.json();
+        if (!res.ok || !ready.ready) throw plainError(ready.problem || ready.detail || "Dictate is not available.");
+        if (dictation !== run) return;
+        run.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+        if (dictation !== run) return turnMicrophoneOff(run); // cancelled while the browser asked for permission
+        const type = DICTATION_TYPES.find(name => window.MediaRecorder.isTypeSupported(name));
+        run.recorder = new window.MediaRecorder(run.stream, type ? { mimeType: type } : {});
+        run.recorder.ondataavailable = (event) => { if (event.data?.size) run.pieces.push(event.data); };
+        run.recorder.onstop = () => writeDictation(run); // also when the microphone is unplugged: what was said is kept
+        run.recorder.start();
+        run.startedAt = Date.now();
+        run.limit = ready.max_seconds;
+        run.clock = setInterval(() => tickDictation(run), 250);
+        showDictation("recording", "Listening. Your voice stays on this computer.");
+        tickDictation(run);
+      } catch (err) {
+        if (dictation === run) endDictation(microphoneProblem(err));
+        else turnMicrophoneOff(run);
+      }
+    }
+
+    function tickDictation(run) {
+      if (dictation !== run) return;
+      const seconds = Math.floor((Date.now() - run.startedAt) / 1000);
+      document.getElementById("dictationTime").textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+      if (seconds >= run.limit) stopDictation();
+    }
+
+    function stopDictation() {
+      if (dictation?.recorder?.state === "recording") dictation.recorder.stop(); // its onstop goes on
+    }
+
+    async function writeDictation(run) {
+      clearInterval(run.clock);
+      turnMicrophoneOff(run);
+      if (dictation !== run) return; // cancelled
+      showDictation("writing", "Turning it into text...");
+      try {
+        const type = run.recorder.mimeType || run.pieces[0]?.type || "audio/webm";
+        const res = await apiFetch("/api/local/transcribe", { method: "POST", headers: { "Content-Type": type }, body: new Blob(run.pieces, { type }), signal: run.request.signal });
+        const data = await res.json();
+        if (dictation !== run) return;
+        if (!res.ok) throw plainError(data.detail || "The recording could not be turned into text. Please try again.");
+        if (!data.text) throw plainError("No words were heard. Check the microphone, then try again.");
+        endDictation();
+        insertDictation(data.text);
+      } catch (err) {
+        if (dictation === run) endDictation(microphoneProblem(err));
+      }
+    }
+
+    // Where the cursor is in the message, with spaces around it. It is only sent when the user sends it.
+    function insertDictation(text) {
+      const typed = promptEl.value;
+      const start = promptEl.selectionStart ?? typed.length;
+      const before = typed.slice(0, start);
+      const after = typed.slice(promptEl.selectionEnd ?? start);
+      const added = (before && !/\s$/.test(before) ? " " : "") + text + (after && !/^[\s.,;:!?)]/.test(after) ? " " : "");
+      promptEl.value = before + added + after;
+      promptEl.focus();
+      promptEl.setSelectionRange?.(before.length + added.length, before.length + added.length);
+    }
+
+    const toggleDictation = () => (dictation ? stopDictation() : startDictation());
+    dictateBtnEl.addEventListener("click", toggleDictation);
+    document.getElementById("dictationStopBtn").addEventListener("click", stopDictation);
+    document.getElementById("dictationCancelBtn").addEventListener("click", () => endDictation());
+    document.addEventListener("keydown", (e) => {
+      if (!authRuntime?.local_only || e.target.closest?.("dialog")) return;
+      if (e.code === "KeyD" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault(); // it would type a special character
+        if (!e.repeat) toggleDictation();
+      } else if (e.key === "Escape" && dictation) {
+        endDictation();
+      }
     });
 
     fileInputEl.addEventListener("change", () => {
