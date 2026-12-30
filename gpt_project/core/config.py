@@ -48,6 +48,11 @@ class LLMSettings:
     ollama_base_url: str
     ollama_num_ctx: int
     ollama_timeout: float
+    ollama_agent_num_ctx: int = 0  # for the local agent, which has to keep whole files in view. 0: like ollama_num_ctx
+
+    @property
+    def agent_num_ctx(self) -> int:
+        return max(self.ollama_agent_num_ctx, self.ollama_num_ctx) if self.ollama_agent_num_ctx else self.ollama_num_ctx
 
 
 def is_cloud_model_name(model: str) -> bool:
@@ -131,13 +136,16 @@ def resolve_llm_settings(env: Mapping[str, str]) -> LLMSettings:
             f"LLM_MODEL={model!r} is an Ollama cloud model, which sends prompts off this machine."
         )
 
+    num_ctx = _parse_positive(env, "OLLAMA_NUM_CTX", 32768, int)
     return LLMSettings(
         local_only=local_only,
         provider=provider,
         model=model,
         ollama_base_url=base_url,
-        ollama_num_ctx=_parse_positive(env, "OLLAMA_NUM_CTX", 32768, int),
+        ollama_num_ctx=num_ctx,
         ollama_timeout=_parse_positive(env, "OLLAMA_TIMEOUT", 180.0, float),
+        # Who chose a small window has a reason, such as little memory, so the agent gets no larger one then.
+        ollama_agent_num_ctx=_parse_positive(env, "OLLAMA_AGENT_NUM_CTX", 65536 if num_ctx >= 32768 else num_ctx, int),
     )
 
 

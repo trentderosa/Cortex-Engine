@@ -264,7 +264,7 @@ def test_read_file_numbers_lines_and_pages(ws, folder):
 def test_reading_is_limited(ws, folder):
     (folder / "long.txt").write_text("x" * 5000 + "\n" + "y\n" * 3000)
     first = ws.read_file("long.txt", 1, 3000)[0]
-    assert "[line cut]" in first and "Continue with start_line=401" in first
+    assert "[line cut]" in first and "Continue with start_line=1001" in first
     (folder / "wide.txt").write_text(("z" * 900 + "\n") * 100)
     assert len(ws.read_file("wide.txt")[0]) <= lw.MAX_READ_CHARS + 200
     (folder / "huge.txt").write_text("a" * (lw.MAX_FILE_BYTES + 1))

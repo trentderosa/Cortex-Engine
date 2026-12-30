@@ -3389,11 +3389,12 @@ class SaveLogin(BaseModel):
     label: str = Field(default="", max_length=80)
     username: str = Field(min_length=1, max_length=300)
     password: SecretStr | None = Field(default=None, max_length=1000)  # None: the saved one stays
+    auto_sign_in: bool | None = None  # None: it stays as it is, and is off for a new login
 
 
 def _save_login(vault: Vault, body: SaveLogin, login_id: int | None = None) -> dict:
     try:
-        return vault.save(body.domain, body.label, body.username, body.password.get_secret_value() if body.password else None, login_id)
+        return vault.save(body.domain, body.label, body.username, body.password.get_secret_value() if body.password else None, login_id, body.auto_sign_in)
     except VaultError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
 

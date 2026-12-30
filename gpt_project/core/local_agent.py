@@ -15,7 +15,7 @@ import threading
 import time
 from typing import Callable, Generator
 
-from . import local_review
+from . import agent_memory, local_review
 from .attachments import estimate_tokens
 from .llm_wrapper import LLMEmptyResponse, LLMError, thinking_tokens
 from .local_actions import Autopilot
@@ -35,10 +35,12 @@ MAX_STEPS = 25  # tool calls per message
 MAX_COMMANDS = 6  # per message
 AUTO_STEPS, AUTO_COMMANDS = 80, 25  # with Full Autonomy, where one message can be the whole way from a branch to a pull request
 MAX_COMMAND_OUTPUT_CHARS = 8000  # that the model gets to see
-MAX_OUTPUT_TOKENS = 6000
+MAX_OUTPUT_TOKENS = 12_000  # with a window of 65,536. A new file of 900 lines is written in one call
+MAX_READ_CHARS = 48_000  # per call, when the window has room for that: such a file again
+MAX_SAME, MAX_KNOWN = 4, 6  # the same call without a change in between, and reads in a row of what is in view already. Then it goes in circles
 MIN_CONTEXT_TOKENS = 16_384
 TOOL_TOKENS = 14_000  # of the context window, kept free of uploaded files for what the tools return
-CARRIED_TOKENS = 8000  # of what was read before the user approved something, for the turn that goes on from there
+CARRIED_TOKENS = 16_000  # of what was read before the user approved something, for the turn that goes on from there
 CARRIED_SECONDS = 5  # for reading it again
 MAX_CARRIED = 25
 MAX_WAITING_DIFF_CHARS = 6000
@@ -53,7 +55,8 @@ You can use these tools:
 
 How to work:
 1. If you don't know the project yet, call list_files once: it shows the folder as a tree. You have at most {steps} tool calls for each message, so use as few
-   as you need. You may call several tools at once.
+   as you need. You may call several tools at once. Read a file once and as a whole: without line numbers, read_file returns up to 1000 lines. What you read or
+   wrote stays in view, so don't read it again. If you need a place in a large file again, use search_files to find it and read only those lines.
 2. Read the part of a file you want to change before you propose an edit. Copy old_text exactly from read_file, with its
    indentation and without the line number and tab in front. Include enough lines to make it unique.
 3. Propose the smallest change that solves the problem, with one call for each separate place. Don't change unrelated code
@@ -81,7 +84,10 @@ _CHANGES = "propose_file_edit and propose_new_file SUGGEST a change. Nothing is 
 _CHANGES_AUTO = """propose_file_edit and propose_new_file write the change to the folder at once. The user has switched on Full Autonomy for this
   project: you work without asking first, and the user sees every step and can undo each change."""
 _APPLIED = "Never say that a change is applied: it is waiting for approval."
-_APPLIED_AUTO = """Do the whole task before you answer, and don't ask for permission. If something is refused, it is not allowed: don't look
+_APPLIED_AUTO = """Do the whole task before you answer, and don't ask for permission. Writing files or making a branch is never the end of a task: go on
+   in the same message with what is left of it, step by step, until you have tested the code and, if the user asked for that, committed, pushed, opened and
+   reviewed the pull request. Text without a tool call ends your turn, so never announce a next step: do it. If a file would be longer than about 900 lines, write a
+   first part and add to it. If something is refused, it is not allowed: don't look
    for a way around it, and say so in your answer. Say only what you really did."""
 _NO_COMMANDS = """You can't run code, tests or commands, and never say that you did.
    If that is needed, the user can choose "Set up sandbox" under Local Folder in the project panel."""
@@ -161,7 +167,7 @@ TOOLS = [
         "read_file",
         "Read part of a text file. Each line is returned as its number, a tab, and the text.",
         {"path": "File relative to the project folder."},
-        {"start_line": ("integer", "First line. Default 1."), "end_line": ("integer", "Last line. Default 200.")},
+        {"start_line": ("integer", "First line. Default 1."), "end_line": ("integer", "Last line. Default: as far as one call can show, up to 1000 lines.")},
     ),
     _tool(
         "search_files",
@@ -325,7 +331,6 @@ _GITHUB_READS = {"gh_pr_checks", "gh_pr_check_logs", "gh_list_prs", "gh_view_pr"
 _ACTS = {"propose_file_edit", "propose_new_file", "git_create_branch", "git_checkout_branch", "git_commit_and_push", "gh_open_pr", "gh_merge_pr", "gh_close_pr"}
 _CHANGE_THE_MERGE = {"review_pr_diff", "gh_pr_checks", "git_commit_and_push", "git_checkout_branch"}  # after one of these, a merge that was refused may work
 
-_REMOVED = "[Removed to save space. Call the tool again if you still need this.]"
 _WAIT = (
     "[Cortex Engine: that command waits for the user's approval, and tools are off now. Say in one or two sentences what you found so far "
     "and what the command will show. You get its output after the user has run it.]"
@@ -338,7 +343,8 @@ _WAIT_USER = "[Cortex Engine: only the user can go on from here, and tools are o
 _FINISH = "[Cortex Engine: {why} Tools are off now. Answer the user with what you know so far, and say what is missing.]"
 _STOPS = {
     "repeat": ("the same call failed twice.", "Stopped: the same step failed twice"),
-    "limit": ("you have used all {steps} tool calls.", "All {steps} steps of this turn were used"),
+    "limit": ("you have used all {steps} tool calls.", "All {steps} steps of this turn were used{more}"),
+    "stall": ("you repeat the same steps without any change in between.", "Stopped: it repeated the same steps without getting further"),
 }
 # A call the model wrote as text. On its own line only: an answer may talk about such tags.
 _RAW_CALL = re.compile(r"^[ \t]*<(?:tool_call>|function=)[\s\S]*?(?:</tool_call>|\Z)", re.MULTILINE)
@@ -630,45 +636,18 @@ def _run_tool(
     return text, step
 
 
-def _fit(messages: list[dict], budget: int) -> None:
-    """Drop the oldest tool results when the prompt gets too long. Ollama would silently drop its start, with the rules."""
-
-    def size() -> int:
-        return sum(estimate_tokens(m.get("content") or "") + estimate_tokens(m.get("thinking") or "") + estimate_tokens(json.dumps(m.get("tool_calls") or "")) for m in messages)
-
-    for message in [m for m in messages if m.get("thinking")][:-1]:
-        if size() <= budget:
-            return
-        del message["thinking"]
-    results = [m for m in messages if m["role"] == "tool"]
-    for message in results[:-1]:
-        if size() <= budget:
-            return
-        message["content"] = _REMOVED
-    for message in messages:
-        if size() <= budget:
-            return
-        for call in message.get("tool_calls") or []:
-            arguments = call["function"].get("arguments")
-            if isinstance(arguments, dict):
-                call["function"]["arguments"] = {k: v[:200] + "…" if isinstance(v, str) and len(v) > 200 else v for k, v in arguments.items()}
-    if size() > budget:  # better without its last thoughts than without its rules
-        for message in messages:
-            message.pop("thinking", None)
-
-
 def _same(read: dict) -> str:
     return json.dumps([read["name"], read["arguments"]], sort_keys=True)
 
 
 def _read_again(
-    workspace: Workspace, carried: list[dict], git: GitRepo | None, signal: StopSignal
+    workspace: Workspace, carried: list[dict], git: GitRepo | None, signal: StopSignal, room: int = CARRIED_TOKENS
 ) -> list[dict]:
     """Messages with what the model had read before it had to wait, as if it had just asked again.
 
     Files are read anew, so that nothing here is out of date and no copy had to be kept. The newest come first when there is not enough room.
     """
-    found, room, deadline = [], CARRIED_TOKENS, time.monotonic() + CARRIED_SECONDS
+    found, room, deadline = [], room, time.monotonic() + CARRIED_SECONDS
     for read in reversed(carried):
         signal.check()
         if read["name"] in _GITHUB_READS:
@@ -684,6 +663,44 @@ def _read_again(
             found.append(({"function": {"name": read["name"], "arguments": read["arguments"]}}, {"role": "tool", "tool_name": read["name"], "content": text}))
     found.reverse()
     return [{"role": "assistant", "content": "", "tool_calls": [call for call, _ in found]}, *(result for _, result in found)] if found else []
+
+
+class _Progress:
+    """What a turn with Full Autonomy has begun and not finished. The model sometimes ends its turn right after it wrote the files."""
+
+    def __init__(self):
+        self.untested = self.uncommitted = self.unopened = self.unreviewed = self.branch = self.opened = False
+        self.told: set[str] = set()
+
+    def note(self, name: str, step: dict, target: str) -> None:
+        if name in ("propose_file_edit", "propose_new_file") and step["ok"]:
+            self.untested = self.untested or not target.lower().endswith((".md", ".txt", ".rst"))
+            self.uncommitted = self.branch
+        elif name == "run_command":
+            self.untested = False  # also when it failed: the model has seen that
+        elif not step["ok"]:
+            return
+        elif name == "git_create_branch":
+            self.branch = self.uncommitted = True
+        elif name == "git_commit_and_push":
+            self.uncommitted, self.unopened, self.unreviewed = False, self.branch and not self.opened, self.opened
+        elif name == "gh_open_pr":
+            self.unopened, self.unreviewed, self.opened = False, True, True
+        elif name in ("review_pr_diff", "gh_merge_pr", "gh_close_pr"):
+            self.unreviewed = False
+
+    def left(self, can_run: bool) -> str:
+        """What to remind the model of, once for each step."""
+        for open_, key, text in (
+            (self.untested and can_run, "test", "you changed files and have not run them since. Compile and test them now with run_command"),
+            (self.uncommitted, "commit", "you made a branch for this task, and the work on it is not committed yet"),
+            (self.unopened, "pr", "you pushed the branch and did not open a pull request"),
+            (self.unreviewed, "review", "you opened a pull request and did not call review_pr_diff yet"),
+        ):
+            if open_ and key not in self.told:
+                self.told.add(key)
+                return text
+        return ""
 
 
 def _valid_calls(calls: list) -> list[dict]:
@@ -729,7 +746,8 @@ def run_agent(
     progress: only to be shown while the turn goes on: {begins, target} when a tool starts, then {output} of a command so far, {note} about what it
     does now, and {detail, kind} with the diff or report it made. It comes before the step.
     Text before a step is the model thinking aloud and not part of the answer. What it writes as thinking (see effort) is only for itself.
-    carry: when the turn has to wait for the user, what it had read (else None). Give it to the next turn as carried.
+    ("replace", text): the answer is only this, and not what came as tokens before.
+    carry: when the turn has to wait for the user, or has used all its steps, what it had read (else None). Give it to the next turn as carried.
     pilot: with Full Autonomy. It does and saves the changes and git actions itself, so they are not in the result.
     browser: this turn looks at websites. Then it has no folder and no other tools.
     signal: when the user stops the turn, it still ends with "done", with "stopped" set and everything it did so far.
@@ -744,10 +762,10 @@ def run_agent(
         workspace = runner = git = github = pilot = merger = None
     if merger:
         merger.choose = lambda: local_review.choose(llm, merger.chosen, model or getattr(llm, "model", ""), effort, signal)
-    context = llm.settings.ollama_num_ctx
+    context = llm.agent_context(model)
     if context < MIN_CONTEXT_TOKENS:
         raise LLMError(f"Working in a folder needs OLLAMA_NUM_CTX to be at least {MIN_CONTEXT_TOKENS}.")
-    max_output = min(MAX_OUTPUT_TOKENS, context // 4)
+    max_output = min(MAX_OUTPUT_TOKENS, context // 5)
     tools = [*TOOLS, *([RUN_COMMAND] if runner else []), *(GIT_TOOLS if git else []), *(GITHUB_TOOLS if github else [])]
     if pilot:
         tools = _for_autonomy(tools)
@@ -755,6 +773,9 @@ def run_agent(
         tools = BROWSER_TOOLS
     most_steps, most_commands = (AUTO_STEPS, AUTO_COMMANDS) if pilot else (MAX_STEPS, MAX_COMMANDS)
     budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (400 if browser else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
+    if workspace:
+        workspace.read_chars = min(MAX_READ_CHARS, max(workspace.read_chars, budget))  # about a third of the prompt
+    progress, revision, seen, known, reminded = _Progress(), 0, {}, 0, False
     steps: list[dict] = []
     proposed: list[Change] = []
     commands: list[Command] = []
@@ -768,12 +789,12 @@ def run_agent(
     repo = github.connection["repo"] if github else ""
     reads = [read for read in carried or [] if read.get("repo", repo) == repo]  # not from a repository that is no longer connected
     try:
-        messages += _read_again(workspace, reads, git, signal)
+        messages += _read_again(workspace, reads, git, signal, min(CARRIED_TOKENS, budget // 3))
         while True:
-            _fit(messages, budget)
+            agent_memory.fit(messages, budget)
             content, thinking, calls, reason, broken = "", "", [], "", False
             try:
-                for kind, data in llm.chat_tools(messages, [] if stop else tools, max_output, model, signal, effort=None if retried else effort):
+                for kind, data in llm.chat_tools(messages, [] if stop else tools, max_output, model, signal, effort=None if retried else effort, num_ctx=context):
                     signal.check()
                     if kind == "content":
                         content += data
@@ -796,7 +817,14 @@ def run_agent(
                 if content and not broken:
                     if reason == "length":
                         content += "\n\n(This answer was cut off because it became too long.)"
-                    break
+                    left = progress.left(runner is not None and len(commands) < most_commands) if pilot and pilot.on() and not stop and used < most_steps and not content.rstrip(" *_)\"'").endswith("?") else ""  # a question is for the user
+                    if not left:
+                        break
+                    messages.append({"role": "assistant", "content": content})
+                    messages.append({"role": "user", "content": f"[Cortex Engine: {left}. If that is part of what the user asked for, do it now with a tool call, and then the rest. "
+                                     "If the task is complete without it, give your whole final answer again, and nothing about this note.]"})  # fmt: skip
+                    reminded = True
+                    continue
                 if retried or (stop and not thinking):  # when it only thought, one more try without that can still give the answer
                     if not steps:
                         raise LLMEmptyResponse()
@@ -848,6 +876,17 @@ def run_agent(
                         stop = "user"
                     if step["ok"] and name in _CHANGE_THE_MERGE:
                         failed = {key for key in failed if not key.startswith('["gh_merge_pr"')}
+                    progress.note(name, step, _target(name, raw))
+                    if step["ok"] and not browser:
+                        if name in _LOCAL_READS and agent_memory.already_shown(messages, name, text):
+                            text, known = agent_memory.KNOWN, known + 1
+                        else:
+                            known = 0
+                        revision += name in _ACTS
+                        same = json.dumps([name, raw, revision], sort_keys=True, default=str)
+                        seen[same] = seen.get(same, 0) + 1
+                        if known >= MAX_KNOWN or (seen[same] >= MAX_SAME and name != "gh_pr_checks"):  # checks need time
+                            stop = "stall"
                     if not step["ok"]:
                         key = json.dumps([name, raw], sort_keys=True, default=str)
                         if key in failed:
@@ -873,7 +912,8 @@ def run_agent(
                     break
                 messages.append({"role": "user", "content": _WAIT_USER.format(text=browser.handoff)})
             elif stop:
-                why, summary = (text.format(steps=most_steps) for text in _STOPS[stop])
+                more = "" if pilot or browser else f". With Full Autonomy it can be {AUTO_STEPS}"
+                why, summary = (text.format(steps=most_steps, more=more) for text in _STOPS[stop])
                 messages.append({"role": "user", "content": _FINISH.format(why=why)})
                 steps.append({"tool": "stop", "target": "", "ok": False, "summary": summary})
                 yield "step", steps[-1]
@@ -892,9 +932,11 @@ def run_agent(
         content = f"I had to stop before I was done: {exc.user_message} What I did so far is listed here."
         steps.append({"tool": "stop", "target": "", "ok": False, "summary": "The model stopped answering"})
         yield "step", steps[-1]
-    carry = reads[-MAX_CARRIED:] if stop in ("approval", "git") and not stopped else None
+    carry = reads[-MAX_CARRIED:] if stop in ("approval", "git", "limit") and not browser and not stopped else None
     if carry and stop == "git":
         carry = [read for read in carry if read["name"] not in _GITHUB_READS]  # a push starts new checks
+    if reminded:
+        yield "replace", content  # on the page, instead of both answers
     yield "done", {
         "answer": content, "steps": steps, "changes": proposed, "commands": commands, "git_actions": git_actions, "stopped": stopped, "carry": carry,
         "browser_actions": browser.actions if browser and not stopped else [],

@@ -1,7 +1,8 @@
 """The agent in the desktop's Chromium. By itself it can open, read, search and click through public websites.
 
 Signing in, filling in texts and clicking what acts only make a card (Browser.actions). perform() does what a card showed, and only the route behind the
-user's click calls it: the agent has no way to it, also not with Full Autonomy. User names and passwords never come near the model.
+user's click calls it: the agent has no way to it, also not with Full Autonomy. The one exception is Auto sign-in, which the user switches on for one saved
+login in the Vault: then the app fills in that login without a card (Browser._sign_in_alone). User names and passwords never come near the model.
 
 What may be opened and clicked is decided in desktop/browser_rules.py, here and once more in the VM. A turn with the browser has no other tools and
 is told nothing from memory, files or folders (browser_messages): a page that tries to give the model orders finds nothing to send away or change.
@@ -12,17 +13,15 @@ import re
 import secrets
 import threading
 from datetime import datetime
-from typing import TYPE_CHECKING, Iterable
-from urllib.parse import urlsplit
+from typing import Iterable
+from urllib.parse import unquote, urlsplit
 
 from ..desktop import browser_rules as rules
 from .desktop import Desktop, DesktopStopped
 from .local_workspace import WorkspaceError
 from .sandbox import SandboxError
 from .stop_signal import Stopped, StopSignal
-
-if TYPE_CHECKING:
-    from .vault import Vault
+from .vault import Vault, VaultError, clean_domain
 
 SECONDS = 45  # for one step. The driver gives up on a page before that
 MAX_URL = 110
@@ -44,6 +43,10 @@ SECOND_STEP = "**{host}** asks for the next step of the sign-in. Approve it on y
 CAPTCHA = "**{host}** wants to see that you are a person. Please solve that in the **Desktop** panel, then reply \"ready\" and I will go on."
 DRAFT = "The card below shows what I want to fill in. Nothing is sent. I go on when you have approved it."
 CLICK = "The card below asks whether I may click a button on **{host}**. I go on when you have decided."
+AUTO_OFF = "Auto sign-in did not work on **{host}**: {why} I switched it off for this login, so that a wrong password is not sent again and again. "
+AUTO_NOT = "Auto sign-in was not possible on **{host}**: {why} "
+# Signing in there can be the last step before something is done, so only the user may do it.
+_BEFORE_ACTING = re.compile(r"delet|deactivat|terminat|unsubscrib|(?:close|cancel|remove)\W?(?:my\W?|your\W?)?account|confirm|re-?auth|sudo|(?:reset|change)\W?(?:my\W?|your\W?)?password|(?<![a-z])(?:pay(?:ment)?|purchase|checkout|transfer)(?![a-z])", re.IGNORECASE)
 BY_CARD = "Approved. In the browser: "  # how the page begins the message after a card, so that the browser goes on
 
 PROMPT = """You are Cortex Engine. In this chat turn you can use websites for the user, in the Chromium browser of the desktop that the user watches.
@@ -56,7 +59,7 @@ How to work:
 2. Use the page's own links whenever there is one for what you need. The numbers change with every page: only use those of the latest one.
 3. When the text says that there is more below and you need it, scroll down. Don't read more pages than the question needs. You have at most {steps} tool calls.
 4. Write down what you found as you go, in one or two sentences before your next call: older pages are removed to save space.
-5. Signing in: a card appears by itself when a sign-in page opens. For a page that also has a login form, call browser_fill_login with the website's name. Never ask for a user name, password or code
+5. Signing in: a card appears by itself when a sign-in page opens, or the app signs the user in where they allowed that, and you get the page after it. For a page that also has a login form, call browser_fill_login with the website's name. Never ask for a user name, password or code
    in the chat, and never put one into browser_type. If the user writes one, tell them to use the card instead.
 6. Writing: browser_type puts text into a numbered field. A search box is searched at once. For an e-mail or a form, call browser_type once for each field, one after the other and with
    nothing in between: they appear together on one card. Then end your answer. After the approval, tell the user to look at the draft and to press Send themselves, unless they asked you to send it.
@@ -168,7 +171,7 @@ def _plain(host: str) -> str:
 class Browser:
     """The browser for one turn. said: everything the user wrote in this chat. trusted: hosts from earlier turns. read: whether this chat has seen pages before.
 
-    actions: what waits for the user now, as {kind, details}. Nothing in this class can do one.
+    actions: what waits for the user now, as {kind, details}. Nothing in this class can do one. _sign_in_alone() is not one of the model's tools.
     """
 
     def __init__(self, desktop: Desktop, said: Iterable[str], trusted: set[str] | None = None, read: bool = False, vault: Vault | None = None):
@@ -186,6 +189,7 @@ class Browser:
         self.found = False  # a page of this turn that the answer can use
         self.label = ""  # what the last step was about, for the page
         self._links: set[str] = set()
+        self._tried: set[str] = set()  # hosts where the app has signed in by itself in this turn. Once is enough: too many wrong passwords lock an account
         self._run = secrets.token_hex(8)  # so that Stop ends only this turn's page
 
     # -- the tools -----------------------------------------------------------------------------
@@ -257,8 +261,6 @@ class Browser:
         return ("Websites with a saved login:\n" + "\n".join(rows)) if rows else "No logins are saved.", f"{len(rows)} saved"
 
     def browser_fill_login(self, domain: str) -> tuple[str, str]:
-        from .vault import VaultError, clean_domain
-
         self.label = _line(domain, 100)
         self._no_draft()
         try:
@@ -269,15 +271,18 @@ class Browser:
         host = _host(str(answer.get("url") or ""))
         if host != wanted:
             raise WorkspaceError(f"The page that is open belongs to {host or 'no website'} and not to {wanted}. A login is only ever filled in on exactly its own website.")
-        return self._offer_login(answer)
+        return self._offer_login(answer, by_model=True)
 
     # -- behind them ---------------------------------------------------------------------------
     def _no_draft(self) -> None:
         if any(action["kind"] == "draft" for action in self.actions):
             raise WorkspaceError("The user first has to decide about the texts on the card. End your answer now.")
 
-    def _offer_login(self, answer: dict) -> tuple[str, str]:
-        """A card for this page's sign-in, if a login can be filled in there. Otherwise the user has to do it."""
+    def _offer_login(self, answer: dict, by_model: bool = False) -> tuple[str, str]:
+        """A card for this page's sign-in, if a login can be filled in there. Otherwise the user has to do it.
+
+        by_model: the model asked for it. That always makes a card: only the website itself asking for a sign-in can lead to Auto sign-in.
+        """
         host, login = _host(str(answer["url"])), answer.get("login") or {}
         need, shown = answer.get("need"), _plain(host)
         told = f"{host} shows a sign-in page. Only the user can go on there."
@@ -298,9 +303,58 @@ class Browser:
         if why:
             self.handoff = SIGN_IN_YOURSELF.format(host=shown, why=why)
             return told, f"{host} asks you to sign in"
+        done, note = (None, "") if by_model else self._sign_in_alone(host, answer)
+        if done:
+            return done
         self.actions = [{"kind": "login", "details": {"host": host}}]
-        self.handoff = SIGN_IN.format(host=shown)
+        self.handoff = note + SIGN_IN.format(host=shown)
         return told, f"{host} asks you to sign in"
+
+    def ask_browser(self, request: dict, seconds: float) -> dict | None:
+        """For check_login_page and fill_login, so that Stop ends them too."""
+        try:
+            return self.desktop.ask_browser({**request, "run": self._run}, seconds, self.stop)
+        except Stopped:
+            threading.Thread(target=self._stop_loading, daemon=True).start()
+            raise
+
+    def _sign_in_alone(self, host: str, answer: dict) -> tuple[tuple[str, str] | None, str]:
+        """(what a tool answers, "") if the user switched Auto sign-in on for a login of exactly this host. (None, why not) if they get the card instead.
+
+        It does what the click on the card does, with all its checks: here, before the password is looked up, and in the VM in the moment it is filled in.
+        """
+        shown = _plain(host)
+        if self.vault and host in self._tried and (login := self.vault.auto(host)):
+            self.vault.stop_auto(login["id"])
+            return None, AUTO_OFF.format(host=shown, why="the website asked for the sign-in again right after it.")
+        if not self.vault or not answer.get("sign_in") or _BEFORE_ACTING.search(f"{unquote(unquote(str(answer.get('url'))))} {answer.get('title') or ''}"):
+            return None, ""
+        login = self.vault.auto(host)
+        if not login:
+            return None, ""
+        self._tried.add(host)
+        try:
+            check_login_page(self, {"details": {"host": host}})
+            self.stop.check()
+            login, password = self.vault.secret(login["id"])
+            done = fill_login(self, host, login["username"], password, True)
+        except Unclear as exc:
+            self.vault.stop_auto(login["id"])
+            self.handoff = AUTO_OFF.format(host=shown, why=exc) + 'Then reply "ready".'
+            return (f"The app tried to sign the user in on {host}, but it is not clear whether that worked.", f"Auto sign-in on {host}: not clear"), ""
+        except (NotDone, VaultError) as exc:
+            if str(exc).startswith("The page did not respond"):  # perhaps after the login was sent
+                self.vault.stop_auto(login["id"])
+                return None, AUTO_OFF.format(host=shown, why=exc)
+            return None, AUTO_NOT.format(host=shown, why=exc)
+        if done.get("wrong"):
+            self.vault.stop_auto(login["id"])
+            return None, AUTO_OFF.format(host=shown, why=done["summary"])
+        if not done["go_on"] and done.get("wrong") is not False:
+            self.handoff = done["summary"]
+            return (f"The app filled in the user's login on {host}. Only the user can go on there.", f"Auto sign-in on {host}: waiting for you"), ""
+        text, summary = self._show(self._ask({"do": "look"}))
+        return (f"The app signed the user in on {host}. This is the page now. If it is not the page you need, open that again.\n{text}", f"signed in on {host} with Auto sign-in. {summary}"), ""
 
     def _chosen(self, host: str) -> bool:
         """Whether the model may send words of its own to this website: the user wrote its address, or it was chosen before any page was read."""
@@ -430,7 +484,7 @@ class Unclear(WorkspaceError):
     """It may have been done, or a part of it. The card can't be used again, so that nothing happens twice."""
 
 
-def _do(desktop: Desktop, request: dict, seconds: float = SECONDS) -> dict:
+def _do(desktop: Desktop | Browser, request: dict, seconds: float = SECONDS) -> dict:
     try:
         answer = desktop.ask_browser(request, seconds)
     except DesktopStopped as exc:
@@ -461,7 +515,7 @@ def perform(desktop: Desktop, action: dict) -> dict:
     return {"summary": f"The button on {host} was clicked.", "go_on": True}
 
 
-def check_login_page(desktop: Desktop, action: dict) -> str:
+def check_login_page(desktop: Desktop | Browser, action: dict) -> str:
     """The host of the page that is open now, if it is the one on the card and a login may be filled in there. Before any secret is looked up."""
     now = _do(desktop, {"do": "login"})
     try:
@@ -475,7 +529,7 @@ def check_login_page(desktop: Desktop, action: dict) -> str:
     return host
 
 
-def fill_login(desktop: Desktop, host: str, username: str, password: str, submit: bool) -> dict:
+def fill_login(desktop: Desktop | Browser, host: str, username: str, password: str, submit: bool) -> dict:
     """Fills the login into the page, which the VM only does while it is exactly this host. {summary, go_on, worked}. Nothing here keeps or logs it."""
     now = _do(desktop, {"do": "fill", "host": host, "username": username, "password": password, "submit": submit}, FILL_SECONDS)
     name = _plain(host)
@@ -485,7 +539,7 @@ def fill_login(desktop: Desktop, host: str, username: str, password: str, submit
         if password and "password" not in now["done"]:
             return {"summary": f"Only the user name was filled in on {name}. Look at the Desktop panel: it may be wrong, or you have to finish the sign-in there. Then reply \"ready\".", "go_on": False, "worked": False}
         more = " It also asks for a captcha." if now.get("captcha") else ""
-        return {"summary": f"{name} still shows its sign-in page.{more} Look at the Desktop panel: the user name or password may be wrong.", "go_on": False, "worked": False}
+        return {"summary": f"{name} still shows its sign-in page.{more} Look at the Desktop panel: the user name or password may be wrong.", "go_on": False, "worked": False, "wrong": now.get("sign_in") is not False}
     if now.get("sign_in") is False:
         return {"summary": f"The login was sent to {name}, and its sign-in page is gone.", "go_on": True, "worked": True}
     if now.get("need") == "captcha":

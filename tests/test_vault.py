@@ -34,7 +34,7 @@ def save(local, user, domain=HOST, username=NAME, password=WORD, label="JMU"):  
 def test_add_change_and_delete(local, owner, keychain, caplog):  # noqa: F811
     with caplog.at_level("DEBUG"):
         made = save(local, owner, domain=f"https://{HOST}/app/x?y=1").json()
-        assert made == {"id": made["id"], "domain": HOST, "label": "JMU", "username": NAME} and [s.decode() for s in keychain.values()] == [WORD]
+        assert made == {"id": made["id"], "domain": HOST, "label": "JMU", "username": NAME, "auto_sign_in": False} and [s.decode() for s in keychain.values()] == [WORD]
         assert save(local, owner).status_code == 409, "the same login twice"
         changed = local.put(f"/vault/{made['id']}", json={"domain": HOST, "label": "School", "username": NAME}, headers=owner.headers).json()
         assert changed["label"] == "School" and [s.decode() for s in keychain.values()] == [WORD]
@@ -263,13 +263,14 @@ def test_full_autonomy_changes_nothing(desktop, machine, local, owner, project, 
 
 
 def test_the_agent_has_no_way_to_approve():
-    """Whatever the agent can call only makes a card: the requests that act are sent by perform() and fill_login(), and those only by the route."""
+    """Whatever the agent can call only makes a card: the requests that act are sent by perform() and fill_login(), and those only by the route.
+    The exception is what the user switched on in the Vault, and that is one method (test_auto_sign_in.py)."""
     import inspect
 
     from gpt_project.core import local_agent, local_browser
 
-    source = inspect.getsource(local_browser.Browser) + inspect.getsource(local_agent)
-    assert not any(word in source for word in ('"act"', '"draft", "host": details', '"fill"', "perform(", "fill_login(desktop", ".secret("))
+    source = inspect.getsource(local_browser.Browser).replace(inspect.getsource(local_browser.Browser._sign_in_alone), "") + inspect.getsource(local_agent)
+    assert not any(word in source for word in ('"act"', '"draft", "host": details', '"fill"', "perform(", " fill_login(", ".secret(", "stop_auto", "auto_sign_in"))
     assert "browser" not in inspect.getsource(api.Autopilot).lower() and "pilot" not in inspect.signature(local_browser.perform).parameters
 
 

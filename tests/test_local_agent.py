@@ -10,7 +10,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from gpt_project import api
-from gpt_project.core import local_agent
+from gpt_project.core import agent_memory, local_agent
 from gpt_project.core.config import resolve_llm_settings
 from gpt_project.core.llm_wrapper import LLMEmptyResponse, LLMError, LLMUnavailable, LLMUnsupported, LLMWrapper, OllamaBackend
 from gpt_project.core.local_agent import MAX_STEPS, TOOLS, run_agent
@@ -37,12 +37,18 @@ class Script:
         self.seen = []
         self.efforts = []
 
-    def chat_tools(self, messages, tools, max_tokens, model=None, stop=None, effort=None):
+    def agent_context(self, model=None):
+        return self.settings.agent_num_ctx
+
+    def chat_tools(self, messages, tools, max_tokens, model=None, stop=None, effort=None, num_ctx=None):
         self.efforts.append(effort)
         self.seen.append((json.loads(json.dumps(messages)), tools))
+        if not self.replies and "If the task is complete without it" in messages[-1]["content"]:
+            self.replies = [self.last]  # reminded of a next step, it says once more that it is done
         reply = self.replies.pop(0)
         if callable(reply):  # something happens while the model works
             reply = reply()
+        self.last = reply
         if isinstance(reply, Exception):
             raise reply
         text, calls = reply if isinstance(reply, tuple) else (reply, []) if isinstance(reply, str) else ("", reply)
@@ -114,18 +120,18 @@ def test_different_failures_and_repeated_successes_do_not_trigger_it(folder):
 
 def test_at_most_25_calls_run(folder):
     assert MAX_STEPS == 25
-    model, result = run(folder, *[[call("read_file", path="calc.py", end_line=n)] for n in range(1, 26)], "Out of steps.")
+    model, result = run(folder, *[[call("search_files", query=f"a{n}")] for n in range(1, 26)], "Out of steps.")
     assert "at most 25 tool calls" in local_agent.build_messages("q", [], "p", "", [], None)[0]["content"]
     assert len(result["steps"]) == MAX_STEPS + 1 and "25 steps" in result["steps"][-1]["summary"]
+    assert "With Full Autonomy it can be 80" in result["steps"][-1]["summary"]
     assert model.seen[-1][1] == []
-    model, result = run(folder, [call("read_file", path="calc.py", end_line=n) for n in range(1, 29)], "Out of steps.")
+    model, result = run(folder, [call("search_files", query=f"a{n}") for n in range(1, 29)], "Out of steps.")
     assert len(result["steps"]) == MAX_STEPS + 1
     assert model.results[MAX_STEPS:] == ["Not run."] * 3  # every call still gets a result
 
 
 def test_a_model_that_never_stops_calling_is_stopped(folder):
-    good = [call("read_file", path="calc.py")]
-    _, result = run(folder, *[good] * MAX_STEPS, good)  # it calls again although the tools are off
+    _, result = run(folder, *[[call("search_files", query=f"a{n}")] for n in range(MAX_STEPS)], [call("list_files")])  # it calls again although the tools are off
     assert result["answer"].startswith("I stopped before I could finish")
 
 
@@ -204,12 +210,12 @@ def test_an_answer_may_mention_a_tool_tag(folder):
 
 
 def test_old_results_make_room_for_new_ones(folder):
-    (folder / "big.txt").write_text("word 123 (x);\n" * 5000)
-    reads = [[call("read_file", path="big.txt", start_line=n * 400 + 1, end_line=n * 400 + 400)] for n in range(7)]
+    (folder / "big.txt").write_text("word 123 (x);\n" * 8000)
+    reads = [[call("read_file", path="big.txt", start_line=n * 400 + 1, end_line=n * 400 + 400)] for n in range(18)]
     model, _ = run(folder, *reads, "ok")
-    assert model.results[0].startswith("[Removed to save space") and "big.txt, lines 2401-" in model.results[-1]
+    assert model.results[0].startswith("[Removed to save space") and "big.txt, lines 6801-" in model.results[-1]
     size = sum(local_agent.estimate_tokens(m["content"]) for m in model.seen[-1][0])
-    assert size < Script.settings.ollama_num_ctx - local_agent.MAX_OUTPUT_TOKENS
+    assert size < Script.settings.agent_num_ctx - local_agent.MAX_OUTPUT_TOKENS
 
 
 def test_a_small_context_window_is_refused(folder):
@@ -867,7 +873,7 @@ def test_after_a_stop_thinking_can_not_cost_the_answer(folder):
     class Lost(Script):
         """At the end it thinks until the space is used up, unless it may not think."""
 
-        def chat_tools(self, messages, tools, max_tokens, model=None, stop=None, effort=None):
+        def chat_tools(self, messages, tools, max_tokens, model=None, stop=None, effort=None, num_ctx=None):
             if tools or not effort:
                 yield from super().chat_tools(messages, tools, max_tokens, model, stop, effort)
             else:
@@ -883,7 +889,7 @@ def test_after_a_stop_thinking_can_not_cost_the_answer(folder):
 
 def test_even_the_last_thinking_goes_before_the_rules_do():
     messages = [{"role": "system", "content": "rules"}, {"role": "assistant", "content": "", "thinking": "word " * 8000}, {"role": "tool", "content": "end"}]
-    local_agent._fit(messages, 1000)
+    agent_memory.fit(messages, 1000)
     assert "thinking" not in messages[1] and messages[0]["content"] == "rules" and messages[2]["content"] == "end"
 
 
@@ -930,7 +936,7 @@ def test_stop_while_it_reads_again(folder):
 
 def test_old_thinking_goes_first_when_space_runs_out():
     messages = [{"role": "assistant", "content": "", "thinking": "word " * 4000}, {"role": "tool", "content": "result " * 50}, {"role": "assistant", "content": "", "thinking": "last"}, {"role": "tool", "content": "end"}]
-    local_agent._fit(messages, 1000)
+    agent_memory.fit(messages, 1000)
     assert [m.get("thinking") for m in messages] == [None, None, "last", None] and messages[1]["content"].startswith("result")
 
 

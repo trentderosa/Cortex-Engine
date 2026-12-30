@@ -249,6 +249,38 @@ def test_there_is_a_limit(free, local, owner, folder, monkeypatch):  # noqa: F81
     assert [s["ok"] for s in payload["agent"]["steps"]] == [True, False, False, False] and payload["agent"]["steps"][-1]["summary"] == "All 3 steps of this turn were used"
 
 
+# -- to the end of the task ---------------------------------------------------------------------------------
+
+
+def reminders(model):
+    return [m["content"] for m in model.seen[-1][0] if m["role"] == "user" and "If the task is complete without it" in m["content"]]
+
+
+def test_a_turn_that_stops_after_the_files_goes_on(free, local, owner, folder, github, tool, monkeypatch):  # noqa: F811
+    model, payload, events = go(
+        local, owner, monkeypatch, free, [BRANCH], [FIX], "I wrote the fix. Next I will run the tests.", [TESTS], "The tests pass.", [push("calc.py")], "Pushed.", [PR], "The pull request is open.", "All done: PR 12."
+    )
+    assert [s["tool"] for s in payload["agent"]["steps"]] == ["git_create_branch", "propose_file_edit", "run_command", "git_commit_and_push", "gh_open_pr"]
+    assert payload["answer"] == "All done: PR 12." and [("Compile and test" in r, "not committed" in r, "did not open" in r) for r in reminders(model)] == [(True, False, False), (False, True, False), (False, False, True), (False, False, False)]
+    assert "review_pr_diff" in reminders(model)[-1]
+    assert ("replace", {"answer": "All done: PR 12."}) in events, "the page shows only the last answer"
+
+
+def test_each_step_is_reminded_of_only_once(free, local, owner, folder, monkeypatch):  # noqa: F811
+    model, payload, _ = go(local, owner, monkeypatch, free, [FIX], "Fixed.", "Fixed, and you did not want tests.")
+    assert payload["answer"] == "Fixed, and you did not want tests." and len(reminders(model)) == 1 and not model.replies
+
+
+def test_a_question_to_the_user_stays_one(free, local, owner, folder, monkeypatch):  # noqa: F811
+    model, payload, _ = go(local, owner, monkeypatch, free, [BRANCH], [FIX], "The tests need a key. **Shall I commit anyway?**")
+    assert payload["answer"].endswith("anyway?**") and reminders(model) == []
+
+
+def test_nothing_is_reminded_of_without_unfinished_work(free, local, owner, folder, monkeypatch):  # noqa: F811
+    model, payload, _ = go(local, owner, monkeypatch, free, [call("read_file", path="calc.py")], "It subtracts.")
+    assert payload["answer"] == "It subtracts." and reminders(model) == []
+
+
 # -- Stop, crashes and other people ---------------------------------------------------------------------------
 
 
