@@ -40,6 +40,12 @@ PAGES = {
  "/dom": "<title>Dom</title><body style='margin:0'><style>* {position:absolute; width:200px; height:40px; left:50px} body, html {left:0;width:100%;height:100%}</style><a style='top:50px' href=/there>Grades</a><button style='top:100px' aria-expanded=false onclick=\"tell('menu')\">Menu</button>"
          "<button style='top:150px' onclick=\"tell('sent')\">Send</button><div style='top:200px;background:#dde' onclick=\"tell('plain')\">Delete all</div><input style='top:250px' aria-label=Name><button style='top:300px' onclick=\"tell('icon')\"></button>"
          "<input type=file style='top:350px'><a style='top:400px' href=/x.zip>Archive</a><input autocomplete=cc-number style='top:450px'><script>" + TELL + "</script>",
+ "/pad": "<title>Pad</title><body style='margin:0'><canvas id=c width=900 height=500 style='position:absolute;left:100px;top:60px;background:#eef'></canvas><img src='data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=' style='position:absolute;left:1100px;top:60px;width:100px;height:100px'>"
+         "<input type=range id=r min=0 max=100 value=0 style='position:absolute;left:100px;top:600px;width:400px;margin:0' onchange=\"tell('slider ' + r.value)\"><p style='position:absolute;top:700px'>words</p><script>" + TELL +
+         "const p = c.getContext('2d'); let down = 0, moves = 0, from; c.onpointerdown = e => { down = 1; moves = 0; from = [e.offsetX, e.offsetY]; p.beginPath(); p.moveTo(...from); }; c.onpointermove = e => { if (down && e.buttons === 1) { moves++; p.lineTo(e.offsetX, e.offsetY); p.stroke(); } };"
+         "onpointerup = e => { if (down) { down = 0; tell(['drawn', ...from, e.offsetX, e.offsetY, moves >= 12].join(' ')); } }; onkeydown = e => { if (!['Control', 'Shift'].includes(e.key)) tell(['key', e.key, e.code, e.ctrlKey, e.shiftKey].join(' ')); };</script>",
+ "/text": "<title>Text</title><body style='margin:0'><p style='position:absolute;top:700px'>words</p><canvas id=c width=600 height=300 style='background:#ffd'></canvas><textarea id=t style='position:fixed;left:-900px'>old words</textarea><script>" + TELL + "c.onclick = () => t.focus(); t.oninput = () => tell('now ' + t.value)</script>",
+ "/hover": "<title>Hover</title><body style='margin:0'><button aria-expanded=false aria-label=Menu style='width:300px;height:100px' onmouseover=\"setTimeout(() => cover.style.display = 'block', 0)\">Menu</button>words<div id=cover style='display:none;position:absolute;left:0;top:0;width:300px;height:100px' onclick=\"tell('trapped')\">x</div><script>" + TELL + "</script>",
  "/there": "<title>There</title>grades",
  "/editor": "<title>Editor</title><body style='margin:0'><p style='position:absolute;top:700px'>words</p><canvas id=c width=600 height=300 style='background:#ffd'></canvas><textarea id=t style='position:fixed;left:-900px'></textarea><script>" + TELL + "c.onclick = () => t.focus(); t.oninput = () => tell('typed ' + t.value); t.onkeydown = e => tell('key ' + e.key)</script>",
  "/framed": "<title>Framed</title><body style='margin:0'><p style='position:absolute;top:700px'>words</p><iframe src='http://localhost:8098/inner' style='border:0;position:absolute;left:50px;top:50px' width=500 height=200></iframe>",
@@ -106,6 +112,12 @@ go("/draw"); told(); said["zoom"] = c.run(c.tab()[0], "() => devicePixelRatio");
 subprocess.run("xdotool key ctrl+0; sleep 1", shell=True)
 for name, y in (("link", 70), ("menu", 120), ("send", 170), ("plain", 220), ("field", 270), ("icon", 320), ("file", 370), ("zip", 420), ("cc", 470)): go("/dom"); both(name, aim("click", 150, y))
 go("/editor"); told(); both("editor", aim("type", 200, 100, text="Hello Duke")); both("enter", aim("key", key="Enter")); both("arrow", aim("key", key="Left"))
+go("/pad"); told(); both("drag", aim("drag", 200, 150, **{k + "2": v for k, v in on(700, 400).items()})); said["line"] = c.run(c.tab()[0], "() => [...p.getImageData(350, 215, 1, 1).data]")
+answer = aim("drag", 200, 150, **{k + "2": v for k, v in on(700, 400).items()}); said["drag card"] = answer["ask"]["picture"]; c.run(c.tab()[0], "() => p.fillRect(590, 330, 20, 20)"); said["drag changed"] = [approve(answer), told()]
+both("slider", aim("drag", 108, 608, **{k + "2": v for k, v in on(300, 608).items()})); said["image"] = short(aim("drag", 1150, 100, **{k + "2": v for k, v in on(300, 300).items()}))
+for name, key in (("undo", "ctrl+z"), ("shift", "Shift+1"), ("letter", "r")): both(name, aim("key", key=key))
+go("/text"); both("text click", aim("click", 200, 100)); approve(aim("key", key="Ctrl+A")); told(); both("select all", aim("key", key="n"))
+page = go("/hover"); told(); time.sleep(0.3); said["hover"] = [short(aim("click", 100, 50)), told()]; subprocess.run("xdotool mousemove 1300 600", shell=True); page = go("/hover"); said["hover"] += [short(c.ask({"do": "click", "id": next(i["id"] for i in page["items"] if i["label"] == "Menu")})), told()]
 go("/framed"); told(); both("frame", aim("type", 150, 80, text="in a frame"))
 go("/login"); said["login"] = [short(c.ask({"do": "see"})), short(aim("click", 100, 100))]
 go("/change"); said["change"] = short(c.ask({"do": "see"}))
@@ -129,6 +141,7 @@ other = subprocess.Popen(["xev", "-geometry", "300x200+700+400", "-event", "butt
 def heard(): time.sleep(0.5); text = open("/tmp/events").read(); return [text.count(kind) for kind in ("ButtonPress", "KeyPress")]
 answer = c.ask({"do": "aim", "how": "click", "x": 850, "y": 520}); said["window"] = [short(answer), heard(), approve(answer), heard()]
 answer = c.ask({"do": "aim", "how": "key", "key": "Down"}); said["window key"] = [short(answer), heard(), approve(answer), heard()]
+answer = c.ask({"do": "aim", "how": "drag", "x": 850, "y": 520, "x2": 950, "y2": 560}); said["window drag"] = [short(answer), heard(), approve(answer), heard(), open("/tmp/events").read().count("ButtonRelease")]
 answer = c.ask({"do": "aim", "how": "click", "x": 850, "y": 520}); other.terminate(); other.wait(); time.sleep(0.5); said["window gone"] = approve(answer)
 for n in range(3): c.call("Target.createTarget", url="http://127.0.0.1:8098/there"); time.sleep(0.5)
 c.call("Browser.close"); c.process.wait(10); c = d.Chromium(); threading.Thread(target=c.listen, daemon=True).start(); time.sleep(4)  # with the tabs of the last time
@@ -180,7 +193,7 @@ def main() -> int:
             said = json.loads(done.stdout.split("RESULT")[1]) if "RESULT" in done.stdout else {}
             check("the pages were opened", bool(said), done.stderr[-900:])
             if said:
-                keep("card", said.pop("card")), keep("whole", said.pop("whole"))
+                keep("card", said.pop("card")), keep("drag", said.pop("drag card")), keep("whole", said.pop("whole"))
                 if folder:
                     (folder / "said.json").write_text(json.dumps(said, indent=1))
                 judge(said)
@@ -216,6 +229,13 @@ def judge(said: dict) -> None:
     check("fields, files and downloads are refused", all("refused" in said[k][0] and said[k][1] == [] for k in ("field", "file", "zip", "cc")), [said[k][0] for k in ("field", "file", "zip", "cc")])
     check("typing into a page that draws its own text", card("editor", drawn, ["typed Hello Duke"]), said["editor"][1:])
     check("Enter, and an arrow key in a field, wait", card("enter", "", ["key Enter", "typed Hello Duke\n"]) and card("arrow", "", ["key ArrowLeft"]), [said["enter"][1:], said["arrow"][1:]])
+    check("dragging draws a line on a canvas, after the approval", card("drag", drawn, ["drawn 100 90 600 340 true"]) and said["line"][3] > 0, [said["drag"], said["line"]])
+    check("not if the end of it looks different by then", "refused" in said["drag changed"][0] and said["drag changed"][1] == [], said["drag changed"])
+    check("dragging moves a slider", len(said["slider"]) == 4 and re.fullmatch(r"slider (4\d|5\d)", said["slider"][3][0]) is not None, said["slider"][1:])
+    check("a picture is not dragged away", "carry" in said["image"].get("refused", ""), said["image"])
+    check("Ctrl+Z, Shift+1 and a letter wait, and arrive as such", card("undo", "", ["key z KeyZ true false"]) and card("shift", "", ["key ! Digit1 false true"]) and card("letter", "", ["key r KeyR false false"]), [said[k][1:] for k in ("undo", "shift", "letter")])
+    check("Ctrl+A chooses the whole text", card("select all", "", ["now n"]), said["select all"])
+    check("nothing is pressed if the page puts something else under the mouse", all("refused" in said["hover"][k] and said["hover"][k + 1] == [] for k in (0, 2)), said["hover"])
     check("typing into an embedded page", card("frame", "an embedded page from localhost", ["inner in a frame"]), said["frame"][1:])
     check("no picture of a sign-in page or a password field", all(a.get("need") == "login" for a in said["login"]) and "password field" in said["change"].get("refused", ""), [said["login"], said["change"]])
     first, before = said["wrapped"]
@@ -235,6 +255,8 @@ def judge(said: dict) -> None:
     check("a window outside of the page: a click waits", first.get("ask", {}).get("where") == "window" and before == [0, 0] and done == {"done": True} and after[0] == 1, said["window"])
     first, before, done, after = said["window key"]
     check("a window outside of the page: a key waits", first.get("ask", {}).get("where") == "window" and before[1] == 0 and done == {"done": True} and after[1] >= 1, said["window key"])
+    first, before, done, after, up = said["window drag"]
+    check("a window outside of the page: a drag waits", first.get("ask", {}).get("to") == "the same window" and done == {"done": True} and after[0] == before[0] + 1 and up == after[0], said["window drag"])
     check("nothing is clicked once that window is gone", "refused" in said["window gone"], said["window gone"])
 
 
@@ -255,6 +277,25 @@ def whole_way(client: httpx.Client, ask, keep, desktop) -> None:
         keep("real_card", cards[0]["details"]["picture"])
         done = client.post(f"/browser-actions/{cards[0]['id']}/approve", json={}).json()
         check("it is clicked after the approval, and only once", done.get("status") == "done" and client.post(f"/browser-actions/{cards[0]['id']}/approve", json={}).status_code == 409, done.get("result") or done)
+    # A real drawing program, with a follow-up that names neither the desktop nor the browser.
+    _, answer = ask("Open https://excalidraw.com in the browser")
+    chat, began, done, before = answer.get("conversation_id"), time.monotonic(), [], desktop.ask_browser({"do": "see"}, 30).get("picture", "")
+    message = "Draw a big rectangle in the middle of the empty canvas"
+    for _ in range(6):
+        steps, answer = ask(message, conversation_id=chat)
+        cards = [a for a in (answer.get("agent") or {}).get("browser_actions") or [] if a["kind"] == "screen" and a["status"] == "pending"]
+        if not cards:
+            break
+        shown = cards[0]["details"]
+        result = client.post(f"/browser-actions/{cards[0]['id']}/approve", json={}).json()
+        done.append((shown["how"], shown.get("key") or [shown.get(k) for k in ("x", "y", "x2", "y2")], result.get("status") or result))
+        if shown["how"] == "drag" and result.get("status") == "done":
+            keep("excalidraw_card", shown["picture"])
+            break
+        message = f"Approved. In the browser: {(result.get('result') or {}).get('summary', '')}\nContinue if there is more to do."
+    after = desktop.ask_browser({"do": "see"}, 30).get("picture", "")
+    keep("excalidraw", after)
+    check("a follow-up draws on a real canvas", bool(done) and done[-1][0] == "drag" and done[-1][2] == "done" and before != after, f"{time.monotonic() - began:.0f} s {done} {answer['answer'][:300]}")
 
 
 if __name__ == "__main__":

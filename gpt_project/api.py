@@ -1087,7 +1087,7 @@ def _ask_local_agent(
 
 def _web_answers(conversation_id: str) -> set[int]:
     """The answers in a chat that were made with the browser."""
-    return {number for number, steps in _local_store().get_steps(conversation_id).items() if any(step["tool"].startswith(("browser_", "vault_")) for step in steps)}
+    return {number for number, steps in _local_store().get_steps(conversation_id).items() if any(step["tool"].startswith(("browser_", "vault_", "screen_")) for step in steps)}
 
 
 def _mark_web_answers(conversation_id: str, history: list[dict]) -> list[dict]:
@@ -1102,6 +1102,14 @@ def _mark_web_answers(conversation_id: str, history: list[dict]) -> list[dict]:
 
 # By chat: the websites its browser turns chose, before a page could tell them where to go. Only in memory.
 _browsed: dict[str, set[str]] = {}
+# By chat: its latest answer, if that turn had the browser but used no tool. The message after it is still about the same page.
+_idle: dict[str, int] = {}
+
+
+def _browser_goes_on(conversation_id: str, messages: list[dict], looked: set[int]) -> bool:
+    """Whether the turn before had the browser. One without any step counts only right after one that used it."""
+    answers = [m["id"] for m in messages if m["role"] == "assistant"][-2:]
+    return bool(answers) and messages[-1]["id"] == answers[-1] and (answers[-1] in looked or answers[-1] == _idle.get(conversation_id) and answers[0] in looked)
 
 
 def _open_browser(chat_request: ChatRequest, request: Request, user: dict | None, workspace: dict | None, conversation_id: str, question: str) -> Browser | None:
@@ -1116,7 +1124,7 @@ def _open_browser(chat_request: ChatRequest, request: Request, user: dict | None
     messages = storage.get_cited_messages(conversation_id)
     looked = _web_answers(conversation_id)
     has_folder = bool(chat_request.code and workspace and _local_store().get_folder(str(workspace["id"])))
-    if not wants_browser(question, bool(messages) and messages[-1]["id"] in looked, has_folder):
+    if not wants_browser(question, _browser_goes_on(conversation_id, messages, looked), has_folder):
         return None
     try:
         desktop = _desktop(request)
@@ -1164,6 +1172,11 @@ def _save_browser_work(user_id: int, conversation_id: str, result: dict):
     _local_store()  # its tables must exist before the transaction starts
 
     def save(conn, message_id: int) -> None:
+        _idle.pop(conversation_id, None)
+        if not result["steps"]:
+            _idle[conversation_id] = message_id
+            while len(_idle) > MAX_CARRIED_CHATS:
+                _idle.pop(next(iter(_idle)))
         LocalStore.add_steps(conn, conversation_id, message_id, result["steps"])
         LocalStore.add_browser_actions(conn, user_id, conversation_id, message_id, result["browser_actions"])
 
@@ -1263,7 +1276,7 @@ def _public_browser_action(action: dict) -> dict:
     elif action["kind"] == "draft":
         shown["fields"] = [{key: field[key] for key in ("label", "text", "filled")} for field in details["fields"]]
     elif action["kind"] == "screen":
-        shown.update({key: details[key] for key in ("how", "where", "label", "x", "y", "text", "key", "picture") if key in details})
+        shown.update({key: details[key] for key in ("how", "where", "label", "x", "y", "x2", "y2", "to", "text", "key", "picture") if key in details})
         shown.update(href=str(details.get("href") or "")[:300], seen=details.get("seen") or "")
     return {**{key: action[key] for key in ("id", "conversation_id", "kind", "status", "result")}, "details": shown}
 

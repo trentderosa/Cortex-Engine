@@ -37,7 +37,8 @@ def screen(chromium, driver, monkeypatch):  # noqa: F811
     """chromium with a white screen of 1440 x 900. The page is at (0, 87). .hit: what lies at the point. .at: the windows there. .targets: tabs and embedded pages of other websites. .guards: what each one shows. .dead: those that give no answer. .typed: what xdotool did."""
     chromium.sessions, chromium.asked, chromium.typed = {"t": "s"}, None, []
     chromium.pixels, chromium.at, chromium.focus, chromium.shows = bytearray(b"\xff" * (4 * 1440 * 900)), [PAGE], [PAGE], []
-    chromium.hit = {"element": 1, "tag": "canvas", "host": "", "secret": False, "text": False, "file": False, "item": None, "plain": False, "words": ""}
+    chromium.hit = {"element": 1, "tag": "canvas", "host": "", "secret": False, "text": False, "file": False, "carried": False, "item": None, "plain": False, "words": ""}
+    chromium.end = {}  # what is different where a drag ends
     chromium.known, chromium.guards, chromium.targets, chromium.dead = {}, {}, [("t", "page")], []
     chromium.focused = {"element": 1, "free": True, "secret": False, "label": ""}
     run, call_ = chromium.run, chromium.call
@@ -70,7 +71,9 @@ def screen(chromium, driver, monkeypatch):  # noqa: F811
                 raise driver.Gone("The page does not respond.")
             return {"result": {"value": "visible"}}
         if code in (driver.HIT, driver.FOCUS):
-            made, name = (chromium.hit, "hit") if code == driver.HIT else (chromium.focused, "focus")
+            made, name = (chromium.hit, params["arguments"][2]["value"]) if code == driver.HIT else (chromium.focused, "focus")
+            if name == "end":
+                made = {**made, **chromium.end}
             if (params.get("arguments") or [{}])[-1].get("value") is True:  # only the look for a card remembers the element
                 chromium.known[name] = made["element"]
             return {"result": {"value": {**made, "same": chromium.known.get(name) == made["element"]}}}
@@ -86,7 +89,7 @@ def acted(screen):
 
 
 def aim(screen, act="click", **more):
-    place = {} if act == "key" else {"x": 450, "y": 367}
+    place = {} if act == "key" else {"x": 450, "y": 367, **({"x2": 850, "y2": 567} if act == "drag" else {})}
     return screen.ask({"do": "aim", "how": act, **place, **more})
 
 
@@ -95,7 +98,7 @@ def approve(screen, answer, **more):
 
 
 def element(item, **more):
-    return {"element": 1, "tag": item["tag"], "host": "", "secret": False, "text": False, "file": False, "item": {"inside": False, **item}, "plain": True, "words": item["label"], **more}
+    return {"element": 1, "tag": item["tag"], "host": "", "secret": False, "text": False, "file": False, "carried": False, "item": {"inside": False, **item}, "plain": True, "words": item["label"], **more}
 
 
 def unpack(picture):
@@ -153,6 +156,92 @@ def test_only_what_the_card_showed_is_done(screen, driver, change):  # noqa: F81
         more = {change: {"host": "evil.com", "start": "x", "id": 99, "x": 451, "how": "double", "text": "Bye", "href": "https://x.com/", "seen": "Delete"}[change]}
     assert "refused" in approve(screen, answer, **more) and acted(screen) == []
     assert "refused" in approve(screen, answer, **more) and acted(screen) == [], "also when it is approved again"
+
+
+def test_a_drag_waits_and_draws_a_line_of_moves(screen):
+    screen.end = {"tag": "div", "words": "Trash"}
+    answer = aim(screen, "drag")
+    asked = answer["ask"]
+    assert acted(screen) == [] and (asked["x"], asked["y"], asked["x2"], asked["y2"], asked["to"]) == (450, 367, 850, 567, "Trash") and "draws itself" in asked["label"]
+    width, height, pixel = unpack(asked["picture"])
+    assert (width, height) == (560, 320) and pixel(80, 52) == pixel(480 + 10, 260) == b"\xff\x00\x00" and pixel(80, 60) == pixel(480, 260) == b"\xff\xff\xff"
+    assert approve(screen, answer) == {"done": True}
+    sent = did(screen, "Input.dispatchMouseEvent")
+    assert [c["type"] for c in sent][:2] == ["mouseMoved", "mousePressed"] and sent[-1]["type"] == "mouseReleased" and {c["type"] for c in sent[2:-1]} == {"mouseMoved"} and len(sent) > 20
+    assert (sent[1]["x"], sent[1]["y"], sent[-1]["x"], sent[-1]["y"]) == (450, 280, 850, 480) and all(c["buttons"] == 1 for c in sent[1:-1])
+    steps = [c["x"] for c in sent[2:-1]]
+    assert steps == sorted(steps) and max(b - a for a, b in zip(steps, steps[1:])) <= 13
+    assert "refused" in approve(screen, answer) and len(did(screen, "Input.dispatchMouseEvent")) == len(sent)
+
+
+@pytest.mark.parametrize("change", ["end label", "end element", "pixels at the end", "x2", "to"])
+def test_the_end_of_a_drag_is_held_to_as_well(screen, change):
+    answer, more = aim(screen, "drag"), {}
+    if change == "end label":
+        screen.end = {"tag": "div", "words": "Trash"}
+    elif change == "end element":
+        screen.end = {"element": 5}
+    elif change == "pixels at the end":
+        screen.pixels[4 * (560 * 1440 + 845)] = 0
+    else:
+        more = {change: {"x2": 851, "to": "Trash"}[change]}
+    assert "refused" in approve(screen, answer, **more) and acted(screen) == []
+
+
+@pytest.mark.parametrize("start, end", [({"carried": True}, {}), ({"secret": True}, {}), ({}, {"secret": True}), ({}, {"file": True}), ({}, {"text": True})])
+def test_what_is_never_dragged(screen, start, end):
+    screen.hit.update(start)
+    screen.end = {key: False for key in start} | end
+    assert "refused" in aim(screen, "drag") and acted(screen) == []
+
+
+@pytest.mark.parametrize("more", [{"x2": 451, "y2": 368}, {"y2": 60}, {"y2": 880}, {"x2": 1440}, {"x2": -1}, {"y": 60}])
+def test_a_drag_stays_in_the_page(screen, more):
+    assert "refused" in aim(screen, "drag", **more) and acted(screen) == []
+
+
+@pytest.mark.parametrize("how", ["stop", "no answer"])
+def test_the_button_never_stays_down(screen, driver, how):  # noqa: F811
+    answer, real = aim(screen, "drag"), screen.call
+
+    def call_(method, *args, **params):
+        moves = [c for c in did(screen, "Input.dispatchMouseEvent") if c["type"] == "mouseMoved"]
+        if params.get("type") == "mouseMoved" and len(moves) == 5:
+            if how == "no answer":
+                raise driver.Gone("too slow")
+            screen.stop.set()
+        return real(method, *args, **params)
+
+    screen.call = call_
+    assert "partly" in approve(screen, answer) and did(screen, "Input.dispatchMouseEvent")[-1]["type"] == "mouseReleased"
+    assert len([c for c in did(screen, "Input.dispatchMouseEvent") if c["type"] == "mouseMoved"]) < 8
+
+
+def test_a_drag_in_another_window(screen):
+    screen.at = [OTHER]
+    answer = aim(screen, "drag")
+    assert (answer["ask"]["where"], answer["ask"]["to"]) == ("window", "the same window") and approve(screen, answer) == {"done": True}
+    steps = [step[1:] if step[0] == "xdotool" else step for step in screen.typed]
+    assert steps[:2] == [["mousemove", "450", "367"], ["mousedown", "1"]] and steps[-2:] == [["mousemove", "850", "567"], ["mouseup", "1"]]
+
+
+def test_a_page_that_puts_something_else_under_the_mouse(screen):
+    """It hears the mouse arrive before the button is pressed."""
+    for act in ("click", "drag", "type"):
+        screen.hit["element"] = 1
+        answer, real = aim(screen, act, text="x"), screen.call
+
+        def call_(method, *args, **params):
+            if params.get("type") == "mouseMoved":
+                screen.hit["element"] = 2
+            return real(method, *args, **params)
+
+        screen.call = call_
+        assert "mouse arrived" in approve(screen, answer)["refused"] and {c["type"] for c in did(screen, "Input.dispatchMouseEvent")} == {"mouseMoved"} and not did(screen, "Input.insertText")
+        screen.call = real
+    screen.hit = element({"tag": "button", "kind": "opens", "label": "Menu", "href": ""})
+    screen.call = lambda method, *a, **p: (screen.__dict__.update(there=6) if p.get("type") == "mouseMoved" else None, real(method, *a, **p))[1]  # another website's page in a closed shadow root
+    assert "mouse arrived" in aim(screen)["refused"] and {c["type"] for c in did(screen, "Input.dispatchMouseEvent")} == {"mouseMoved"}
 
 
 def test_a_new_look_makes_the_old_card_void(screen):
@@ -228,9 +317,10 @@ def test_only_the_page_and_other_windows(screen, x, y):
 def test_another_window_is_used_with_the_mouse_and_keyboard_of_the_vm(screen):
     screen.at = screen.focus = [OTHER]
     for act, more, steps in (
-        ("click", {}, [["mousemove", "--sync", "450", "367"], ["click", "1"]]),
-        ("type", {"text": "--help; rm x"}, [["mousemove", "--sync", "450", "367"], ["click", "1"], ["type", "--clearmodifiers", "--delay", "20", "--", "--help; rm x"]]),
+        ("click", {}, [["mousemove", "450", "367"], ["click", "1"]]),
+        ("type", {"text": "--help; rm x"}, [["mousemove", "450", "367"], ["click", "1"], ["type", "--clearmodifiers", "--delay", "20", "--", "--help; rm x"]]),
         ("key", {"key": "Down"}, [["key", "--clearmodifiers", "Down"]]),
+        ("key", {"key": "ctrl+shift+z"}, [["key", "--clearmodifiers", "ctrl+shift+z"]]),
     ):
         screen.typed.clear()
         answer = aim(screen, act, **more)
@@ -251,6 +341,22 @@ def test_keys(screen, key, free, waits):
         assert unpack(answer["ask"]["picture"])[:2] == (480, 300) and approve(screen, answer) == {"done": True} and len(did(screen, "Input.dispatchKeyEvent")) == 2
 
 
+@pytest.mark.parametrize("asked, shown, sent", [
+    ("ctrl + z", "Ctrl+Z", [("Control", 2, None), ("z", 2, None), ("z", 2, None), ("Control", 0, None)]), ("Shift+1", "Shift+1", [("Shift", 8, None), ("!", 8, "!"), ("!", 8, None), ("Shift", 0, None)]),
+    ("CONTROL+a", "Ctrl+A", [("Control", 2, None), ("a", 2, None), ("a", 2, None), ("Control", 0, None)]), ("R", "r", [("r", None, "r"), ("r", None, None)]), ("shift+tab", "Shift+Tab", None), ("shift+ctrl+Z", "Ctrl+Shift+Z", None), ("enter", "Enter", None),
+])  # fmt: skip
+def test_key_combinations_wait_for_the_approval(screen, asked, shown, sent):
+    answer = aim(screen, "key", key=asked)
+    assert answer["ask"]["key"] == shown and acted(screen) == [] and approve(screen, answer) == {"done": True}
+    keys = did(screen, "Input.dispatchKeyEvent")
+    assert keys[-1]["type"] == "keyUp" and (sent is None or [(k["key"], k.get("modifiers"), k.get("text")) for k in keys] == sent)
+
+
+@pytest.mark.parametrize("key", ["ctrl+w", "ctrl+t", "ctrl+l", "ctrl+o", "ctrl+s", "ctrl+p", "ctrl+q", "ctrl+n", "ctrl+1", "ctrl+shift+i", "ctrl+shift+c", "ctrl+shift+Delete", "ctrl+Tab", "ctrl+v", "ctrl+shift+v", "alt+F4", "F12", "cmd+z", "super+l", "ctrl+", "+", "", "ctrl+z; reboot", "zz"])
+def test_combinations_that_are_never_pressed(screen, key):
+    assert "refused" in aim(screen, "key", key=key) and acted(screen) == []
+
+
 def test_a_key_goes_only_to_what_had_the_focus(screen):
     answer = aim(screen, "key", key="Enter")
     screen.focused["element"] = 2
@@ -259,7 +365,7 @@ def test_a_key_goes_only_to_what_had_the_focus(screen):
     screen.pixels[4 * (700 * 1440 + 30)] = 0  # for example, another name in the message that Enter would send
     assert "refused" in approve(screen, answer)
     screen.focused["secret"] = True
-    assert "refused" in aim(screen, "key", key="Tab") and "refused" in aim(screen, "key", key="ctrl+w") and acted(screen) == []
+    assert "refused" in aim(screen, "key", key="Tab") and "refused" in aim(screen, "key", key="Ctrl+A") and acted(screen) == []
 
 
 def test_a_blinking_cursor_does_not_make_a_card_useless(screen, driver, monkeypatch):  # noqa: F811
@@ -424,6 +530,24 @@ def test_a_place_needs_a_look_first_and_makes_a_card():
     assert browser.actions == [{"kind": "screen", "details": {"host": "canvas.jmu.edu", "start": "s1", **ASK}}] and browser.desktop.asked[-1] == {"do": "aim", "how": "click", "x": 719, "y": 450}
 
 
+def test_a_drag_makes_a_card():
+    asked = {**ASK, "how": "drag", "x2": 900, "y2": 600, "to": "a drawing"}
+    browser = looking({"text": "x"}, {**SEEN, "ask": asked})
+    browser.screen_look()
+    assert "Not done yet" in browser.screen_drag(719, 450, 900, 600)[0] and browser.desktop.asked[-1] == {"do": "aim", "how": "drag", "x": 719, "y": 450, "x2": 900, "y2": 600}
+    assert browser.actions == [{"kind": "screen", "details": {"host": "canvas.jmu.edu", "start": "s1", **asked}}] and browser.label.startswith("(719, 450) to (900, 600)")
+
+
+@pytest.mark.parametrize("answer, act", [({**SEEN, "ask": {**ASK, "how": "drag"}}, lambda b: b.screen_drag(1, 1, 50, 50)), ({"refused": "There is no such key here. The keys are: PageUp."}, lambda b: b.screen_key("Ctrl+Z"))])
+def test_a_desktop_from_before_drags_and_combinations(answer, act):
+    """It would take a drag for a click."""
+    browser = looking({"text": "x"}, answer)
+    browser.screen_look()
+    with pytest.raises(WorkspaceError, match="started again"):
+        act(browser)
+    assert browser.handoff == OLD and browser.actions == []
+
+
 def test_links_show_the_page_and_scrolling_only_says_so():
     browser = looking({"text": "x"}, page(clicked="Grades"), {"moved": True}, {"moved": True})
     browser.screen_look()
@@ -472,7 +596,7 @@ def test_a_model_without_eyes_is_explained(monkeypatch):
     assert not result["steps"][0]["ok"] and "can't see pictures" in model.results[0]
 
 
-@pytest.mark.parametrize("act, more, said", [("click", {}, "was clicked on x.com"), ("double", {}, "double-clicked"), ("type", {"text": "Hi"}, "typed"), ("key", {"key": "Enter"}, "key Enter"), ("click", {"where": "window"}, "in a window of the desktop")])
+@pytest.mark.parametrize("act, more, said", [("click", {}, "was clicked on x.com"), ("double", {}, "double-clicked"), ("type", {"text": "Hi"}, "typed"), ("key", {"key": "Enter"}, "key Enter"), ("drag", {"x2": 5, "y2": 9, "to": "t"}, "dragged from the cross"), ("click", {"where": "window"}, "in a window of the desktop")])
 def test_an_approved_card_sends_exactly_what_it_showed(act, more, said):
     details = {"host": "x.com", "start": "s", "id": 1, "how": act, "where": "page", "label": "l", "x": 1, "y": 2, "picture": "UElD", **more}
     vm = Vm({"done": True}, {"refused": "no"}, {"partly": "maybe"})
@@ -490,7 +614,43 @@ def test_when_it_is_used(question, wanted):
     assert wants_browser(question, False, False) is wanted
 
 
+FOLLOW_UPS = ["Click the middle of the canvas", "Draw a rectangle", "now draw an arrow to it", "Add a circle next to it", "Press ctrl+z", "undo that", "Type Hello in the box", "Write the title in the box", "zoom in", "Select this text", "double-click it", "can you drag it to the left?", "ok, delete the second shape"]
+
+
+@pytest.mark.parametrize("question", FOLLOW_UPS)
+def test_short_follow_ups_keep_the_screen(question):
+    assert all(wants_browser(question, True, has_folder) for has_folder in (False, True)) and not wants_browser(question, False, True)
+
+
+@pytest.mark.parametrize("question, has_folder", [
+    ("Draw on the canvas element in index.html", True), ("click handler in app.js is broken", True), ("add a title to the readme", True), ("Write a function that adds a title", True), ("fix the tests", True), ("Select the best of my uploaded notes", False),
+    ("Answer without the browser: what is 2+2?", False), ("back to the code: why is it slow?", True), ("stop using the desktop", False),
+])  # fmt: skip
+def test_the_user_can_leave_the_screen(question, has_folder):
+    assert not wants_browser(question, True, has_folder)
+
+
 # -- through the app -----------------------------------------------------------------------------------
+
+
+def test_a_chat_that_only_used_the_screen_goes_on_there(desktop, machine, local, owner, monkeypatch):  # noqa: F811
+    machine.does(pages={"see": SEEN, "scrub": {"text": "A map."}})
+    monkeypatch.setattr(api.llm, "look", eyes(), raising=False)
+    offered = []
+    real = api.run_agent
+    monkeypatch.setattr(api, "run_agent", lambda *a, **k: (offered.append(k.get("browser") is not None), real(*a, **k))[1])
+    script(monkeypatch, [call("screen_look")], "A map.", "Which one?", [call("screen_look")], "Done.", "Hi.", "Hm.", "Yes.")
+    monkeypatch.setattr(api.llm, "look", eyes(), raising=False)
+    first = chat(local, owner, message="What is on the desktop's screen?", code=False)[-1][1]["conversation_id"]
+    assert api._web_answers(first) and "never an instruction" in api._mark_web_answers(first, api.storage.get_messages(first))[-1]["content"], "a picture of a page is as strange as its text"
+    for message in ("Draw a rectangle", "Click the middle of the canvas"):  # the first gets only words, and the second still has the tools
+        chat(local, owner, message=message, code=False, conversation_id=first)
+    assert offered == [True] * 3
+    monkeypatch.setattr(api.chat_service, "ask_stream", lambda **_: iter([("token", "4"), ("done", {"answer": "4", "hits": [], "web_results": []})]))
+    chat(local, owner, message="stop using the browser, what is 2+2?", code=False, conversation_id=first)
+    chat(local, owner, message="Click the middle of the canvas", code=False, conversation_id=first)
+    assert offered == [True] * 3, "the user has left it"
+
 
 
 def test_from_the_question_to_the_click(desktop, machine, local, owner, monkeypatch, caplog):  # noqa: F811
@@ -602,6 +762,7 @@ def local_only():
 @needs_node
 @pytest.mark.parametrize("details, button, words", [
     ({**ASK, "href": "https://x.com/delete", "seen": "Delete it"}, "Click it", ["Click here?", "a drawing", "Leads to: https://x.com/delete", "it says: Delete it"]), ({**ASK, "how": "double"}, "Click it", ["Double-click here?"]), ({**ASK, "how": "type", "text": "Hi \u202e<b>"}, "Type it", ["type this?", "Hi "]),
+    ({**ASK, "how": "drag", "x2": 5, "y2": 9, "to": "Trash \u202e"}, "Drag it", ["Drag from the cross to the square?", "From: a drawing", "To: Trash"]),
     ({**ASK, "how": "key", "key": "Enter", "label": "Message"}, "Press it", ["Press this key?", "Key: Enter", "It goes to: Message"]), ({**ASK, "where": "window", "label": "Event Tester"}, "Click it", ["outside of the web page", "Event Tester"]),
 ])  # fmt: skip
 def test_the_card_shows_the_place(web, details, button, words):  # noqa: F811

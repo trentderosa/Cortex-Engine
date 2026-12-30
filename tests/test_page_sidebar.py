@@ -325,6 +325,36 @@ def test_switching_hides_and_shows_what_belongs_to_coding(agent_page):
     assert page.run(pressed) == ["false", "true"] and page.run(CODE)[:2] == ["", "none"] and page.run("localStorage.getItem(MODE_KEY)") == "code"
 
 
+def test_switching_starts_a_new_chat_and_keeps_the_old_one(agent_page):
+    page = agent_page  # noqa: F811
+    page.run("byId('chatModeBtn').click()")
+    page.send("Remember the fig tree")
+    old, project = page.run("[conversationId, activeProjectId]")
+    assert old and "fig tree" in page.chat
+    page.run("(pendingFiles.push({ name: 'notes.txt' }), 0)")
+    page.run("byId('codeModeBtn').click()")
+    page.run("new Promise(r => setTimeout(r, 50))")
+    assert page.run("conversationId") is None and "fig tree" not in page.chat and page.run("activeProjectId") == project
+    assert page.run("pendingFiles.map(f => f.name)") == ["notes.txt"], "chosen for a message that was not sent yet"
+    page.run("(pendingFiles = [], 0)")
+    assert len(api.storage.get_messages(old)) == 2
+    page.run(f"loadConversation('{old}', true)")
+    page.run("new Promise(r => setTimeout(r, 50))")
+    assert page.run("conversationId") == old and "fig tree" in page.chat and page.run("codeMode()") is True
+    page.run("byId('codeModeBtn').click()")
+    page.run("new Promise(r => setTimeout(r, 50))")
+    assert page.run("conversationId") == old, "it was in this mode already"
+
+
+def test_a_card_that_goes_on_in_cortex_code_stays_in_its_chat(agent_page):
+    page = agent_page  # noqa: F811
+    page.run("byId('chatModeBtn').click()")
+    page.send("Hello")
+    old = page.run("conversationId")
+    page.run("continueAfter({ conversation_id: conversationId }, 'Approved. Go on.', true)")
+    assert page.run("[conversationId, codeMode()]") == [old, True]
+
+
 def test_the_desktop_and_the_vault_are_in_both(agent_page):
     page = agent_page  # noqa: F811
     page.run("byId('codeModeBtn').click()")
