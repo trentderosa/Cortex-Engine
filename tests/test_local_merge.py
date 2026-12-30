@@ -220,6 +220,9 @@ def test_the_question_to_the_model_has_no_tools_and_must_be_complete():
         def __init__(self, *events):
             self.events = events
 
+        def agent_context(self, model):
+            return 65536
+
         def chat_tools(self, messages, tools, *_, **__):
             assert tools == []
             yield from self.events

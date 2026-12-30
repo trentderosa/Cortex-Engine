@@ -4,6 +4,7 @@ import json
 import pytest
 
 from gpt_project import api
+from gpt_project.core.desktop import DesktopError
 from gpt_project.core.local_browser import Browser
 from gpt_project.core.stop_signal import Stopped
 from tests.test_desktop import machine  # noqa: F401
@@ -136,10 +137,26 @@ def test_a_sign_in_before_something_is_done_is_left_to_the_user(auto, owner, key
     assert turn(seen, OPEN)[1]["browser_actions"] and did(seen) == ["open"]
 
 
-def test_a_form_on_an_ordinary_page_is_left_to_the_user(auto, owner):  # noqa: F811
-    seen = browser(owner, {**SIGN_IN, "sign_in": False})
+@pytest.mark.parametrize("sign_in", [True, False])
+def test_when_the_model_asks_for_it_there_is_always_a_card(auto, owner, keychain, sign_in):  # noqa: F811
+    """What the VM answers then has no title, so "Sign in to delete your account" could not be seen. Nothing it reads on a page may lead to a sign-in either."""
+    keychain.get = lambda *a: pytest.fail("a password was looked up")
+    answer = {key: value for key, value in SIGN_IN.items() if key != "title"}
+    seen = browser(owner, {**answer, "sign_in": sign_in})
     seen.browser_fill_login(HOST)
-    assert did(seen) == ["login"] and seen.actions
+    assert did(seen) == ["login"] and seen.actions == [{"kind": "login", "details": {"host": HOST}}]
+
+
+def test_an_ordinary_page_with_a_name_field_after_it_is_no_wrong_password(auto, local, owner):  # noqa: F811
+    seen = browser(owner, SIGN_IN, SIGN_IN, {**FILLED, "need": "login", "still_there": True, "sign_in": False}, CANVAS)
+    _, result = turn(seen, OPEN, "Your exam: 93%.")
+    assert result["answer"] == "Your exam: 93%." and is_on(local, owner) == [True]
+
+
+@pytest.mark.parametrize("trouble", [DesktopError("no answer in time"), {"refused": "The page did not respond as expected: gone"}])
+def test_an_attempt_that_is_not_clear_is_not_repeated(auto, local, owner, trouble):  # noqa: F811
+    _, result = turn(browser(owner, SIGN_IN, SIGN_IN, trouble), OPEN)
+    assert "switched it off" in result["answer"] and is_on(local, owner) == [False]
 
 
 def test_a_refusal_in_the_vm_leads_to_the_card(auto, owner):  # noqa: F811
@@ -165,10 +182,10 @@ def test_a_wrong_password_is_sent_once_and_switches_it_off(auto, local, owner): 
     assert did(later) == ["open"]
 
 
-def test_it_tries_once_in_a_turn(auto, owner):  # noqa: F811
+def test_it_tries_once_in_a_turn(auto, local, owner):  # noqa: F811
     seen = browser(owner, SIGN_IN, SIGN_IN, FILLED, SIGN_IN)  # signed in, and asked again at once
     _, result = turn(seen, OPEN)
-    assert did(seen) == ["open", "login", "fill", "look"] and result["browser_actions"]
+    assert did(seen) == ["open", "login", "fill", "look"] and result["browser_actions"] and is_on(local, owner) == [False]
 
 
 def test_stop_ends_it(auto, owner):  # noqa: F811

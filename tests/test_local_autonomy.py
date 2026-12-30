@@ -271,6 +271,11 @@ def test_each_step_is_reminded_of_only_once(free, local, owner, folder, monkeypa
     assert payload["answer"] == "Fixed, and you did not want tests." and len(reminders(model)) == 1 and not model.replies
 
 
+def test_a_question_to_the_user_stays_one(free, local, owner, folder, monkeypatch):  # noqa: F811
+    model, payload, _ = go(local, owner, monkeypatch, free, [BRANCH], [FIX], "The tests need a key. **Shall I commit anyway?**")
+    assert payload["answer"].endswith("anyway?**") and reminders(model) == []
+
+
 def test_nothing_is_reminded_of_without_unfinished_work(free, local, owner, folder, monkeypatch):  # noqa: F811
     model, payload, _ = go(local, owner, monkeypatch, free, [call("read_file", path="calc.py")], "It subtracts.")
     assert payload["answer"] == "It subtracts." and reminders(model) == []

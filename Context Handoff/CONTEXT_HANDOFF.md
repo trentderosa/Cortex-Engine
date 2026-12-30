@@ -1015,7 +1015,8 @@ one project and folder and goes off when the folder is changed or detached. The 
 - After all steps were used, the next message starts with the files it had read.
 
 **Auto sign-in** (checkbox for each login in the Vault, column `local_logins.auto_sign_in`, off by default, off again when the website changes). `Browser._sign_in_alone` does what the click on the card does, with the same checks before the Keychain is opened and in the VM.
-The card stays when two logins of the website have it on, on a page that is not recognized as a sign-in page, when the address or title speaks of deleting, paying, confirming or changing a password, and after the one try per turn. After a wrong password it switches itself off, so that no account gets locked.
+The card stays when two logins of the website have it on, on a page that is not recognized as a sign-in page, when the address or title speaks of deleting, paying, confirming or changing a password, and after the one try per turn. After a wrong password, an attempt with an unclear end, or a website that asks again at once it switches itself off, so that no account gets locked.
+When the model calls `browser_fill_login` there is always a card. Not checked, as with the card: whether the website's own form posts to another https host.
 On the card, "Fill in and sign in" is the main button and Enter presses it; "Only fill in" is a quiet one.
 
 **Checked** with qwen4: `live_autonomy_check.py --large` (a feature in several places of an 898-line file, with tests, pull request and review: 17 steps, `tickets.py` read once), `live_autonomy_check.py`, `live_reliability_check.py`, `live_agent_commands_check.py`, and both halves of `live_browser_check.py` with Auto sign-in on the public test login. **Not tried: JMU's real sign-in.**
@@ -1080,7 +1081,7 @@ On the card, "Fill in and sign in" is the main button and Enter presses it; "Onl
 
 ## Changelog (newest first)
 
-- **2026-12-29 (aq)**: The agent keeps files in view during long work and doesn't stop halfway; Auto sign-in per login. Suite **2,835 passed** (SQLite; Postgres in CI). See section 0.33.
+- **2026-12-29 (aq)**: The agent keeps files in view during long work and doesn't stop halfway; Auto sign-in per login. Suite **2,841 passed** (SQLite; Postgres in CI). See section 0.33.
 - **2026-12-29 (ap)**: Phase 3, slice 3: Vault in the macOS Keychain, sign-ins, drafts and clicks behind cards, and a reviewer that reads whole pull requests. Suite **2,757 passed** (SQLite; Postgres in CI). See section 0.32.
 - **2026-12-29 (ao)**: Phase 3, slice 2: read-only browser tools for the agent in the desktop VM. Suite **2,633 passed** (SQLite; Postgres in CI). See section 0.31.
 - **2026-12-29 (an)**: Phase 3, slice 1: the Linux desktop in Local Cortex. Suite **2,311 passed** (SQLite; Postgres in CI). See section 0.30.

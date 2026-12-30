@@ -817,7 +817,7 @@ def run_agent(
                 if content and not broken:
                     if reason == "length":
                         content += "\n\n(This answer was cut off because it became too long.)"
-                    left = progress.left(runner is not None and len(commands) < most_commands) if pilot and pilot.on() and not stop and used < most_steps else ""
+                    left = progress.left(runner is not None and len(commands) < most_commands) if pilot and pilot.on() and not stop and used < most_steps and not content.rstrip(" *_)\"'").endswith("?") else ""  # a question is for the user
                     if not left:
                         break
                     messages.append({"role": "assistant", "content": content})

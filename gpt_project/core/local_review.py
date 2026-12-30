@@ -85,7 +85,7 @@ def ask(llm, messages: list[dict], model: str | None, stop: StopSignal, effort: 
     """One answer of the local model without any tools. Raises ReviewError if it was cut off."""
     text, reason = "", ""
     try:
-        for kind, data in llm.chat_tools(messages, [], MAX_OUTPUT_TOKENS, model, stop, effort=effort):
+        for kind, data in llm.chat_tools(messages, [], MAX_OUTPUT_TOKENS, model, stop, effort=effort, num_ctx=llm.agent_context(model)):  # like the agent, so that Ollama does not load the model again
             stop.check()
             if kind == "content":
                 text += data

@@ -92,6 +92,7 @@ def fit(messages: list[dict], budget: int) -> None:
             call = waiting.pop(0)
             pairs.append((call, message, call["function"]["name"], arguments(call)))
     touched = {given["path"]: at for at, (_, _, _, given) in enumerate(pairs) if isinstance(given.get("path"), str)}
+    unseen = len(next((m["tool_calls"] for m in reversed(messages) if m.get("tool_calls")), []))  # the last calls: the model has not read their results yet
     ways: list[tuple[int, int, int, str, dict]] = []  # (how much it is needed, when it was last used, its place, what goes, where)
     outputs = 0
     for at in range(len(pairs) - 1, -1, -1):
@@ -109,12 +110,13 @@ def fit(messages: list[dict], budget: int) -> None:
         elif name in ("run_command", "review_pr_diff", "gh_pr_check_logs"):
             outputs += 1
             need = 2 if outputs <= 2 else 1  # what has to be fixed now
+        need += 10 * (at >= len(pairs) - unseen)
         if at < len(pairs) - 1:  # never the newest result
             ways.append((need, used, at, "result", result))
         if name == "propose_new_file":  # what it wrote is as good as a read
-            ways.append((0 if rewritten else 2, used, at, "arguments", call))
+            ways.append((0 if rewritten else max(need, 2), used, at, "arguments", call))
         elif name == "propose_file_edit":
-            ways.append((1, used, at, "arguments", call))
+            ways.append((need, used, at, "arguments", call))
     for _, _, _, what, where in sorted(ways, key=lambda way: way[:3]):
         if total <= target:
             return

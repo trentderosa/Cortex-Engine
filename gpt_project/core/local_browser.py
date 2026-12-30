@@ -271,15 +271,18 @@ class Browser:
         host = _host(str(answer.get("url") or ""))
         if host != wanted:
             raise WorkspaceError(f"The page that is open belongs to {host or 'no website'} and not to {wanted}. A login is only ever filled in on exactly its own website.")
-        return self._offer_login(answer)
+        return self._offer_login(answer, by_model=True)
 
     # -- behind them ---------------------------------------------------------------------------
     def _no_draft(self) -> None:
         if any(action["kind"] == "draft" for action in self.actions):
             raise WorkspaceError("The user first has to decide about the texts on the card. End your answer now.")
 
-    def _offer_login(self, answer: dict) -> tuple[str, str]:
-        """A card for this page's sign-in, if a login can be filled in there. Otherwise the user has to do it."""
+    def _offer_login(self, answer: dict, by_model: bool = False) -> tuple[str, str]:
+        """A card for this page's sign-in, if a login can be filled in there. Otherwise the user has to do it.
+
+        by_model: the model asked for it. That always makes a card: only the website itself asking for a sign-in can lead to Auto sign-in.
+        """
         host, login = _host(str(answer["url"])), answer.get("login") or {}
         need, shown = answer.get("need"), _plain(host)
         told = f"{host} shows a sign-in page. Only the user can go on there."
@@ -300,7 +303,7 @@ class Browser:
         if why:
             self.handoff = SIGN_IN_YOURSELF.format(host=shown, why=why)
             return told, f"{host} asks you to sign in"
-        done, note = self._sign_in_alone(host, answer)
+        done, note = (None, "") if by_model else self._sign_in_alone(host, answer)
         if done:
             return done
         self.actions = [{"kind": "login", "details": {"host": host}}]
@@ -321,7 +324,10 @@ class Browser:
         It does what the click on the card does, with all its checks: here, before the password is looked up, and in the VM in the moment it is filled in.
         """
         shown = _plain(host)
-        if not self.vault or host in self._tried or not answer.get("sign_in") or _BEFORE_ACTING.search(f"{unquote(unquote(str(answer.get('url'))))} {answer.get('title') or ''}"):
+        if self.vault and host in self._tried and (login := self.vault.auto(host)):
+            self.vault.stop_auto(login["id"])
+            return None, AUTO_OFF.format(host=shown, why="the website asked for the sign-in again right after it.")
+        if not self.vault or not answer.get("sign_in") or _BEFORE_ACTING.search(f"{unquote(unquote(str(answer.get('url'))))} {answer.get('title') or ''}"):
             return None, ""
         login = self.vault.auto(host)
         if not login:
@@ -333,14 +339,18 @@ class Browser:
             login, password = self.vault.secret(login["id"])
             done = fill_login(self, host, login["username"], password, True)
         except Unclear as exc:
-            self.handoff = f"{exc} Then reply \"ready\"."
+            self.vault.stop_auto(login["id"])
+            self.handoff = AUTO_OFF.format(host=shown, why=exc) + 'Then reply "ready".'
             return (f"The app tried to sign the user in on {host}, but it is not clear whether that worked.", f"Auto sign-in on {host}: not clear"), ""
         except (NotDone, VaultError) as exc:
+            if str(exc).startswith("The page did not respond"):  # perhaps after the login was sent
+                self.vault.stop_auto(login["id"])
+                return None, AUTO_OFF.format(host=shown, why=exc)
             return None, AUTO_NOT.format(host=shown, why=exc)
         if done.get("wrong"):
             self.vault.stop_auto(login["id"])
             return None, AUTO_OFF.format(host=shown, why=done["summary"])
-        if not done["go_on"]:
+        if not done["go_on"] and done.get("wrong") is not False:
             self.handoff = done["summary"]
             return (f"The app filled in the user's login on {host}. Only the user can go on there.", f"Auto sign-in on {host}: waiting for you"), ""
         text, summary = self._show(self._ask({"do": "look"}))
@@ -529,7 +539,7 @@ def fill_login(desktop: Desktop | Browser, host: str, username: str, password: s
         if password and "password" not in now["done"]:
             return {"summary": f"Only the user name was filled in on {name}. Look at the Desktop panel: it may be wrong, or you have to finish the sign-in there. Then reply \"ready\".", "go_on": False, "worked": False}
         more = " It also asks for a captcha." if now.get("captcha") else ""
-        return {"summary": f"{name} still shows its sign-in page.{more} Look at the Desktop panel: the user name or password may be wrong.", "go_on": False, "worked": False, "wrong": True}
+        return {"summary": f"{name} still shows its sign-in page.{more} Look at the Desktop panel: the user name or password may be wrong.", "go_on": False, "worked": False, "wrong": now.get("sign_in") is not False}
     if now.get("sign_in") is False:
         return {"summary": f"The login was sent to {name}, and its sign-in page is gone.", "go_on": True, "worked": True}
     if now.get("need") == "captcha":

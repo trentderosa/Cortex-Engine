@@ -105,6 +105,15 @@ def test_what_it_wrote_itself_is_as_good_as_a_read():
     assert messages[4]["tool_calls"][0]["function"]["arguments"]["content"] == code and results(messages)[0].startswith("[Removed")
 
 
+def test_results_that_the_model_has_not_read_yet_go_last():
+    names = ("old.py", "a.py", "b.py", "c.py")
+    messages = talk(("read_file", {"path": "old.py"}, shown("old.py", "x = 1\n" * 400)), ("propose_file_edit", {"path": "old.py", "old_text": "x", "new_text": "y", "reason": "r"}, "ok"))
+    messages.append({"role": "assistant", "content": "", "tool_calls": [call("read_file", path=name) for name in names[1:]]})
+    messages += [{"role": "tool", "tool_name": "read_file", "content": shown(name, f"{name[0]} = 1\n" * 400)} for name in names[1:]]
+    fit(messages, size(messages) - 200)
+    assert [r.startswith("[Removed") for r in results(messages)] == [True, False, False, False, False]
+
+
 def test_the_note_says_where_things_are():
     messages = talk(("read_file", {"path": "S.java"}, shown("S.java", JAVA)), ("list_files", {}, "."))
     fit(messages, 2000)
