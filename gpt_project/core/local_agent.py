@@ -19,7 +19,7 @@ from . import local_review
 from .attachments import estimate_tokens
 from .llm_wrapper import LLMEmptyResponse, LLMError, thinking_tokens
 from .local_actions import Autopilot
-from .local_browser import Browser
+from .local_browser import DRAFT, Browser
 from .local_commands import Command, CommandRunner, limit_seconds, read_argv, report, show, summarize
 from .local_git import GitRepo
 from .local_github import GitAction, GitHub, describe
@@ -276,7 +276,7 @@ for _described in GITHUB_TOOLS:
     if "number" in _described["function"]["parameters"]["properties"]:
         _described["function"]["parameters"]["properties"]["number"]["type"] = "integer"
 GITHUB_TOOLS[1]["function"]["parameters"]["properties"]["files"].update(type="array", items={"type": "string"})
-# For a turn that looks at websites (local_browser.py), which has these and no others. There is none for typing.
+# For a turn with websites (local_browser.py), which has these and no others. What fills in, sends or changes something only makes a card.
 BROWSER_TOOLS = [
     _tool("browser_status", "Whether the desktop and its Chromium are running, and the address and title of the tab that is open.", {}),
     _tool("browser_open_url", "Open a public website in the tab that is open, and get the page.", {"url": "The address, with https://."}),
@@ -284,8 +284,13 @@ BROWSER_TOOLS = [
     _tool("browser_click", "Click a link, tab or menu of the latest page, and get the page after that. Not for buttons that send or change something.", {"element_id": "Its number in the latest page."}),
     _tool("browser_scroll", "Scroll the page, and get the page from there on.", {"direction": "Where to: down, up, top or bottom."}),
     _tool("browser_back", "Go back to the page before, and get it.", {}),
+    _tool("browser_type", "Put text into a field of the latest page. A search box is searched at once. For other fields the user approves the text first: call this once for each field of the form, one after the other.",
+          {"element_id": "Its number in the latest page.", "text": "The whole text for this field. Never a user name, password or code."}),
+    _tool("browser_fill_login", "Ask the user to sign in on the page that is open, with a card. You never see the login.", {"domain": "The website of the open page, for example mylogin.jmu.edu."}),
+    _tool("vault_list_domains", "The websites for which the user has saved a login. Names only.", {}),
 ]
-BROWSER_TOOLS[3]["function"]["parameters"]["properties"]["element_id"]["type"] = "integer"
+for _number in (3, 6):
+    BROWSER_TOOLS[_number]["function"]["parameters"]["properties"]["element_id"]["type"] = "integer"
 BROWSER_TOOLS[4]["function"]["parameters"]["properties"]["direction"]["enum"] = ["down", "up", "top", "bottom"]
 _BROWSER_NAMES = {tool["function"]["name"] for tool in BROWSER_TOOLS}
 
@@ -749,7 +754,7 @@ def run_agent(
     if browser:
         tools = BROWSER_TOOLS
     most_steps, most_commands = (AUTO_STEPS, AUTO_COMMANDS) if pilot else (MAX_STEPS, MAX_COMMANDS)
-    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
+    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (400 if browser else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
     steps: list[dict] = []
     proposed: list[Change] = []
     commands: list[Command] = []
@@ -798,6 +803,8 @@ def run_agent(
                     content = "I stopped before I could finish an answer. The steps I took are listed with this message."
                     if stop == "approval":
                         content = "I would like to run the command below. I continue when you have run it."
+                    if browser and browser.actions:
+                        content = browser.handoff or DRAFT
                     if stop == "git":
                         content = "The card below waits for your approval. I can go on after that."
                     if proposed:
@@ -890,4 +897,5 @@ def run_agent(
         carry = [read for read in carry if read["name"] not in _GITHUB_READS]  # a push starts new checks
     yield "done", {
         "answer": content, "steps": steps, "changes": proposed, "commands": commands, "git_actions": git_actions, "stopped": stopped, "carry": carry,
+        "browser_actions": browser.actions if browser and not stopped else [],
     }  # fmt: skip

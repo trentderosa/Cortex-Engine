@@ -148,9 +148,9 @@ def test_what_the_reviewer_cannot_see_is_never_clean(ready, shop, store):
     git(ready, "add", "logo.png")
     commit(ready, {".env.local": "A=1\n", "big.txt": "word " * 60_000, ".gitattributes": "calc.py -diff\n"}, "More")
     git(ready, "push", "-q", str(shop.path), "feat/x")
-    m = merger(ready, store, *[CLEAN] * 6)
+    m = merger(ready, store, *[CLEAN] * 40)
     text, summary = m.review()
-    assert summary == "#12 not complete" and "logo.png (not a text file)" in text and "big.txt (too large)" in text and "may hold secrets" in text and ".env" not in text
+    assert summary == "#12 not complete" and "logo.png (not a text file)" in text and "big.txt" not in text and "may hold secrets" in text and ".env" not in text
     seen = json.dumps(m.asked)
     assert "return a + b" in seen, "a setting of the repository can't hide a file from the reviewer"
     assert "A=1" not in seen
@@ -176,6 +176,21 @@ def test_a_large_change_is_reviewed_in_parts(ready, shop, store):
     assert m.review()[1] == "#12 1 to fix", "one part is enough"
     assert len(m.asked) > 1 and f"part 2 of {len(m.asked)}" in m.asked[1][1]["content"]
     assert all(sum(f"+x{n} = 1" in q[1]["content"] for q in m.asked) == 1 for n in range(4))
+
+
+def test_a_pull_request_with_six_files_and_a_thousand_lines_is_read_completely(ready, shop, store):
+    files = {f"shop/m{n}.py": "".join(f"def f{n}_{k}(value):\n    return value + {k}  # what line {k} of module {n} is for\n" for k in range(90)) for n in range(4)}
+    files["tests/test_m0.py"] = "".join(f"def test_f0_{k}():\n    assert f0_{k}(1) == {k + 1}\n" for k in range(90))
+    files["shop/large.py"] = "".join(f"LARGE_{k} = {k}  # {'x' * 40}\n" for k in range(2500))  # more than one part by itself
+    commit(ready, files, "Large")
+    git(ready, "push", "-q", str(shop.path), "feat/x")
+    m = merger(ready, store, *[CLEAN] * 40)
+    text, summary = m.review()
+    assert summary == "#12 clean" and "Not reviewed" not in text
+    sent = "\n".join(q[1]["content"] for q in m.asked)
+    for content in files.values():
+        assert all(f"+{line}" in sent for line in content.splitlines())
+    assert m.propose("r").kind == "merge"
 
 
 def test_uncommitted_work_in_the_same_files_stops_it(ready, shop, store):

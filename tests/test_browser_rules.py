@@ -159,13 +159,19 @@ def chromium(driver, monkeypatch):
     """The driver with a stand-in for Chromium. .now: the element as it is at the click. .page: what a snapshot finds."""
     made = driver.Chromium.__new__(driver.Chromium)
     made.stop, made.loading, made.gone, made.number = driver.threading.Event(), None, False, 0
+    made.secrets, made.write = [], 0  # write: the pipe
     made.one, made.turn, made.run_now, made.ended, made.reading = driver.threading.Lock(), driver.threading.Lock(), None, [], None
+    made.typing = ""
     made.calls, made.now, made.spot = [], None, {"x": 1, "y": 2, "free": True}
-    made.page = {"url": "https://canvas.jmu.edu/", "title": "Dashboard", "text": "Hi", "items": [], "moreItems": 0, "passwords": 0, "fields": 0, "frames": [], "length": 5000}
+    made.page = {"url": "https://canvas.jmu.edu/", "title": "Dashboard", "text": "Hi", "items": [], "moreItems": 0, "passwords": 0, "fields": 0, "frames": [], "captcha": False, "length": 5000}
 
     def call(method, session=None, seconds=10, **params):
         made.calls.append((method, params))
         script = params.get("functionDeclaration", "")
+        if params.get("returnByValue") and ".data" in params.get("expression", ""):
+            return {"result": {"value": json.loads(json.dumps(made.page))}}
+        if script == driver.TYPE:
+            return {"result": {"value": made.typing}}
         if "this.data" in script:
             return {"result": {"value": json.loads(json.dumps(made.page))}}
         if "describe" in script:
@@ -175,8 +181,20 @@ def chromium(driver, monkeypatch):
         return {"result": {"objectId": "kept"}}
 
     made.call, made.apart, made.settle, made.tab = call, lambda session: 1, lambda session: None, lambda: ("s", "t")
-    made.run = lambda session, script, *args, **more: [made.page["url"], "x"]
+    made.logins = []  # what the login form says, one after the other. The last one stays
+
+    def run(session, script, *args, **more):
+        if script == driver.LOGIN:
+            made.calls.append(("LOGIN", args))
+            return made.logins.pop(0) if len(made.logins) > 1 else made.logins[0]
+        return made.page["url"].split("/")[2] if "location.host" in script and "href" not in script else [made.page["url"], "x"]
+
+    made.run = run
     return made
+
+
+def form(host="login.example.com", user=True, password=True, **more):
+    return {"born": 1, "url": f"https://{host}/", "host": host, "https": True, "user": user, "pass": password, "several": False, "safe": True, **more}
 
 
 def did(chromium, method):
@@ -184,10 +202,10 @@ def did(chromium, method):
 
 
 def test_only_what_can_be_clicked_gets_a_number(chromium):
-    chromium.page["items"] = [link("Grades"), {"tag": "button", "kind": "button", "label": "Submit", "href": ""}, {"tag": "button", "kind": "opens", "label": "Courses", "href": ""}, link("Log out")]
+    chromium.page["items"] = [link("Grades"), {"tag": "button", "kind": "button", "label": "Submit", "href": ""}, {"tag": "button", "kind": "opens", "label": "Courses", "href": ""}, link("Log out"), {"tag": "input", "kind": "button", "label": "Agree", "href": ""}]
     page = chromium.answer({"do": "look"})
-    assert [(i["id"], i["label"]) for i in page["items"]] == [(1, "Grades"), (2, "Courses")] and page["blocked"] == ["Submit"]
-    assert [i["id"] for i in chromium.answer({"do": "look"})["items"]] == [3, 4]  # an old number never means something new
+    assert [(i["id"], i["label"], i["ask"]) for i in page["items"]] == [(1, "Grades", False), (2, "Submit", True), (3, "Courses", False), (4, "Log out", True)] and page["blocked"] == ["Agree"]
+    assert [i["id"] for i in chromium.answer({"do": "look"})["items"]] == [5, 6, 7, 8]  # an old number never means something new
     assert "latest snapshot" in chromium.answer({"do": "click", "id": 1})["refused"]
 
 
@@ -229,7 +247,9 @@ def test_a_menu_is_clicked_only_if_nothing_covers_it(chromium, free, clicks):
 
 def test_a_sign_in_page_is_not_passed_on(chromium):
     chromium.page.update(url="https://mylogin.jmu.edu/", title="MyLogin", text="secret")
-    assert chromium.answer({"do": "look"}) == {"url": "https://mylogin.jmu.edu/", "title": "MyLogin", "sign_in": True}
+    chromium.logins = [form(host="mylogin.jmu.edu")]
+    found = chromium.answer({"do": "look"})
+    assert found["sign_in"] is True and found["need"] == "login" and "secret" not in json.dumps(found) and "items" not in found
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8099/", "http://192.168.1.1/admin"])
@@ -273,8 +293,131 @@ def test_stop_ends_only_its_own_run(chromium):
     assert "url" in chromium.ask({"do": "look", "run": "next"})
 
 
-def test_there_is_nothing_for_typing(chromium, driver):
-    with pytest.raises(KeyError):
-        chromium.answer({"do": "type", "text": "x"})
-    source = (dt.FILES / "cortex-driver").read_text()
-    assert "dispatchKeyEvent" not in source and "insertText" not in source and "insert_text" not in source
+FIELD = {"tag": "textarea", "kind": "field", "label": "Message", "href": "", "search": False, "filled": False}
+SEARCH = {**FIELD, "tag": "input", "label": "Search", "search": True}
+SEND = {"tag": "button", "kind": "button", "label": "Send", "href": "", "submits": True}
+
+
+def looked(chromium, *items):
+    chromium.page["items"] = list(items)
+    return chromium.answer({"do": "look"})["items"]
+
+
+def test_only_a_search_box_takes_text_without_approval(chromium):
+    looked(chromium, FIELD, SEARCH)
+    chromium.now = FIELD
+    assert "approve" in chromium.answer({"do": "type", "id": 1, "text": "x"})["refused"] and not did(chromium, "Input.dispatchKeyEvent")
+    chromium.now = SEARCH
+    assert "url" in chromium.answer({"do": "type", "id": 2, "text": "x"}) and len(did(chromium, "Input.dispatchKeyEvent")) == 2
+
+
+def test_a_draft_goes_only_into_the_fields_on_the_card(chromium):
+    looked(chromium, FIELD)
+    draft = {"do": "draft", "host": "canvas.jmu.edu", "fields": [{"id": 1, "label": "Message", "text": "Hi"}]}
+    for now, host in (({**FIELD, "label": "To"}, "canvas.jmu.edu"), (SEND, "canvas.jmu.edu"), (None, "canvas.jmu.edu"), (FIELD, "other.com")):
+        chromium.now = now
+        assert "refused" in chromium.answer({**draft, "host": host})
+    assert not [p for p in did(chromium, "Runtime.callFunctionOn") if "insertText" in p["functionDeclaration"]]
+    chromium.now = FIELD
+    assert chromium.answer(draft) == {"done": 1} and not did(chromium, "Input.dispatchKeyEvent") and not did(chromium, "Input.dispatchMouseEvent")
+    chromium.typing = "focus"
+    assert "refused" in chromium.answer(draft)
+
+
+def test_an_approved_click_hits_only_what_the_card_showed(chromium):
+    looked(chromium, SEND)
+    chromium.now = SEND
+    assert "refused" in chromium.answer({"do": "click", "id": 1}), "without a card it is never clicked"
+    act = {"do": "act", "id": 1, "label": "Send", "href": "", "host": "canvas.jmu.edu"}
+    for wrong in ({"label": "Delete"}, {"href": "https://x.com/"}, {"host": "other.com"}, {"id": 2}):
+        assert "refused" in chromium.answer({**act, **wrong})
+    assert not did(chromium, "Input.dispatchMouseEvent")
+    assert chromium.answer(act) == {"done": True} and len(did(chromium, "Input.dispatchMouseEvent")) == 3
+    assert "refused" in chromium.answer(act), "one approval is one click"
+
+
+@pytest.mark.parametrize("item", [
+    SEND, {"tag": "input", "kind": "button", "label": "Pay", "presses": True, "submits": True}, link("Log out", "https://canvas.jmu.edu/logout"), link("Enroll", "javascript:submitAction()"), {"tag": "button", "kind": "opens", "label": "Delete"},
+])  # fmt: skip
+def test_what_acts_needs_a_card(item):
+    with pytest.raises(Refused):
+        check_click(item)
+    rules.needs_card(item)
+
+
+@pytest.mark.parametrize("item", [
+    {**SEND, "label": ""}, {**SEND, "inside": True}, {"tag": "input", "kind": "button", "label": "Agree"}, {"tag": "select", "kind": "button", "label": "Term"}, FIELD, link("File", "https://x.com/a.zip"), link("Mail", "mailto:a@example.com"),
+    link("Router", "http://192.168.1.1/reboot"), link("Slides", download=True), {},
+])  # fmt: skip
+def test_what_is_never_clicked(item):
+    with pytest.raises(Refused):
+        rules.needs_card(item)
+
+
+# -- signing in ----------------------------------------------------------------------------------------
+
+FILL = {"do": "fill", "host": "login.example.com", "username": "Trent@Example.com", "password": "p&ss w0rd!", "submit": True}
+
+
+def filled(chromium):
+    return [args for args in did(chromium, "LOGIN") if args[1]]
+
+
+def test_the_login_is_filled_in_and_sent(chromium):
+    chromium.page.update(url="https://home.example.com/", title="Home")
+    chromium.logins = [form(done=["username", "password"]), form(done=[]), form(user=False, password=False)]
+    answer = chromium.ask(FILL)
+    assert answer["done"] == ["username", "password"] and answer["sent"] is True and answer["sign_in"] is False
+    assert filled(chromium) == [("login.example.com", {"username": FILL["username"], "password": FILL["password"]}, False)]
+
+
+def test_a_password_on_a_second_page(chromium):
+    first, second = form(password=False), form(url="https://login.example.com/2")
+    chromium.page.update(url="https://home.example.com/", title="Home")
+    chromium.logins = [{**first, "done": ["username"]}, {**first, "done": []}, second, {**second, "done": ["password"]}, {**second, "done": []}, form("home.example.com", False, False)]
+    answer = chromium.ask(FILL)
+    assert answer["done"] == ["username", "password"] and answer["sign_in"] is False and [list(args[1]) for args in filled(chromium)] == [["username", "password"], ["password"]]
+
+
+def test_nothing_is_filled_in_on_another_page(chromium):
+    chromium.logins = [form("evil.com", done=None)]
+    assert "Nothing was filled in" in chromium.ask(FILL)["refused"]
+
+
+def test_a_login_never_comes_back(chromium):
+    from urllib.parse import quote, quote_plus
+
+    chromium.logins = [form(done=["username", "password"])]
+    chromium.ask({**FILL, "submit": False})
+    name, word = FILL["username"], FILL["password"]
+    chromium.page.update(url=f"https://www.example.com/x?user={quote_plus(name)}&p={quote_plus(word)}", title=f"Hi {name}", text=f"{word} {name.lower()} {quote(word)}",
+                         items=[link(f"{name}'s page", f"https://login.example.com/u/{quote(name, safe='')}")])  # fmt: skip
+    answer = chromium.ask({"do": "look"})
+    sent = json.dumps(answer).lower()
+    assert "trent" not in sent and "w0rd" not in sent and answer["url"].startswith("https://www.example.com/x?user=(hidden)") and answer["items"][0]["label"] == "(hidden)'s page"
+
+
+@pytest.mark.parametrize("url", ["http://login.example.com/", "https://login.example.com:8443/", "https://192.168.1.1/", "https://user@login.example.com/"])
+def test_where_no_login_is_ever_used(url):
+    with pytest.raises(Refused):
+        rules.login_host(url)
+
+
+@pytest.mark.parametrize("facts, title, expected", [
+    ({"login": {"user": True}}, "MyLogin", "login"), ({"login": {"user": True, "pass": True}, "captcha": True}, "Sign in", "login"), ({"login": {}}, "MyLogin", "code"), ({"login": {}, "captcha": True}, "x", "captcha"),
+    ({"login": {"user": True}}, "Two-Factor Authentication", "code"), ({"login": {"user": True, "pass": True}, "frames": ["api-1.duosecurity.com"]}, "x", "code"),
+])  # fmt: skip
+def test_what_a_sign_in_page_waits_for(facts, title, expected):
+    assert rules.sign_in_need("https://mylogin.jmu.edu/", title, facts) == expected
+
+
+def test_the_page_can_not_choose_where_a_login_goes(driver):
+    """Checked where it is filled in, in the same step. The real browser is in the live check."""
+    script = driver.LOGIN
+    guard = "if (!state.https || location.host !== host || window.top !== window || state.several || !safe) return"
+    assert guard in script and script.index(guard) < script.index("put(user") and "contentDocument" not in script and "iframe" not in script.lower()
+
+
+def test_the_desktops_chromium_keeps_no_passwords_and_no_bad_certificates():
+    policies = json.loads((dt.FILES / "policies.json").read_text())
+    assert policies["PasswordManagerEnabled"] is False and policies["SSLErrorOverrideAllowed"] is False

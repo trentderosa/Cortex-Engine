@@ -26,8 +26,8 @@ if TYPE_CHECKING:
     from .local_store import LocalStore
 
 MAX_REVIEWS = 6  # per message
-MAX_REVIEWED_FILES = 100
-MAX_FILE_DIFF_CHARS = 200_000
+MAX_REVIEWED_FILES = 300
+MAX_FILE_DIFF_CHARS = 2_000_000
 MAX_BELOW = 200  # changed files below a name that was a folder before, or is one now
 CONTEXT_LINES = 12  # around each change
 WAIT_SECONDS = 900  # for checks to finish

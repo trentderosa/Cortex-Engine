@@ -960,6 +960,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 ## 0.31 Phase 3, slice 2: the agent reads websites in the desktop's Chromium (2026-12-29, branch `feat/browser-tools`)
 
 **What it is:** "Check my JMU Canvas dashboard for recent grades, announcements, and due dates" in any signed-in chat of Local Cortex. The Desktop pane opens by itself, each step shows live, and Stop ends it.
+- (Typing, sign-ins and clicks with approval came with slice 3, section 0.32, which replaces what this section says about them.)
 - **Six tools, only for reading:** `browser_status`, `browser_open_url`, `browser_snapshot`, `browser_click`, `browser_scroll`, `browser_back`. Each step returns the new page, so the model needs fewer calls.
 - **A turn of its own** (`core/local_browser.py`, `_open_browser` in `api.py`): `wants_browser` decides from the message: it must point at a website or at Canvas/MyMadison, not only mention one. The chat goes on in the browser after that, except for messages about the user's own files and texts. In a project with a folder, messages about code stay with the coding agent.
   The browser turn has no files, memory, folder, commands or GitHub, also with Full Autonomy. Its answers don't become project memory, and the coding agent sees them marked as information from websites.
@@ -976,7 +977,29 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 - **Checked:** `scripts/live_browser_check.py` (new, about 2 minutes, with the model; `--no-model` is faster) passed with the real VM, among it a listener on this Mac that no page could reach. `qwen4:35b-a3b` got every fact right on a simulated Canvas with a hostile
   announcement, which it reported. **Not tried: Canvas and MyMadison after a real sign-in.**
 - **After this update** a running desktop has to be stopped and started once; the image is built again and the logins stay.
-- **Next (slice 3 ideas):** what Canvas and MyMadison show after a real sign-in; PDFs (syllabus); reading several courses faster.
+
+## 0.32 Phase 3, slice 3: the Vault, sign-ins, drafts, and a reviewer that reads everything (2026-12-29, branch `feat/vault-sign-in`)
+
+**Vault** (`core/vault.py`, button "Vault" next to Desktop, routes `/vault`): add, change and delete logins (website, label, user name, password). The password is a generic password in the login keychain under the service "Cortex Engine Vault", written through
+Apple's Security framework with ctypes (no new dependency; the `security` command would show it in the list of processes). The table `local_logins` holds the rest. The page never gets a password back.
+Any program that runs with the same Python binary could ask the Keychain for these entries without a question from macOS; that is the limit of a tool that is not a signed app.
+
+**Cards** (`local_browser_actions`, `renderBrowserCard`, `POST /browser-actions/{id}/approve|reject`). The agent's tools only write a card. `perform`, `check_login_page` and `fill_login` in `core/local_browser.py` do it, and only the route behind the click calls them. Full Autonomy has no path to them.
+- **Sign in:** made by itself when a sign-in page opens, or by `browser_fill_login(domain)` for a page that also has a login form. The user picks a saved login of exactly this host, or types one, and may save it (only if the page did not show its login again). "Only fill in" doesn't send it.
+  Checks: exact host (`jmu.edu` is not `mylogin.jmu.edu`), https on port 443, one password field, a form that is sent with https, fields of the page itself and not of a frame. First before the Keychain is opened, then in the VM in the same step that fills the fields.
+  A password on a second page is filled in if the host is still the same. JMU's sign-in is `mylogin.jmu.edu`.
+- **After it:** the page goes on by itself if the sign-in page is gone. For a code, Duo, a passkey or a captcha the user is asked to finish it and reply "ready".
+- **Drafts:** `browser_type` searches at once only in GET search boxes, and only on websites that the user or the model chose (section 0.31). Everything else is collected on one card with the exact texts. In an editor with text (a signature), the text goes in front.
+- **Clicks:** what acts gets a number and "asks first". The approved click is a real one, only on the element with the same name, address and website as on the card.
+- **What was filled in never comes back:** the driver replaces user names and passwords by "(hidden)" in everything it returns, also in addresses.
+- The model hears next to each question what became of its cards; before, it believed that an approved card was still waiting.
+
+**The reviewer reads every line** (`core/local_review.py`): a file that is too large for one part is read in pieces with their real line numbers and some lines of overlap, a file goes with its tests, and each part lists what the others contain. More than 40 parts: no verdict, so no merge.
+
+**Checked:** `scripts/live_browser_check.py` (halves `--no-model` and `--only-model` can run at the same time) with the real VM, the real Keychain, crafted https pages (other website, frame, http, two password fields, second page, no form, Send) and the public test login of the-internet.herokuapp.com, where `qwen4:35b-a3b` went on behind the sign-in.
+**Not tried: a real sign-in at JMU or Google, or a real e-mail.** Google may refuse an automated browser.
+**After this update** a running desktop has to be stopped and started once; logins in it stay.
+**Next:** what Canvas and MyMadison show after a real sign-in; PDFs (syllabus); reading several courses faster.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -1038,6 +1061,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 
 ## Changelog (newest first)
 
+- **2026-12-29 (ap)**: Phase 3, slice 3: Vault in the macOS Keychain, sign-ins, drafts and clicks behind cards, and a reviewer that reads whole pull requests. Suite **2,745 passed** (SQLite; Postgres in CI). See section 0.32.
 - **2026-12-29 (ao)**: Phase 3, slice 2: read-only browser tools for the agent in the desktop VM. Suite **2,633 passed** (SQLite; Postgres in CI). See section 0.31.
 - **2026-12-29 (an)**: Phase 3, slice 1: the Linux desktop in Local Cortex. Suite **2,311 passed** (SQLite; Postgres in CI). See section 0.30.
 - **2026-12-29 (am)**: icon in the browser tab, links stay whole, C and Java tests before a merge without CI. Suite **2,257 passed** (SQLite; Postgres in CI). See section 0.29.

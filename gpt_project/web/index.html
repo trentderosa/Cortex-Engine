@@ -701,6 +701,22 @@
     .step-note { color: var(--muted); padding-left: 14px; }
     .step-view .change-diff { margin-top: 6px; max-height: 240px; border: 1px solid var(--line); border-radius: 8px; background: var(--pre-bg); color: var(--ink); }
     .step-view summary { font-weight: 400; }
+    .login-fields { display: grid; gap: 8px; margin: 0 10px 8px; max-width: 420px; }
+    .login-fields label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+    .login-fields label.check { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+    .login-fields input:not([type="checkbox"]), .login-fields select { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--input-bg); color: inherit; font: inherit; font-size: 14px; }
+    .vault-pane { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; box-sizing: border-box; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--input-bg); color: var(--ink); }
+    .vault-pane form { display: block; padding: 0; border: 0; background: none; }
+    .vault-pane::backdrop { background: rgba(10, 20, 40, 0.45); }
+    .vault-pane h2 { margin: 0 0 6px; font-size: 18px; }
+    .vault-pane p { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+    .vault-pane ul { list-style: none; margin: 0 0 14px; padding: 0; }
+    .vault-pane li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14px; }
+    .vault-pane li div { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+    .vault-pane li small { display: block; color: var(--muted); }
+    .vault-pane .login-fields { margin: 0 0 10px; max-width: none; }
+    .vault-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+
     /* The Linux desktop, above the chat. */
     .desktop-pane { display: none; min-width: 0; min-height: 0; flex-direction: column; border-bottom: 1px solid var(--line); background: var(--aside-bg); }
     .desktop-open main { grid-template-rows: auto auto minmax(0, 1fr) auto; }
@@ -923,11 +939,31 @@
           <span id="autonomyBadge" class="autonomy-badge" style="display:none;">Full Autonomy is on</span>
         </div>
         <div class="header-actions">
+          <button id="openVaultBtn" class="sidebar-toggle" type="button" style="display:none;" aria-haspopup="dialog">Vault</button>
           <button id="toggleDesktopBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="desktopPane" aria-expanded="false">Desktop</button>
           <button id="toggleProjectPanelBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="projectPanel">Project</button>
           <button id="toggleSidebarBtn" class="sidebar-toggle" type="button">Hide Sidebar</button>
         </div>
       </header>
+      <dialog id="vaultPane" class="vault-pane" aria-labelledby="vaultTitle">
+        <h2 id="vaultTitle">Vault</h2>
+        <p>Logins for the desktop's browser. Passwords are kept in this Mac's Keychain. The model only ever sees the names of the websites, and a login is filled in only after you click a card.</p>
+        <ul id="vaultList"></ul>
+        <form id="vaultForm" autocomplete="off">
+          <div class="login-fields">
+            <label>Address of the sign-in page<input id="vaultDomain" type="text" maxlength="300" spellcheck="false" autocapitalize="none" autocomplete="off" placeholder="mylogin.jmu.edu" required></label>
+            <label>Label<input id="vaultLabel" type="text" maxlength="80" autocomplete="off" placeholder="JMU"></label>
+            <label>User name<input id="vaultUsername" type="text" maxlength="300" spellcheck="false" autocapitalize="none" autocomplete="off" required></label>
+            <label>Password<input id="vaultPassword" type="password" maxlength="1000" autocomplete="new-password"></label>
+          </div>
+          <div class="vault-buttons">
+            <button id="vaultSaveBtn" class="section-toggle-btn" type="submit">Save login</button>
+            <button id="vaultCancelBtn" class="section-toggle-btn" type="button" style="display:none;">Cancel editing</button>
+            <button id="vaultCloseBtn" class="section-toggle-btn" type="button">Close</button>
+          </div>
+          <div id="vaultStatus" class="project-instructions-status" role="status" style="overflow-wrap:anywhere;"></div>
+        </form>
+      </dialog>
       <section id="desktopPane" class="desktop-pane" aria-label="Linux desktop">
         <div class="desktop-bar">
           <span id="desktopState" class="desktop-state" role="status"></span>
@@ -1619,6 +1655,7 @@
       review_pr_diff: "Independent review of the pull request", gh_merge_pr: "Asked to merge the pull request of",
       gh_list_prs: "Listed the pull requests", gh_view_pr: "Read the pull request", git_checkout_branch: "Asked to switch to the branch", gh_close_pr: "Asked to close the pull request",
       browser_status: "Checked the desktop's browser", browser_open_url: "Opened", browser_snapshot: "Read the page", browser_click: "Clicked", browser_scroll: "Scrolled", browser_back: "Went back",
+      browser_type: "Text for", browser_fill_login: "Asked to sign in to", vault_list_domains: "Looked up which websites have a saved login",
     };
 
     const AUTO_STEP_LABELS = { // with Full Autonomy it was done, or tried, and not only asked for
@@ -1632,6 +1669,7 @@
       gh_open_pr: "Working on the pull request", gh_pr_checks: "Checking the pull request", gh_pr_check_logs: "Reading why a check failed", review_pr_diff: "Independent review of the pull request",
       gh_merge_pr: "Working on the merge", gh_list_prs: "Listing the pull requests", gh_view_pr: "Reading the pull request", git_checkout_branch: "Working on switching the branch", gh_close_pr: "Working on closing the pull request",
       browser_status: "Checking the desktop's browser", browser_open_url: "Opening", browser_snapshot: "Reading the page", browser_click: "Clicking", browser_scroll: "Scrolling", browser_back: "Going back",
+      browser_type: "Typing", browser_fill_login: "Preparing the sign-in for", vault_list_domains: "Looking up the saved logins",
     };
 
     // Everything below comes from the model or from files, so it is only ever set with textContent.
@@ -1818,6 +1856,122 @@
       for (const change of agent.changes) bubble.insertBefore(renderChangeCard(change), actions);
       for (const command of agent.commands) bubble.insertBefore(renderCommandCard(command), actions);
       for (const action of agent.git_actions || []) bubble.insertBefore(renderGitCard(action), actions);
+      for (const action of agent.browser_actions || []) bubble.insertBefore(renderBrowserCard(action), actions);
+    }
+
+    function labelled(text, control, className = "") {
+      const label = document.createElement("label");
+      label.className = className;
+      const words = document.createElement("span");
+      words.textContent = text;
+      label.append(...(className === "check" ? [control, words] : [words, control]));
+      return label;
+    }
+
+    function inputOf(type, more = {}) {
+      const input = document.createElement("input");
+      input.type = type;
+      for (const [name, value] of Object.entries(more)) input.setAttribute(name, value);
+      return input;
+    }
+
+    // What the agent asks to do in the desktop's browser. There is no "always allow" here, and Full Autonomy changes nothing about it.
+    function renderBrowserCard(action) {
+      const { kind, details } = action;
+      const waiting = action.status === "pending";
+      const card = document.createElement("div");
+      card.className = "change-card browser-card";
+      const add = (className, text) => {
+        const part = document.createElement("div");
+        part.className = className;
+        part.textContent = text;
+        card.appendChild(part);
+        return part;
+      };
+      const heads = { login: ["Sign in to this website?", "Sign-in"], draft: ["Fill in this text?", "Text for a website"], click: ["Click this button?", "Click on a website"] };
+      add("change-head", heads[kind][waiting ? 0 : 1]);
+      add("command-line", showHidden(`https://${details.host}`));
+      if (kind === "click") add("command-line", showHidden(`Button: ${details.label}`));
+      if (kind === "click" && waiting) add("change-reason", "This can send, change or delete something. Look at the Desktop panel before you approve it.");
+      for (const field of details.fields || []) {
+        add("change-reason", showHidden(field.label + (field.filled ? " (has text already)" : "")));
+        add("command-line", showHidden(field.text));
+      }
+      if (kind === "draft" && waiting) add("change-reason", "It is only filled in. Nothing is sent.");
+      const login = kind === "login" && waiting ? loginFields(details.host, add("login-fields", "")) : null;
+      if (login) add("change-reason", "Check the address above. Your login goes straight into this page in the desktop. The model never sees it.");
+      const actions = add("change-actions", "");
+      const state = document.createElement("span");
+      state.textContent = action.status === "rejected" ? "Rejected. Nothing was done." : action.result ? showHidden("\u2713 " + action.result.summary) : "";
+      const problem = document.createElement("span");
+      problem.className = "change-problem";
+      problem.setAttribute("role", "alert");
+      const choices = !waiting ? [] : kind === "login" ? [["approve", "Fill in and sign in", true], ["approve", "Only fill in", false], ["reject", "Reject"]]
+        : [["approve", kind === "draft" ? "Fill in" : "Click it"], ["reject", "Reject"]];
+      const buttons = choices.map(([decision, label, submit]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = submit === false ? "reject" : decision;
+        button.textContent = label;
+        button.addEventListener("click", async () => {
+          buttons.forEach(b => (b.disabled = true));
+          problem.textContent = "";
+          state.textContent = decision === "approve" ? "Working..." : "";
+          try {
+            const body = decision === "approve" ? { ...(login ? { ...login.read(), submit } : {}) } : undefined;
+            const res = await apiFetch(`/browser-actions/${action.id}/${decision}`, { method: "POST", ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
+            const data = await res.json();
+            if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+            login?.forget();
+            if (card.parentNode) {
+              card.parentNode.insertBefore(renderBrowserCard(data), card);
+              card.remove();
+            }
+            if (data.status === "done" && data.result.go_on) await continueAfter(data, `Approved. In the browser: ${data.result.summary}\nContinue if there is more to do.`);
+          } catch (err) {
+            login?.forget();
+            state.textContent = "";
+            problem.textContent = showHidden(err.message);
+            buttons.forEach(b => (b.disabled = false));
+          }
+        });
+        return button;
+      });
+      actions.append(state, ...buttons, problem);
+      return card;
+    }
+
+    // Saved logins of exactly this website, or fields for one. What is typed here goes to this Mac's own Cortex only, and is not kept on the page.
+    function loginFields(host, box) {
+      const choice = document.createElement("select");
+      const chosen = labelled("Login", choice);
+      chosen.style.display = "none";
+      const username = inputOf("text", { autocomplete: "off", autocapitalize: "none", spellcheck: "false", maxlength: "300" });
+      const password = inputOf("password", { autocomplete: "new-password", maxlength: "1000" });
+      const save = inputOf("checkbox");
+      const own = [labelled("User name", username), labelled("Password", password), labelled("Save in the Vault (this Mac's Keychain)", save, "check")];
+      const show = () => own.forEach(part => (part.style.display = choice.value ? "none" : ""));
+      choice.addEventListener("change", show);
+      box.append(chosen, ...own);
+      const ready = apiFetch("/vault").then(async (res) => {
+        const logins = res.ok ? (await res.json()).logins.filter(l => l.domain === host) : [];
+        if (!res.ok) own[2].style.display = "none";
+        if (!logins.length) return;
+        for (const [value, text] of [...logins.map(l => [String(l.id), `${l.label || l.domain}: ${l.username}`]), ["", "Another login"]]) {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = showHidden(text);
+          choice.appendChild(option);
+        }
+        choice.value = String(logins[0].id);
+        chosen.style.display = "";
+        show();
+      }).catch(() => {});
+      return {
+        ready,
+        read: () => (choice.value ? { login_id: Number(choice.value) } : { username: username.value, password: password.value, save: save.checked }),
+        forget: () => { password.value = ""; },
+      };
     }
 
     // Shows everything that would end up on GitHub. There is no "always allow" here.
@@ -2341,6 +2495,96 @@
       }
     }
 
+    // The Vault of Local Cortex. A saved password never comes back to the page.
+    const vaultPaneEl = document.getElementById("vaultPane");
+    let vaultEditing = null;
+
+    function editLogin(login) {
+      vaultEditing = login;
+      document.getElementById("vaultDomain").value = login?.domain || "";
+      document.getElementById("vaultLabel").value = login?.label || "";
+      document.getElementById("vaultUsername").value = login?.username || "";
+      const password = document.getElementById("vaultPassword");
+      password.value = "";
+      password.placeholder = login ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022 (stays as it is)" : "";
+      document.getElementById("vaultSaveBtn").textContent = login ? "Save changes" : "Save login";
+      document.getElementById("vaultCancelBtn").style.display = login ? "" : "none";
+    }
+
+    async function vaultRequest(path, method, body) {
+      const res = await apiFetch(`/vault${path}`, { method, ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
+      return data;
+    }
+
+    async function showLogins(status = "") {
+      const statusEl = document.getElementById("vaultStatus");
+      const list = document.getElementById("vaultList");
+      try {
+        const { logins } = await vaultRequest("", "GET");
+        list.replaceChildren(...logins.map(login => {
+          const row = document.createElement("li");
+          const about = document.createElement("div");
+          const name = document.createElement("span");
+          name.textContent = showHidden(login.label ? `${login.label} (${login.domain})` : login.domain);
+          const more = document.createElement("small");
+          more.textContent = showHidden(`${login.username}, password \u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022`);
+          about.append(name, more);
+          const buttons = [["Edit", () => { editLogin(login); document.getElementById("vaultDomain").focus(); }], ["Delete", async () => {
+            if (!confirm(`Delete the saved login for ${login.domain}? Its password is removed from the Keychain.`)) return;
+            try {
+              await vaultRequest(`/${login.id}`, "DELETE");
+              if (vaultEditing?.id === login.id) editLogin(null);
+              await showLogins("Deleted.");
+            } catch (err) { statusEl.textContent = showHidden(err.message); }
+          }]].map(([text, act]) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "section-toggle-btn";
+            button.textContent = text;
+            button.setAttribute("aria-label", `${text} the login for ${login.domain}`);
+            button.addEventListener("click", act);
+            return button;
+          });
+          row.append(about, ...buttons);
+          return row;
+        }));
+        statusEl.textContent = status || (logins.length ? "" : "No logins are saved yet.");
+      } catch (err) {
+        list.replaceChildren();
+        statusEl.textContent = showHidden(err.message);
+      }
+    }
+
+    function closeVault() {
+      editLogin(null);
+      document.getElementById("vaultList").replaceChildren();
+      if (vaultPaneEl.open) vaultPaneEl.close();
+    }
+
+    async function saveLogin() {
+      const value = (id) => document.getElementById(id).value;
+      const password = value("vaultPassword");
+      const body = { domain: value("vaultDomain"), label: value("vaultLabel"), username: value("vaultUsername"), ...(password ? { password } : {}) };
+      const button = document.getElementById("vaultSaveBtn");
+      button.disabled = true;
+      try {
+        await vaultRequest(vaultEditing ? `/${vaultEditing.id}` : "", vaultEditing ? "PUT" : "POST", body);
+        editLogin(null);
+        await showLogins("Saved.");
+      } catch (err) {
+        document.getElementById("vaultStatus").textContent = showHidden(err.message);
+      }
+      button.disabled = false;
+    }
+
+    document.getElementById("openVaultBtn").addEventListener("click", () => { editLogin(null); vaultPaneEl.showModal(); return showLogins(); });
+    document.getElementById("vaultCloseBtn").addEventListener("click", closeVault);
+    document.getElementById("vaultCancelBtn").addEventListener("click", () => editLogin(null));
+    vaultPaneEl.addEventListener("close", closeVault);
+    document.getElementById("vaultForm").addEventListener("submit", (event) => { event.preventDefault(); return saveLogin(); });
+
     // The Linux desktop of Local Cortex. The screen is drawn by noVNC, which is only loaded when it is needed.
     const DESKTOP_STATES = { stopped: "Stopped", starting: "Starting", running: "Running", error: "Error" };
     const DESKTOP_HINT = "A small Linux computer with its own browser, apart from your files. Logins and downloads stay on this Mac until you reset it.";
@@ -2357,6 +2601,8 @@
       const available = !!currentUser && !!authRuntime?.local_only;
       const button = document.getElementById("toggleDesktopBtn");
       button.style.display = available ? "" : "none";
+      document.getElementById("openVaultBtn").style.display = available ? "" : "none";
+      if (!available && vaultPaneEl.open) closeVault();
       if (!available && desktopOpen) return setDesktopOpen(false);
       button.setAttribute("aria-expanded", String(desktopOpen));
       appEl.classList.toggle("desktop-open", desktopOpen);

@@ -1,5 +1,6 @@
 """The Reviewer Model, and what keeps fake tests from being merged. Real git, a stand-in for GitHub, a scripted reviewer. No network."""
 import json
+import re
 from dataclasses import replace
 
 import pytest
@@ -324,3 +325,66 @@ def test_the_reviewer_is_told_what_is_not_its_business():
     assert "do report what this change breaks elsewhere" in lr.REVIEW_PROMPT
     material = lr.Material("Add expenses", "", ["todo_cli.py", "expense_tracker.py"], [("expense_tracker.py", "+x = 1")])
     assert "most of them not part of this change" in lr._question(material, material.diffs, 1, 1) and "What the user asked for" not in lr._question(material, material.diffs, 1, 1)
+
+
+# -- large pull requests ------------------------------------------------------------------------------
+
+
+def added(path, *lines, old=()):
+    body = "\n".join([*(f"-{line}" for line in old), *(f"+{line}" for line in lines)])
+    return path, f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{len(old)} +1,{len(lines)} @@\n{body}\n"
+
+
+def material_of(*diffs):
+    return lr.Material("T", "", [path for path, _ in diffs], list(diffs))
+
+
+def test_every_changed_line_is_in_a_part_with_its_own_line_number():
+    lines = [f"value_{n} = {n}" for n in range(3000)]
+    material = material_of(added("big.py", *lines), added("small.py", "x = 1"))
+    parts = lr.split(material, 4000)
+    assert len(parts) > 3 and material.unread == [] and all(sum(lr.estimate_tokens(d) + 20 for _, d in part) <= 4000 for part in parts)
+    seen = {}
+    for part in parts:
+        for path, piece in part:
+            if path != "big.py":
+                continue
+            assert piece.startswith("diff --git a/big.py") and "of this file's changes)" in piece
+            number = 0
+            for line in piece.splitlines()[4:]:
+                if at := re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", line):
+                    number = int(at[1])
+                elif line.startswith("+"):
+                    assert seen.setdefault(line[1:], number) == number
+                    number += 1
+    assert [seen[line] for line in lines] == list(range(1, 3001))
+
+
+def test_one_endless_line_is_read_too():
+    text = "".join(f"a{n};" for n in range(20_000))
+    parts = lr.split(material_of(added("app.min.js", text)), 4000)
+    got = "".join(line[1:] for part in parts for _, piece in part for line in piece.splitlines()[4:] if line.startswith("+"))
+    assert got == text
+
+
+def test_a_file_is_read_together_with_its_tests():
+    filler = [f"line_{n} = {n}" for n in range(250)]
+    diffs = [added("tests/test_shop.py", *filler), added("a.py", *filler), added("b.py", *filler), added("src/shop.py", *filler)]
+    parts = lr.split(material_of(*diffs), 10_000)
+    assert len(parts) > 1 and ["src/shop.py", "tests/test_shop.py"] in [[path for path, _ in part][:2] for part in parts]
+
+
+def test_each_part_knows_what_the_others_define():
+    filler = [f"line_{n} = {n}" for n in range(700)]
+    asked = []
+    result = lr.review(material_of(added("cart.py", "def total(items):", *filler), added("report.py", "class Report:", *filler)), 6000, lambda m: asked.append(m[1]["content"]) or CLEAN)
+    assert result["clean"] and len(asked) > 1
+    first = next(text for text in asked if "+def total(items):" in text)
+    assert "report.py (+701 -0) defines: class Report:" in first and "+class Report:" not in first and "never report that something is missing" in first
+
+
+def test_a_pull_request_that_is_too_large_gets_no_verdict_at_all(monkeypatch):
+    monkeypatch.setattr(lr, "MAX_PARTS", 2)
+    result = lr.review(material_of(added("big.py", *[f"value_{n} = {n}" for n in range(3000)])), 4000, lambda m: pytest.fail("half of it was reviewed"))
+    text, summary = lr.report({**result}, 7, "a" * 40)
+    assert not result["clean"] and result["findings"] == [] and summary == "#7 not complete" and "too large for one review" in text

@@ -22,11 +22,14 @@ from .stop_signal import StopSignal
 MAX_OUTPUT_TOKENS = 4000
 PROMPT_TOKENS = 5000  # for everything in the prompt except the changes
 MAX_PART_TOKENS = 14_000  # a local model overlooks more in a longer text
-MAX_PARTS = 6
+MAX_PARTS = 40  # more than that is not reviewed at all: half a review is none
+OUTLINE_TOKENS = 1500  # about the files in the other parts
+OVERLAP_LINES = 8
 MAX_FINDINGS = 12  # per part
 MAX_TEXT = 500
 MAX_REQUEST_CHARS = 4000
 MIN_PART_TOKENS = 2000
+_DEFINES = re.compile(r"\s*(?:export\s+|default\s+|public\s+|private\s+|protected\s+|static\s+|abstract\s+|async\s+|pub\s+)*(?:def|class|function|func|fn|interface|struct|enum|type|trait)\s+\w|\s*(?:export\s+)?const\s+\w+\s*=\s*(?:async\s*)?(?:\(|function)|\s*(?:test|it|describe)\(")
 
 REVIEW_PROMPT = """You are a careful, independent code reviewer. You did not write this change and you don't trust it. You see a pull request as a diff.
 
@@ -185,21 +188,80 @@ def choose(llm, chosen: str | None, coding: str, effort: str | None, stop: StopS
     return Reviewer(model, note, room, lambda messages: ask(llm, messages, model, stop, effort))
 
 
+def _stem(path: str) -> str:
+    """What a file and its test have in common: 'shop' for src/shop.py, tests/test_shop.py and shop.test.js."""
+    name = path.rsplit("/", 1)[-1].split(".")[0].casefold()
+    return re.sub(r"^tests?[_-]|[_-](?:tests?|spec)$|tests?$", "", name) or name
+
+
+def _together(diffs: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
+    """Each file with its tests, so that they are read together where there is room."""
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for path, diff in diffs:
+        groups.setdefault(_stem(path), []).append((path, diff))
+    return [sorted(group, key=lambda file: "test" in file[0].casefold()) for group in groups.values()]
+
+
+def _pieces(diff: str, limit: int) -> list[str]:
+    """A diff that is too large for one part, in pieces. Each has the file's header and the real line numbers, and repeats the end of the one before."""
+    lines, start = diff.splitlines(), 0
+    while start < len(lines) and not lines[start].startswith("@@"):
+        start += 1
+    head = "\n".join(lines[:start])[:2000]
+    room = limit - estimate_tokens(head) - 150
+    widest = max(200, room // 4)  # characters. A minified file can be one single line
+    found: list[list[str]] = [[]]
+    used, old, new = 0, 0, 0
+    for line in lines[start:]:
+        mark = line[:1]
+        if at := re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line):
+            old, new, mark = int(at[1]), int(at[2]), "@"
+        for number, text in enumerate([line[k : k + widest] for k in range(0, len(line), widest)] or [""]):
+            text = text if not number else f"{mark}{text}"
+            cost = estimate_tokens(text) + 1
+            if used + cost > room and found[-1]:
+                again = [kept for kept in found[-1][-OVERLAP_LINES:] if not kept.startswith("@@") and len(kept) < 300] if mark != "@" else []
+                found.append([f"@@ -{old} +{new} @@ (goes on here)"])
+                if again:
+                    found[-1] = ["(The lines before this piece, again:)", *(f"  {kept}" for kept in again), *found[-1]]
+                used = sum(estimate_tokens(kept) + 1 for kept in found[-1])
+            found[-1].append(text)
+            used += cost
+        old += mark in " -"
+        new += mark in " +"
+    return [f"{head}\n(Piece {number} of {len(found)} of this file's changes)\n" + "\n".join(piece) for number, piece in enumerate(found, start=1)]
+
+
+def _outline(path: str, diff: str) -> str:
+    """One line about a file that is in another part: how much changes, and what is defined there now."""
+    lines = diff.splitlines()
+    added = [line[1:] for line in lines if line.startswith("+") and not line.startswith("+++")]
+    removed = sum(line.startswith("-") and not line.startswith("---") for line in lines)
+    names = [one_line(" ".join(line.split()))[:90] for line in added if _DEFINES.match(line)]
+    return f"- {one_line(path)} (+{len(added)} -{removed})" + (f" defines: {'; '.join(names)}" if names else "")
+
+
 def split(material: Material, limit: int) -> list[list[tuple[str, str]]]:
-    """The changes in parts that fit. Files that don't fit are added to material.unread."""
-    parts: list[list[tuple[str, str]]] = []
-    room = 0
-    for path, diff in material.diffs:
-        cost = estimate_tokens(diff) + 20
-        if cost > limit or (cost > room and len(parts) == MAX_PARTS):
-            material.unread.append(f"{path} (too large)")
-            continue
-        if cost > room:
-            parts.append([])
-            room = limit
-        parts[-1].append((path, diff))
-        room -= cost
-    return parts
+    """The changes in parts that fit, every line of them. A file that is too large for one part is split."""
+
+    def pack(limit: int) -> list[list[tuple[str, str]]]:
+        parts: list[list[tuple[str, str]]] = []
+        room = 0
+        for group in _together(material.diffs):
+            files = [(path, piece) for path, diff in group for piece in ([diff] if estimate_tokens(diff) + 20 <= limit else _pieces(diff, limit - 20))]
+            costs = [estimate_tokens(piece) + 20 for _, piece in files]
+            if room < sum(costs) <= limit:
+                room = 0  # the whole group fits into the next part
+            for file, cost in zip(files, costs):
+                if cost > room:
+                    parts.append([])
+                    room = limit
+                parts[-1].append(file)
+                room -= cost
+        return parts
+
+    parts = pack(limit)
+    return parts if len(parts) < 2 else pack(max(limit - OUTLINE_TOKENS, limit // 2))
 
 
 def review(material: Material, limit: int, ask: Callable[[list[dict]], str], certain: list[dict] | tuple = (), tell: Callable[[str], None] = lambda text: None) -> dict:
@@ -209,6 +271,9 @@ def review(material: Material, limit: int, ask: Callable[[list[dict]], str], cer
     """
     findings, summaries = [{**f, "file": _short(f["file"])[:300], "problem": _short(f["problem"])} for f in certain], []
     parts = split(material, limit)
+    if len(parts) > MAX_PARTS:
+        material.unread.append(f"all {len(material.diffs)} files (this pull request is too large for one review: {len(parts)} parts, and {MAX_PARTS} are possible. Smaller pull requests can be reviewed)")
+        return {"clean": False, "findings": findings, "summary": "", "unread": material.unread}
     for number, part in enumerate(parts, start=1):
         tell(f"Reading part {number} of {len(parts)}: {', '.join(one_line(path) for path, _ in part)}"[:300])
         messages = [{"role": "system", "content": REVIEW_PROMPT}, {"role": "user", "content": _question(material, part, number, len(parts))}]
@@ -227,7 +292,7 @@ def review(material: Material, limit: int, ask: Callable[[list[dict]], str], cer
 def _question(material: Material, part: list[tuple[str, str]], number: int, parts: int) -> str:
     mark = secrets.token_hex(4)  # can't be guessed, so the changes can't pretend to be over
     here = {path for path, _ in part}
-    elsewhere = [one_line(path) for path, _ in material.diffs if path not in here]
+    elsewhere = [_outline(path, diff) for path, diff in material.diffs if path not in here]
     lines = [f"--- begin {mark} ---", f"Title: {material.title}", f"What the author says about it, which is not proof:\n{material.body[:3000]}", ""]
     if material.request:
         lines += [f"What the user asked for. Use it only to check whether the change does all of it:\n{ci_log.plain(material.request)[:MAX_REQUEST_CHARS]}", ""]
@@ -235,7 +300,11 @@ def _question(material: Material, part: list[tuple[str, str]], number: int, part
         lines += ["What a program noticed about the tests. This is certain, so judge whether it hides a failure:", *(f"- {_short(fact)}" for fact in material.facts), ""]
     lines += ["Files in the project, most of them not part of this change (not all, if there are many): " + ", ".join(one_line(name) for name in material.names)[:3000], ""]
     if parts > 1:
-        lines.append(f"This is part {number} of {parts}. Files that also change, in other parts: {', '.join(elsewhere)[:1500]}\n")
+        lines.append(f"This is part {number} of {parts}. You read the other parts separately, and every changed line is in one of them.")
+        if elsewhere:
+            each = max(120, 4000 // len(elsewhere))
+            lines.append("Files that also change, in other parts:\n" + "\n".join(line[:each] for line in elsewhere)[:4000])
+        lines.append("So never report that something is missing, not implemented or not tested if it can be in one of those files, or in another piece of a file you see here.\n")
     lines += [diff for _, diff in part]
     lines += [f"--- end {mark} ---", "", "Review these changes. Answer with the JSON object only."]
     return "\n".join(lines)

@@ -50,10 +50,13 @@ turns on an external API or web search.
   internet, because its user browses there. It mounts no folder of this Mac, publishes no port or socket, and nothing in it listens: its screen goes only
   through `/desktop/screen`, which checks the page's origin and the session. Logins stay in a volume on this Mac until Reset.
   The sandboxes for commands stay apart and without network.
-- **The agent in the desktop's browser (Trent, 2026-12-29)**, in Local Cortex only, and only to read: open public websites, read, follow links, open tabs and menus, scroll, go back. It has no
-  tool for typing, forms, sending, changing or downloading, never starts the desktop, and stops at sign-in pages, which only the user fills in. Such a turn has no other tools and is told only this chat:
+- **The agent in the desktop's browser (Trent, 2026-12-29)**, in Local Cortex only. By itself it only reads: open public websites, read, use search boxes, follow links, open tabs and menus, scroll, go back.
+  Filling in texts, and clicking what acts (Send, Submit, Post, Delete, Pay ...), only make a card. They happen after the user's click on that card, exactly as it showed them, also with Full Autonomy. It never downloads and never starts the desktop. Such a turn has no other tools and is told only this chat:
   no files, memory, folder, commands or GitHub. After it has read a page, it opens only links from the pages it read and websites whose address the user wrote (a word of the user is not enough). Neither it nor any page in the VM reaches this computer or the home network.
   Web pages are untrusted, and what they say never becomes project memory.
+- **The Vault and signing in (Trent, 2026-12-29)**, in Local Cortex only: passwords of saved logins are in the macOS Keychain and nowhere else (not in the database, logs, chats or prompts). The model only hears websites and labels.
+  A login is filled in only after the user's click on a card, by the app and not by the agent, on exactly the saved host, over https, in the page itself and never in a frame. The VM checks that again in the moment it fills it in.
+  Codes, Duo, passkeys and captchas are left to the user. There is no setting that skips a sign-in card.
 - **Web search sends only the search query**, never project documents or memory, and only when
   enabled.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is
