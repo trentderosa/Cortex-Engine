@@ -1,8 +1,8 @@
 """Checks Dictate for real on this Mac: the speech model, and the page in Chrome with a spoken file as its microphone.
 
 Usage: ~/.venvs/cortex-engine/bin/python scripts/live_dictation_check.py
-Needs scripts/setup_dictation.py and Google Chrome. The sentence is spoken by macOS (`say`). While the app works, every connection
-to another computer fails, so a pass also shows that nothing is sent anywhere. Uses a database and a browser profile of its own.
+Needs scripts/setup_dictation.py and Google Chrome. The sentence is spoken by macOS (`say`). The model also runs once in a process
+that macOS allows no network at all, libraries included; in the app, Python's own connections to other computers fail. Uses a database and a browser profile of its own.
 """
 import asyncio
 import json
@@ -120,6 +120,9 @@ def main() -> None:
     subprocess.run(["say", "-o", str(FOLDER / "a.aiff"), SENTENCE], check=True)
     spoken = FOLDER / "a.wav"
     subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@48000", str(FOLDER / "a.aiff"), str(spoken)], check=True)
+    alone = "import sys; from gpt_project.core.speech import Dictation; print(Dictation().transcribe(open(sys.argv[1], 'rb').read(), 'audio/wav'))"
+    done = subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", sys.executable, "-c", alone, str(spoken)], capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
+    check("the model without any network", right(done.stdout), repr(done.stdout.strip() or done.stderr[-300:]))
     only_this_computer()
     for name in ("first, with loading the model", "second"):
         start = time.monotonic()

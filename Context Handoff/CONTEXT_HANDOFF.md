@@ -1079,11 +1079,11 @@ Asked for by Trent: a microphone button in the message box, in Cortex and Cortex
   about 1.3 s for 10 s of speech, about 1.2 GB of memory from the first use until the app ends.
 - **Backend:** `core/speech.py`; `GET /api/local/transcribe` (ready? also loads the model while the user speaks) and `POST` (the recording is the body). `403` when hosted, and for any other page or computer. The recording is never a file, so there is
   nothing to delete: it is read, decoded and used in memory. At most 25 MB and 5 minutes. The decoder is told the format by content type and never guesses it, because formats like playlists can open other files and addresses.
-- **Page:** the button, Option+D (again to stop), Esc or Cancel to throw it away, a time and a pulsing dot. The text goes where the cursor is and is not sent. The microphone goes off after every end. `Permissions-Policy` allows the microphone
+- **Page:** the button, Option+D (again to stop), Esc or Cancel to throw it away, a time and a pulsing dot. Send first puts the words into the box; signing out ends the recording. The text goes where the cursor is and is not sent. The microphone goes off after every end. `Permissions-Policy` allows the microphone
   in local mode only; the hosted header is as before.
 - **Limits:** English only. macOS asks once whether the browser may use the microphone.
 - **Checked:** `tests/test_dictation.py`, `tests/test_page_dictation.py` (the tests of the decoder are skipped where `requirements-local.txt` is not installed, as in CI), and `scripts/live_dictation_check.py`: the real model, and the page in Chrome with a
-  spoken file as its microphone, while every connection of the app to another computer fails.
+  spoken file as its microphone. There the model also runs once in a process that macOS allows no network at all.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -1145,7 +1145,7 @@ Asked for by Trent: a microphone button in the message box, in Cortex and Cortex
 
 ## Changelog (newest first)
 
-- **2026-12-30 (au)**: Dictate: a microphone button in Local Cortex, speech to text on this Mac. Suite **3,106 passed**, on SQLite and on Postgres 16. PR #41. See section 0.37.
+- **2026-12-30 (au)**: Dictate: a microphone button in Local Cortex, speech to text on this Mac. Suite **3,114 passed**, on SQLite and on Postgres 16. PR #41. See section 0.37.
 - **2026-12-30 (at)**: Pre-Audit and sequential workers (Planner, Coder, Tester, Reviewer) with a fresh context each, and the Execution mode. Suite **3,052 passed**, on SQLite and on Postgres 16. PR #40. GitHub Actions started no job that day (support ticket filed), so on Trent's order #39 was merged with `--admin` after both suites passed locally (Postgres 16.16 in a local container) and so was #40. **When Actions works again:** check that CI on `main` is green, and run `scripts/live_workers_check.py` through its merge. See section 0.36.
 - **2026-12-30 (as)**: Three small fixes in the sidebar: quick clicks on two chats, the mode of a message, the Retry line of projects. Suite **2,900 passed**, on SQLite and on Postgres 16. PR #39, merged. See section 0.35.
 - **2026-12-29 (ar)**: Projects as folders in the sidebar, rename and delete also on the hosted service, Cortex and Cortex Code. Suite **2,875 passed** (SQLite; Postgres in CI). See section 0.34.

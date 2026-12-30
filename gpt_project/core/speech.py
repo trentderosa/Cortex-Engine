@@ -26,6 +26,9 @@ FORMATS = {"audio/webm": "matroska", "video/webm": "matroska", "audio/mp4": "mp4
 HINTS = "pytest, Ruff, GitHub, pull request, README, Python, Cortex"
 
 
+logger = logging.getLogger(__name__)
+
+
 class SpeechError(Exception):
     """The message is for the user."""
 
@@ -119,5 +122,6 @@ class Dictation:
             try:
                 segments, _ = model.transcribe(samples, language="en", vad_filter=True, condition_on_previous_text=False, hotwords=HINTS)
                 return " ".join(" ".join(segment.text for segment in segments).split())
-            except (RuntimeError, ValueError):
+            except Exception as exc:  # whatever the libraries raise. Never its message, which could have the text
+                logger.error("dictation_failed error_type=%s", type(exc).__name__)
                 raise SpeechError("The recording could not be turned into text. Please try again.") from None

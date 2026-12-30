@@ -974,7 +974,12 @@ def _check_local_request(request: HTTPConnection) -> None:
 def _check_dictation(request: Request) -> None:
     if not LLM_SETTINGS.local_only:
         raise HTTPException(status_code=403, detail="Dictate is only available when Cortex Engine runs on your own computer (LOCAL_ONLY=true).")
-    _check_local_request(request)
+    try:
+        _check_local_request(request)
+        if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):  # a GET has no origin
+            raise HTTPException(status_code=403)
+    except HTTPException:
+        raise HTTPException(status_code=403, detail="Dictate can only be used from this computer, at http://127.0.0.1.") from None
 
 
 _local_stores: dict[int, LocalStore] = {}

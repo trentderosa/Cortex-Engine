@@ -2567,6 +2567,7 @@
       if (currentUser && !user) { // the next person here must not see any of it
         if (liveTurn?.kept) forgetTurn();
         openingChat = null;
+        endDictation();
       }
       currentUser = user || null;
       const loggedIn = !!currentUser;
@@ -3761,6 +3762,7 @@
 
     formEl.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (dictation) return stopDictation(); // first the words that were just said, then the user can read and send them
       const message = promptEl.value.trim();
       if (!message) return;
       promptEl.value = "";
@@ -3900,12 +3902,12 @@
     document.getElementById("dictationStopBtn").addEventListener("click", stopDictation);
     document.getElementById("dictationCancelBtn").addEventListener("click", () => endDictation());
     document.addEventListener("keydown", (e) => {
-      if (!authRuntime?.local_only || e.target.closest?.("dialog")) return;
+      if (!authRuntime?.local_only || e.target?.closest?.("dialog")) return;
       if (e.code === "KeyD" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         e.preventDefault(); // it would type a special character
         if (!e.repeat) toggleDictation();
-      } else if (e.key === "Escape" && dictation) {
-        endDictation();
+      } else if (e.key === "Escape" && dictation && !projectMenu.id && (e.target === promptEl || !e.target?.matches?.("input, textarea, select"))) {
+        endDictation(); // not when it was meant for a menu or another field
       }
     });
 

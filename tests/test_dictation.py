@@ -73,9 +73,11 @@ def test_only_local_cortex_lets_the_page_use_the_microphone(local, monkeypatch):
     assert local.get("/").headers["Permissions-Policy"] == "geolocation=(self), microphone=(), camera=()"
 
 
-@pytest.mark.parametrize("headers", [{"Origin": "https://evil.example"}, {"Origin": "http://127.0.0.1:9999"}, {"Host": "evil.example"}])
+@pytest.mark.parametrize("headers", [{"Origin": "https://evil.example"}, {"Origin": "http://127.0.0.1:9999"}, {"Host": "evil.example"}, {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}])
 def test_other_pages_can_not_use_it(local, model, headers):  # noqa: F811
-    assert local.post(URL, content=b"sound", headers={**WEBM, **headers}).status_code == 403 and model.heard == []
+    answer = local.post(URL, content=b"sound", headers={**WEBM, **headers})
+    assert answer.status_code == 403 and "Dictate" in answer.json()["detail"] and model.heard == []
+    assert local.get(URL, headers=headers).status_code == 403 and model.warmed == 0
 
 
 def test_another_computer_can_not_use_it(model):
@@ -164,6 +166,50 @@ def test_only_the_named_format_is_opened(libraries, kind, tmp_path):
     for content in (playlist, b"ffconcat version 1.0\nfile secret.wav\n", b"nonsense", sound(0.2)[:30]):
         with pytest.raises(speech.BadAudio):
             speech.decode(content, kind)
+    if kind != "audio/wav":
+        with pytest.raises(speech.BadAudio):  # it would be read if the format were guessed
+            speech.decode(sound(0.2), kind)
+
+
+def test_the_format_is_always_named(libraries, monkeypatch):
+    import av
+
+    given = []
+    monkeypatch.setattr(av, "open", lambda file, **options: given.append(options.get("format")) or (_ for _ in ()).throw(ValueError()))
+    for kind in speech.FORMATS:
+        with pytest.raises(speech.BadAudio):
+            speech.decode(b"x", kind)
+    assert given == list(speech.FORMATS.values()) and set(given) == {"matroska", "mp4", "wav"}
+
+
+def test_the_model_part_writes_and_logs_nothing(libraries, monkeypatch, tmp_path, caplog):
+    import builtins
+    import faster_whisper
+
+    class Model:
+        def __init__(self, *_, **__):
+            self.fails = False
+
+        def transcribe(self, *_, **__):
+            if self.fails:
+                raise MemoryError("SECRET WORDS")
+            return iter([type("Part", (), {"text": "SECRET WORDS"})]), None
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", Model)
+    for name in speech.MODEL_FILES:
+        (tmp_path / name).write_text("x")
+    dictation = speech.Dictation(tmp_path)
+    dictation.warm_up()
+    real = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda file, mode="r", *a, **k: real(file, mode, *a, **k) if "r" in mode and "+" not in mode else pytest.fail(f"wrote {file}"))
+    for name in ("mkstemp", "TemporaryFile", "NamedTemporaryFile", "SpooledTemporaryFile", "mkdtemp"):
+        monkeypatch.setattr(tempfile, name, lambda *a, **k: pytest.fail("a temporary file"))
+    with caplog.at_level("DEBUG"):
+        assert dictation.transcribe(sound(0.2), "audio/wav") == "SECRET WORDS"
+        dictation._model.fails = True
+        with pytest.raises(speech.SpeechError, match="could not be turned into text"):
+            dictation.transcribe(sound(0.2), "audio/wav")
+    assert "SECRET" not in caplog.text and "MemoryError" in caplog.text
 
 
 def test_the_model_is_loaded_once_from_its_folder_only(libraries, monkeypatch, tmp_path):

@@ -134,6 +134,31 @@ def test_an_unplugged_microphone_keeps_what_was_said(mic):
     assert message(mic) == "Fix the login page."
 
 
+@pytest.mark.parametrize("how", ["logoutBtnEl.click()", "endSession()"])
+def test_signing_out_turns_the_microphone_off(mic, model, how):
+    click(mic)
+    mic.run(how)
+    mic.run("mic.done")
+    assert mic.run("[mic.on, dictation]") == [0, None] and bar(mic) is None and message(mic) == "" and model.heard == []
+
+
+def test_escape_for_a_menu_or_another_field_keeps_the_recording(mic):
+    click(mic)
+    mic.run("(projectMenu.id = 'x', 1)")
+    key(mic, key="Escape")
+    mic.run("(projectMenu.id = null, 1)")
+    mic.run("document.fire('keydown', { key: 'Escape', target: { matches: () => true } })")
+    assert "Listening" in bar(mic) and mic.run("mic.on") == 1
+
+
+def test_send_waits_for_the_words(mic):
+    mic.run("(promptEl.value = 'Please', 1)")
+    click(mic)
+    mic.run("formEl.fire('submit')")
+    mic.run("mic.done")
+    assert message(mic) == "Please Fix the login page." and mic.run("chatEl.querySelectorAll('.user').length") == 0
+
+
 class TestHosted:
     @pytest.fixture
     def local_only(self):
