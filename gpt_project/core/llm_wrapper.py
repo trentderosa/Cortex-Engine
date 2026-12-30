@@ -13,7 +13,7 @@ import os
 import re
 import socket
 import time
-from typing import Generator, Protocol
+from typing import Generator, Iterator, Protocol
 
 import logging
 
@@ -142,7 +142,60 @@ _SCREEN_PROMPT = (
     "x from 0 (left edge) to 1000 (right edge), y from 0 (top edge) to 1000 (bottom edge)."
 )
 _SCREEN_ITEM = {"type": "object", "properties": {"label": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}}, "required": ["label", "x", "y"]}
+_SCREEN_TOKENS = 4096  # a busy screen needs more than 1500, and a JSON object that is cut off can't be read
+_SCREEN_AGAIN = (
+    " Your last answer could not be read. Answer with exactly one complete JSON object and nothing before or after it, no code fences: "
+    '{"answer": "at most 60 words", "items": [{"label": "at most 6 words", "x": 500, "y": 500}]}. At most 12 items, only the most important ones.'
+)
 _SCREEN_ANSWER = {"type": "object", "properties": {"answer": {"type": "string"}, "items": {"type": "array", "items": _SCREEN_ITEM}}, "required": ["answer", "items"]}
+
+
+def _screen_items(found: object) -> list[dict]:
+    """The items that can be used. One without a label or a place is left out."""
+    items = []
+    for item in found if isinstance(found, list) else []:
+        try:
+            if str(item["label"]).strip():
+                items.append({"label": str(item["label"]), **{key: min(1000, max(0, int(float(item[key])))) for key in ("x", "y")}})
+        except (TypeError, KeyError, ValueError, OverflowError):
+            continue
+    return items[:25]
+
+
+def _json_objects(text: str) -> Iterator[dict]:
+    """Every complete JSON object in a text, from its beginning, whatever is around it. What is inside a complete one is not looked at again."""
+    at, read = text.find("{"), json.JSONDecoder().raw_decode
+    while at >= 0:
+        try:
+            found, end = read(text, at)
+            yield found
+        except (ValueError, RecursionError):
+            end = at + 1
+        at = text.find("{", end)
+
+
+def read_screen(text: str) -> dict | None:
+    """{answer, items} from what the model wrote about a picture, also with a code fence or words around it. None if it is not whole."""
+    for found in _json_objects(text):
+        if isinstance(found.get("answer"), str) and isinstance(found.get("items"), list):
+            items = _screen_items(found["items"])
+            if items or not found["items"]:
+                return {"answer": found["answer"], "items": items}
+    return None
+
+
+def save_screen(text: str) -> dict:
+    """What can still be used of an answer that is cut off or no JSON. plain: there are no places in it."""
+    items = _screen_items([found for found in _json_objects(text) if "label" in found])
+    said = re.search(r'"answer"\s*:\s*"((?:[^"\\]|\\.)*)', text)
+    if said:
+        try:
+            answer = json.loads(f'"{said[1]}"', strict=False)
+        except ValueError:
+            answer = said[1]
+    else:
+        answer = "" if items else re.sub(r"```(?:json)?", "", text).strip()
+    return {"answer": answer, "items": items, **({} if items else {"plain": True})}
 
 
 class OllamaBackend:
@@ -409,7 +462,7 @@ class OllamaBackend:
         return model in self._seeing
 
     def look(self, picture: str, question: str, model: str, stop: StopSignal, num_ctx: int) -> dict:
-        """What is on a picture of the desktop's screen: {answer, items: [{label, x, y}]}, x and y from 0 to 1000.
+        """What is on a picture of a screen: {answer, items: [{label, x, y}]}, x and y from 0 to 1000. With plain set there is only a description, without places.
 
         A request of its own, with nothing of the chat, so that a page's words on the picture reach the agent only as this answer.
         num_ctx: the agent's own, because Ollama would load the model again for another one. stop closes the connection.
@@ -417,15 +470,18 @@ class OllamaBackend:
         if not self.can_see(model):
             able = [name for name in self.list_models() if name in self._seeing]
             raise LLMUnsupported(f"The model '{model}' can't see pictures. " + (f"These can: {', '.join(able)}. The user can choose one of them in the model menu." if able else f"The user can install one that can, such as {OLLAMA_DEFAULT_MODEL}."))
-        payload = self._payload([{"role": "system", "content": _SCREEN_PROMPT}, {"role": "user", "content": question, "images": [picture]}], 0, 1500, model, stream=True)
-        payload["format"], payload["options"]["num_ctx"] = _SCREEN_ANSWER, num_ctx
-        text = "".join(str((obj.get("message") or {}).get("content") or "") for obj in self._stream(payload, model, stop))
-        try:
-            found = json.loads(text)
-            items = [{"label": str(item["label"]), **{key: min(1000, max(0, int(item[key]))) for key in ("x", "y")}} for item in found["items"][:25]]
-            return {"answer": str(found["answer"]), "items": items}
-        except (ValueError, TypeError, KeyError) as exc:
-            raise LLMError("The local model could not describe the screen.") from exc
+        parts = []
+        for prompt in (_SCREEN_PROMPT, _SCREEN_PROMPT + _SCREEN_AGAIN):
+            payload = self._payload([{"role": "system", "content": prompt}, {"role": "user", "content": question, "images": [picture]}], 0, min(_SCREEN_TOKENS, num_ctx // 2), model, stream=True)
+            payload["format"], payload["options"]["num_ctx"] = _SCREEN_ANSWER, num_ctx
+            text = "".join(str((obj.get("message") or {}).get("content") or "") for obj in self._stream(payload, model, stop))
+            text = re.sub(r"<think>.*?(?:</think>|\Z)", "", text, flags=re.DOTALL)
+            if found := read_screen(text):
+                return found
+            stop.check()
+            parts.append(save_screen(text))
+            logger.warning("The answer about a picture of the screen could not be read (%d characters).", len(text))
+        return max(reversed(parts), key=lambda part: (len(part["items"]), len(part["answer"])))  # the best of what is left, instead of nothing
 
     def generate_image(self, prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
         raise LLMUnsupported("Image generation is not available in local-only mode.")

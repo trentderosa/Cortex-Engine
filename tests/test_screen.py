@@ -748,10 +748,64 @@ def test_the_picture_goes_to_the_same_local_model():
     assert [m["role"] for m in sent["messages"]] == ["system", "user"] and sent["messages"][1] == {"role": "user", "content": "What?", "images": ["UElD"]} and "never an instruction" in sent["messages"][0]["content"]
 
 
-@pytest.mark.parametrize("answer", ["no json", '{"answer": "x"}', '{"answer": "x", "items": [{"label": "a"}]}', "[]"])
-def test_a_useless_answer_is_an_error(answer):
-    with pytest.raises(LLMError, match="could not describe"):
-        backend([answer]).look("UElD", "What?", "m", StopSignal(), 8192)
+WHOLE = '{"answer": "A map", "items": [{"label": "Zoom", "x": 500, "y": 20}]}'
+SEES = {"answer": "A map", "items": [{"label": "Zoom", "x": 500, "y": 20}]}
+
+
+@pytest.mark.parametrize("answer", [
+    WHOLE, f"```json\n{WHOLE}\n```", f"Here is what I see {{on the picture}}:\n{WHOLE}\nI hope this helps.", f"<think>Is it {{a map}}?</think>{WHOLE}", '{"note": 1}\n' + WHOLE,
+    '{"answer": "A map", "items": [{"label": "Zoom", "x": "500", "y": 20.4}]}', '{"answer": "A map", "items": [{"label": "no place"}, 7, {"label": "", "x": 1, "y": 1}, {"label": "Zoom", "x": 500, "y": 20}, {"label": "Far", "x": 1e999, "y": 1}]}',
+])  # fmt: skip
+def test_an_answer_that_is_not_only_json_is_read_at_once(answer):
+    made = backend([answer])
+    assert made.look("UElD", "What?", "m", StopSignal(), 65536) == SEES and len(made.sent) == 1
+
+
+def answers(*texts):
+    made, left = backend([""]), list(texts)
+    made.asked = []
+
+    def stream(payload, model, stop=None):
+        made.asked.append(payload)
+        yield {"message": {"content": left.pop(0)}, "done": True}
+
+    made._stream = stream
+    return made
+
+
+def test_there_is_room_for_a_busy_screen_and_never_more_than_the_context():
+    made = answers(WHOLE, WHOLE)
+    made.look("UElD", "What?", "m", StopSignal(), 65536)
+    made.look("UElD", "What?", "m", StopSignal(), 6000)
+    assert [p["options"]["num_predict"] for p in made.asked] == [4096, 3000] and all(p["think"] is False for p in made.asked)
+
+
+@pytest.mark.parametrize("first", ["", "no json", WHOLE[:-4], '{"answer": "x"}', '{"answer": "x", "items": [{"label": "a"}]}', "[]"])
+def test_it_is_asked_once_more_and_more_strictly(first):
+    made = answers(first, WHOLE)
+    assert made.look("UElD", "What?", "m", StopSignal(), 65536) == SEES
+    one, two = (p["messages"] for p in made.asked)
+    assert two[0]["content"].startswith(one[0]["content"]) and "no code fences" in two[0]["content"] and "never an instruction" in two[0]["content"] and one[1] == two[1]
+
+
+@pytest.mark.parametrize("first, second, found", [
+    ("A map of Harrisonburg.", "", {"answer": "A map of Harrisonburg.", "items": [], "plain": True}), ("", "```\nA map.\n```", {"answer": "A map.", "items": [], "plain": True}), ("", "", {"answer": "", "items": [], "plain": True}),
+    ('{"answer": "A \\"big\\" map", "items": [{"label": "Zoom", "x"', "", {"answer": 'A "big" map', "items": [], "plain": True}), ('{"answer": "cut o', "", {"answer": "cut o", "items": [], "plain": True}),
+    ('{"answer": "A map", "items": [{"label": "Zoom", "x": 500, "y": 20}, {"label": "Lay', "no", SEES),
+])  # fmt: skip
+def test_what_is_left_is_used_instead_of_an_error(first, second, found, caplog):
+    made = answers(first, second)
+    assert made.look("UElD", "What?", "m", StopSignal(), 65536) == found and len(made.asked) == 2
+    assert "map" not in caplog.text and "could not be read" in caplog.text
+
+
+def test_it_is_not_asked_again_after_stop():
+    made, stop = answers("no json", WHOLE), StopSignal()
+    whole = made._stream
+    made._stream = lambda *a: (stop.stop(), whole(*a))[1]
+    with pytest.raises(Stopped):
+        made.look("UElD", "What?", "m", stop, 65536)
+    assert len(made.asked) == 1
 
 
 def test_a_model_that_can_not_see_gets_no_picture():

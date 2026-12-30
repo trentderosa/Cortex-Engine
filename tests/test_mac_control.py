@@ -47,6 +47,7 @@ class Stand_in:
         self.pointer, self.done, self.pictures = (100.0, 100.0), [], 0
         self.pixels = bytes(4 * SIZE[0] * SIZE[1])
         self.on = lambda what: None  # called after each thing that is done
+        self.apps, self.comes = {}, True  # what is installed, as {name: (App, path)}, and whether it comes to the front
 
     def problem(self, ask=False):
         self.asked.append(ask)
@@ -74,6 +75,19 @@ class Stand_in:
     def bring_to_front(self, pid):
         self.done.append(("front", pid))
         self.focused = next(Element(w.app) for w in self.shown if w.app.pid == pid)
+
+    def find_app(self, name):
+        return self.apps.get(name.lower())
+
+    def open_app(self, path):
+        self._did("open", path)
+        if self.comes:
+            shows(self, replace(next(app for app, at in self.apps.values() if at == path), pid=50))
+
+    def open_url(self, url):
+        self._did("url", url)
+        if self.comes:
+            shows(self, CHROME, "New Tab")
 
     def mouse_place(self):
         return self.pointer
@@ -636,6 +650,222 @@ def test_another_window_of_the_same_browser_can_be_used(control, mac):
     assert hand.actions == [] and mac.done
 
 
+# -- opening apps and websites -------------------------------------------------------------------------------
+
+
+OWN = "Cortex Engine - Created by Trent DeRosa"
+
+
+def installed(mac, name, bundle, path=None):
+    path = path or f"/Applications/{name}.app"
+    mac.apps[name.lower()] = App(0, name, bundle), path
+    return path
+
+
+@pytest.fixture
+def quick_open(monkeypatch):
+    monkeypatch.setattr(mc, "OPEN_SECONDS", 0.05)
+
+
+@pytest.fixture
+def names(monkeypatch):
+    """Which address a name has. Nothing is really looked up."""
+    known = {"localtest.me": "127.0.0.1", "nas.example.com": "192.168.1.4", "link.example.com": "169.254.1.1", "gone.example.com": None}
+    asked = []
+
+    def look_up(host, port, *_, **__):
+        asked.append(host)
+        if known.get(host, "") is None:
+            raise OSError
+        return [(2, 1, 6, "", (known.get(host, "140.82.112.3"), 0))]
+
+    monkeypatch.setattr(mc.socket, "getaddrinfo", look_up)
+    return asked
+
+
+@pytest.mark.parametrize("asked, name, bundle, path", [
+    ("Spotify", "Spotify", "com.spotify.client", None), ("spotify.app", "Spotify", "com.spotify.client", None), ("Notes", "Notes", "com.apple.Notes", "/System/Applications/Notes.app"), ("chrome", "Google Chrome", "com.google.Chrome", None),
+    ("Freeform", "Freeform", "com.apple.freeform", "/System/Applications/Freeform.app"), ("Preview", "Preview", "com.apple.Preview", "/System/Applications/Preview.app"), ("Calculator", "Calculator", "com.apple.calculator", "/System/Applications/Calculator.app"),
+    ("Finder", "Finder", "com.apple.finder", "/System/Library/CoreServices/Finder.app"), ("Safari", "Safari", "com.apple.Safari", "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"),
+])  # fmt: skip
+def test_an_ordinary_app_comes_to_the_front_at_once(control, mac, asked, name, bundle, path):
+    """From Cortex Engine's own window, in one step and without a look before."""
+    shows(mac, CHROME, OWN)
+    path = installed(mac, name, bundle, path)
+    hand = mc.MacTurn(control)
+    text, summary = hand.mac_open_app(asked)
+    assert mac.done == [("open", path)] and hand.actions == [] and summary == "in front" and f"{name} is in front now" in text and hand.label == name
+    hand.mac_key("Down")
+    assert mac.done[-1][:2] == ("key", "Down"), "the app that was opened is the right one"
+
+
+@pytest.mark.parametrize("asked, name, bundle", [
+    ("Terminal", "Terminal", "com.apple.Terminal"), ("iTerm2", "iTerm", "com.googlecode.iterm2"), ("settings", "System Settings", "com.apple.systempreferences"), ("Mail", "Mail", "com.apple.mail"), ("Messages", "Messages", "com.apple.MobileSMS"),
+    ("Keychain Access", "Keychain Access", "com.apple.keychainaccess"), ("Passwords", "Passwords", "com.apple.Passwords"), ("1Password", "1Password", "com.1password.1password"), ("vs code", "Visual Studio Code", "com.microsoft.VSCode"), ("Cursor", "Cursor", "com.todesktop.230313mzl4w4u92"),
+    ("PyCharm", "PyCharm", "com.jetbrains.pycharm"), ("Xcode", "Xcode", "com.apple.dt.Xcode"), ("Harmless", "Harmless", "com.apple.Terminal"), ("Terminal", "Terminal", "com.example.other"), ("Unknown", "Unknown", ""), ("Uninstall Spotify", "Uninstall Spotify", "com.spotify.gone"),
+])  # fmt: skip
+def test_a_risky_app_waits_for_a_card_and_then_opens_once(control, mac, asked, name, bundle):
+    path = installed(mac, name, bundle)
+    hand = mc.MacTurn(control)
+    text, summary = hand.mac_open_app(asked)
+    assert mac.done == [] and summary == "waiting for your approval" and "approve" in text and hand.handoff
+    (card,) = hand.actions
+    assert card["details"]["how"] == "open" and card["details"]["app"] == name and card["details"]["label"] == path and card["details"]["why"] and not picture(control, card)
+    with pytest.raises(WorkspaceError, match="decide about the card"):
+        hand.mac_open_app("Notes")
+    assert mc.do_approved(control, 1, card["details"]) == {"summary": f"{name} was opened.", "go_on": True} and mac.done == [("open", path)]
+    with pytest.raises(NotDone, match="no longer valid"):
+        mc.do_approved(control, 1, card["details"])
+    assert len(mac.done) == 1
+
+
+@pytest.mark.parametrize("path", ["/Users/x/Downloads/Spotify.app", "/Volumes/Spotify/Spotify.app", "/System/Library/CoreServices/Erase Assistant.app", "/Applications/Spotify.app/Contents/Helpers/Spotify.app", "/Applications/../tmp/Spotify.app/x"])
+def test_an_app_from_an_unusual_place_waits_for_a_card(control, mac, path):
+    installed(mac, "Spotify", "com.spotify.client", path)
+    hand = mc.MacTurn(control)
+    hand.mac_open_app("Spotify")
+    assert mac.done == [] and "Applications folder" in hand.actions[0]["details"]["why"]
+
+
+@pytest.mark.parametrize("name", ["", " ", ".app", "/Applications/Spotify.app", "../Spotify", "~/x", "-n", "--args", "Spotify --args x/y", "-a Terminal", "a\nb", "a\0b", "$(ls)", "`ls`", "x;ls", "x|y", "file:x", "https://github.com", "x" * 90, "\u202eyfitopS"])
+def test_what_is_no_name_of_an_app(control, mac, name):
+    mac.find_app = lambda name: pytest.fail("macOS was asked")
+    with pytest.raises(WorkspaceError, match="only the app's name"):
+        mc.MacTurn(control).mac_open_app(name)
+    assert mac.done == []
+
+
+def test_an_app_that_is_missing(control, mac):
+    with pytest.raises(WorkspaceError, match="no app with the name Spotify"):
+        mc.MacTurn(control).mac_open_app("Spotify")
+
+
+def test_an_app_that_is_slow_is_not_called_open(control, mac, quick_open):
+    installed(mac, "Spotify", "com.spotify.client")
+    mac.comes = False
+    text, summary = mc.MacTurn(control).mac_open_app("Spotify")
+    assert summary == "opened, not in front yet" and "In front is Notes" in text and "is in front now" not in text
+
+
+def test_it_waits_until_the_app_is_there(control, mac):
+    installed(mac, "Spotify", "com.spotify.client")
+    mac.comes = False
+    mac.on = lambda did: threading.Timer(0.3, lambda: shows(mac, App(50, "Spotify", "com.spotify.client"))).start()
+    assert mc.MacTurn(control).mac_open_app("Spotify")[1] == "in front"
+
+
+@pytest.mark.parametrize("change", ["off", "another app", "gone", "another user"])
+def test_an_approval_opens_only_the_app_on_the_card(control, mac, change):
+    installed(mac, "Terminal", "com.apple.Terminal")
+    hand = mc.MacTurn(control)
+    hand.mac_open_app("Terminal")
+    if change == "off":
+        control.switch_off()
+    elif change == "another app":
+        installed(mac, "Terminal", "com.example.other")
+    elif change == "gone":
+        mac.apps.clear()
+    with pytest.raises(NotDone):
+        mc.do_approved(control, 2 if change == "another user" else 1, hand.actions[0]["details"])
+    assert mac.done == []
+
+
+@pytest.mark.parametrize("why", ["secure input", "a field", "a dialog"])
+def test_nothing_comes_between_the_user_and_a_password(control, mac, names, why):
+    """What they are typing would go to the app that comes to the front."""
+    installed(mac, "Spotify", "com.spotify.client")
+    if why == "secure input":
+        mac.secure = True
+    elif why == "a field":
+        mac.focused = Element(NOTES, (), True)
+    else:
+        mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
+    with pytest.raises(WorkspaceError, match="Nothing was opened"):
+        mc.MacTurn(control).mac_open_url("https://github.com")
+    hand = mc.MacTurn(control)
+    hand.mac_open_app("Spotify")
+    assert mac.done == [] and "password" in hand.actions[0]["details"]["why"]
+
+
+@pytest.mark.parametrize("url", ["https://github.com", "https://github.com/trentderosa?tab=repositories#top", " HTTPS://GitHub.com/ ", "https://open.spotify.com:443/", "https://140.82.112.3/"])
+def test_a_public_website_opens_in_a_new_tab(control, mac, names, url):
+    shows(mac, CHROME, OWN)
+    hand = mc.MacTurn(control)
+    text, summary = hand.mac_open_url(url)
+    assert mac.done == [("url", url.strip())] and summary == "in front" and mc.LEAVE not in text and hand.actions == []
+
+
+@pytest.mark.parametrize("url", [
+    "", "github.com", "http://github.com", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "chrome://settings", "spotify:track:1", "x-apple.systempreferences:", "https:github.com", "https:///etc", "-a Terminal", "--args",
+    "https://localhost", "https://localhost:8000/", "https://127.0.0.1:8000/", "https://127.1/", "https://2130706433/", "https://0x7f.1/", "https://[::1]/", "https://[::ffff:127.0.0.1]/", "https://[fe80::1]/", "https://0.0.0.0/", "https://10.0.0.1/", "https://192.168.1.1/", "https://172.16.0.1/",
+    "https://169.254.169.254/", "https://router.local/", "https://nas/", "https://a:b@github.com/", "https://github.com@127.0.0.1/", "https://github.com\\@127.0.0.1/", "https://github.com/ -a Terminal", "https://github.com/\nx",
+    "https://cortex-engine.com/", "https://www.Cortex-Engine.com./admin", "https://localtest.me:8000/", "https://nas.example.com/", "https://link.example.com/", "https://gone.example.com/",
+])  # fmt: skip
+def test_what_is_no_public_website(control, mac, names, url):
+    hand = mc.MacTurn(control)
+    with pytest.raises(WorkspaceError):
+        hand.mac_open_url(url)
+    assert mac.done == [] and hand.actions == [] and set(names) <= {"localtest.me", "nas.example.com", "link.example.com", "gone.example.com"}
+
+
+def test_its_own_tab_does_not_count_as_the_website(control, mac, names, quick_open):
+    shows(mac, CHROME, OWN)
+    mac.comes = False
+    text, summary = mc.MacTurn(control).mac_open_url("https://github.com")
+    assert summary == "opened, not in front yet" and mc.LEAVE in text
+
+
+def test_the_places_of_an_older_picture_are_gone(control, mac, names):
+    """The new tab is in the same window of the same app, so nothing else would notice."""
+    shows(mac, CHROME, "Excalidraw")
+    hand = fresh(control, [(500, 500, "Pen")])
+    hand.mac_open_url("https://github.com")
+    with pytest.raises(WorkspaceError, match="mac_look first"):
+        hand.mac_click(150, 100)
+    hand.mac_look()
+    hand.mac_click(150, 100)
+
+
+@pytest.mark.parametrize("how", [corner, switch, stop])
+def test_the_kill_switches_end_opening_too(control, mac, how):
+    installed(mac, "Spotify", "com.spotify.client")
+    mac.comes = False
+    mac.on = lambda did: how(control, mac)
+    hand = mc.MacTurn(control)
+    with pytest.raises(Stopped), control.work(hand.stop):
+        hand.mac_open_app("Spotify")
+    assert not control.busy()
+    with pytest.raises(Stopped):
+        hand.mac_open_app("Spotify")
+    assert len(mac.done) == 1
+
+
+def test_the_way_out_of_its_own_window_is_said_everywhere(control, mac):
+    shows(mac, CHROME, OWN)
+    hand = fresh(control)
+    with pytest.raises(WorkspaceError, match="mac_open_app.*mac_open_url.*Don't use Cmd.Space or Cmd.Tab"):
+        hand.mac_click(50, 60)
+    for text in (hand.mac_look()[0], hand.mac_frontmost_app()[0]):
+        assert text.endswith(mc.LEAVE), "after the marks, because it is not from the screen"
+    assert "mac_open_app" in hand.mac_key("Cmd+Space")[0]
+    shows(mac, NOTES, "Shopping")
+    assert mc.LEAVE not in fresh(control).mac_look()[0]
+    system = mc.mac_messages("x", [], datetime.now(), 25)[0]["content"]
+    assert "begin with mac_open_app or mac_open_url" in system and "Don't use Cmd+Space or Cmd+Tab" in system and 'mac_key "Cmd+Space"' not in system
+    assert "Cmd+Space" not in str(mc.TOOLS) and "Cmd+Tab" not in str(mc.TOOLS)
+
+
+def test_a_look_without_places_still_says_what_is_there(control, mac):
+    hand = fresh(control)
+    hand.look_at = lambda *a: {"answer": "A list for shopping.", "items": [], "plain": True}
+    text, summary = hand.mac_look()
+    assert "A list for shopping." in text and "App in front: Notes" in text and "300 x 200" in text and summary == "described without places" and "call mac_look again" in text
+    with pytest.raises(WorkspaceError, match="mac_look first"):
+        hand.mac_click(150, 100)
+    hand.look_at = lambda *a: {"answer": "", "items": [], "plain": True}
+    assert "(no description)" in hand.mac_look()[0]
+
+
 # -- the card and what it does -----------------------------------------------------------------------------
 
 
@@ -886,12 +1116,59 @@ def test_without_the_packages_and_on_other_systems(quartz, monkeypatch):
     assert "only works" in MacNative().problem()
 
 
+@pytest.fixture
+def apps(quartz, monkeypatch, tmp_path):
+    """Two folders with apps, and what macOS itself would find."""
+    def make(folder, name, info=b'<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.x.app</string></dict></plist>'):
+        inside = tmp_path / folder / f"{name}.app" / "Contents"
+        inside.mkdir(parents=True)
+        if info:
+            (inside / "Info.plist").write_bytes(info)
+        return str((tmp_path / folder / f"{name}.app").resolve())
+
+    make.found = {}
+    monkeypatch.setattr(mac_native, "APP_FOLDERS", (str(tmp_path / "missing"), str(tmp_path / "Applications")))
+    sys.modules["AppKit"].NSWorkspace = types.SimpleNamespace(sharedWorkspace=lambda: types.SimpleNamespace(fullPathForApplication_=lambda name: make.found.get(name)))
+    return make
+
+
+def test_an_app_is_found_with_its_real_identifier(apps, tmp_path):
+    here, elsewhere = apps("Applications", "Spotify"), apps("Downloads", "Spotify")
+    apps.found.update({"Spotify": elsewhere, "Other": apps("Downloads", "Other"), "Broken": apps("Downloads", "Broken", b"<plist"), "Empty": apps("Downloads", "Empty", None), "Script": str(tmp_path / "x.command")})
+    native = MacNative()
+    assert native.find_app("spotify") == native.find_app("Spotify.app") == (App(0, "Spotify", "com.x.app"), here), "the usual folder goes first"
+    assert native.find_app("Other")[1].endswith("Downloads/Other.app") and native.find_app("Broken")[0].bundle == native.find_app("Empty")[0].bundle == ""
+    assert native.find_app("Script") is None and native.find_app("Nothing") is None
+
+
+@pytest.mark.parametrize("code, error", [(0, None), (1, "could not open"), ("hangs", "did not open")])
+def test_the_command_that_opens(monkeypatch, code, error):
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+    calls = []
+
+    def run(command, **more):
+        calls.append((command, more))
+        if code == "hangs":
+            raise subprocess.TimeoutExpired(command, 15)
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(mac_native.subprocess, "run", run)
+    for act in (lambda: MacNative().open_app("/Applications/Spotify.app"), lambda: MacNative().open_url("https://github.com")):
+        if error:
+            with pytest.raises(MacError, match=error):
+                act()
+        else:
+            act()
+    assert [command for command, _ in calls] == [["/usr/bin/open", "-a", "/Applications/Spotify.app"], ["/usr/bin/open", "-a", "Google Chrome", "https://github.com"]]
+    assert all(not more.get("shell") and "OPENAI_API_KEY" not in more["env"] and "HOME" in more["env"] for _, more in calls), "an app gets the environment of the command that opens it"
+
+
 # -- the agent ----------------------------------------------------------------------------------------------
 
 
 def test_the_turn_has_only_the_macs_tools(control, monkeypatch):
     names = {tool["function"]["name"] for tool in mc.TOOLS}
-    assert names == {"mac_look", "mac_click", "mac_double_click", "mac_right_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_frontmost_app"} and all(callable(getattr(mc.MacTurn, name)) for name in names)
+    assert names == {"mac_look", "mac_click", "mac_double_click", "mac_right_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_frontmost_app", "mac_open_app", "mac_open_url"} and all(callable(getattr(mc.MacTurn, name)) for name in names)
     offered = []
 
     class Llm:
@@ -1006,6 +1283,21 @@ def test_from_the_message_to_the_approved_click(local, owner, app_mac, mac, monk
     assert answer["status"] == "done" and [d[0] for d in mac.done] == ["move", "down", "up"] and not app_mac.asked and local.post(path, json=key, headers=owner.headers).status_code == 409
     assert "secret" not in caplog.text and card["details"]["picture"][:40] not in caplog.text
     assert done["conversation_id"] in str(done) and api._web_answers(done["conversation_id"]) and not api._web_answers(done["conversation_id"], api._WEB_TOOLS)
+
+
+def test_from_the_message_to_an_app_that_was_approved(local, owner, app_mac, mac, monkeypatch):  # noqa: F811
+    key = on(local, owner)
+    shows(mac, CHROME, OWN)
+    path = installed(mac, "Terminal", "com.apple.Terminal")
+    installed(mac, "Spotify", "com.spotify.client")
+    script(monkeypatch, [call("mac_open_app", app_name="Spotify")], [call("mac_open_app", app_name="Terminal")], "Please approve it.")
+    done = chat(local, owner, message="Open Spotify, then Terminal", mac=True, code=False)[-1][1]
+    (card,) = done["agent"]["browser_actions"]
+    assert mac.done == [("open", "/Applications/Spotify.app")] and card["details"]["how"] == "open" and card["details"]["valid"] and card["details"]["app"] == "Terminal" and "asked" not in card["details"]
+    url = f"/browser-actions/{card['id']}/approve"
+    assert local.post(url, json={}, headers=owner.headers).status_code == 409 and len(mac.done) == 1
+    answer = local.post(url, json=key, headers=owner.headers).json()
+    assert answer["status"] == "done" and answer["result"] == {"summary": "Terminal was opened.", "go_on": True} and mac.done[1:] == [("open", path)]
 
 
 def test_a_rejected_card_loses_its_picture(local, owner, app_mac, mac, monkeypatch):  # noqa: F811
@@ -1171,7 +1463,7 @@ def test_only_messages_sent_while_it_is_on_ask_for_it(web):
 @needs_node
 @pytest.mark.parametrize("details, words", [
     ({"how": "click", "label": "Send \u202e<b>", "picture": "UElD"}, ["Click here on your Mac?", "App: Mail", "There is: Send", "Why you are asked: Mail always asks first.", "Click it"]), ({"how": "type", "text": "Dear all"}, ["Type this on your Mac?", "Dear all", "no picture", "Type it"]),
-    ({"how": "key", "key": "Cmd+Q", "picture": "UElD"}, ["Press this", "Key: Cmd+Q", "Press it"]), ({"how": "key", "key": "Enter", "valid": False, "picture": ""}, ["no longer valid"]), ({"how": "drag", "label": "a", "to": "Trash", "picture": "UElD"}, ["From: a", "To: Trash", "Drag it"]), ({"how": "scroll", "direction": "up", "picture": "UElD"}, ["Direction: up", "Scroll"]), ({"how": "right", "picture": "UElD"}, ["Right-click here", "Click it"]),
+    ({"how": "key", "key": "Cmd+Q", "picture": "UElD"}, ["Press this", "Key: Cmd+Q", "Press it"]), ({"how": "key", "key": "Enter", "valid": False, "picture": ""}, ["no longer valid"]), ({"how": "drag", "label": "a", "to": "Trash", "picture": "UElD"}, ["From: a", "To: Trash", "Drag it"]), ({"how": "scroll", "direction": "up", "picture": "UElD"}, ["Direction: up", "Scroll"]), ({"how": "open", "label": "/System/Applications/Mail.app"}, ["Open this app on your Mac?", "App: Mail", "It is in: /System", "Why you are asked", "Open it"]), ({"how": "right", "picture": "UElD"}, ["Right-click here", "Click it"]),
 ])  # fmt: skip
 def test_the_card_on_the_page(web, details, words):
     import json
@@ -1180,5 +1472,5 @@ def test_the_card_on_the_page(web, details, words):
     web.run(f"(globalThis.card = renderBrowserCard({json.dumps(action)}), 1)")
     text = web.run("card.textContent")
     assert [word for word in words if word not in text] == [], text
-    assert "\u202e" not in text and "Desktop panel" not in text
+    assert "\u202e" not in text and "Desktop panel" not in text and (details["how"] != "open" or "no picture" not in text)
     assert web.run("card.querySelectorAll('*').filter(e => e.tag === 'img').map(e => e.src)") == (["data:image/png;base64,UElD"] if details.get("picture") else [])

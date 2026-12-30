@@ -6,16 +6,22 @@ display has more pixels than points, so a picture is made as large as the displa
 from __future__ import annotations
 
 import ctypes
+import os
+import plistlib
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 SETUP = "~/.venvs/cortex-engine/bin/python scripts/setup_mac_control.py"
 SCREEN_PANE, HANDS_PANE = ("System Settings > Privacy & Security > " + name for name in ("Screen & System Audio Recording", "Accessibility"))
 API_DISABLED = -25211  # kAXErrorAPIDisabled
 SHOTS = "/usr/sbin/screencapture"
+OPEN = "/usr/bin/open"
+BROWSER = "Google Chrome"
+APP_FOLDERS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", str(Path.home() / "Applications"))
 
 _LETTERS = "a0 s1 d2 f3 h4 g5 z6 x7 c8 v9 b11 q12 w13 e14 r15 y16 t17 o31 u32 i34 p35 l37 j38 k40 n45 m46"
 _SIGNS = {"1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "[": 33, "'": 39, ";": 41, "\\": 42, ",": 43, "/": 44, ".": 47, "`": 50}
@@ -251,6 +257,47 @@ class MacNative:
         import ApplicationServices as ax
 
         ax.AXUIElementSetAttributeValue(ax.AXUIElementCreateApplication(pid), "AXFrontmost", True)
+
+    # -- opening apps and websites -------------------------------------------------------------
+    def find_app(self, name: str) -> tuple[App, str] | None:
+        """(the app with its real identifier, its folder) for a name. One in the usual folders goes before one of the same name elsewhere. pid is 0: it may not run yet."""
+        from AppKit import NSWorkspace
+
+        wanted = name.removesuffix(".app").casefold() + ".app"
+        path = None
+        for folder in APP_FOLDERS:
+            try:
+                path = path or next((one for one in Path(folder).iterdir() if one.name.casefold() == wanted), None)
+            except OSError:
+                pass  # not every Mac has each of them
+        path = path or NSWorkspace.sharedWorkspace().fullPathForApplication_(name)
+        if not path:
+            return None
+        path = Path(str(path)).resolve()
+        if path.suffix.lower() != ".app" or not path.is_dir():
+            return None
+        try:
+            bundle = str(plistlib.loads((path / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier") or "")
+        except (OSError, ValueError, AttributeError, ExpatError, plistlib.InvalidFileException):
+            bundle = ""  # then the user is asked first
+        return App(0, path.stem, bundle), str(path)
+
+    def open_app(self, path: str) -> None:
+        """path: from find_app, never from the model."""
+        self._open(path)
+
+    def open_url(self, url: str) -> None:
+        self._open(BROWSER, url)
+
+    def _open(self, app: str, *what: str) -> None:
+        # What is opened gets the environment of this command, so it only gets what every app has, and none of the app's own settings.
+        env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "SHELL") if key in os.environ}
+        try:
+            done = subprocess.run([OPEN, "-a", app, *what], capture_output=True, timeout=15, env=env, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise MacError("macOS did not open it.") from exc
+        if done.returncode:
+            raise MacError(f"macOS could not open it. Is {BROWSER} installed?" if what else "macOS could not open this app.")
 
     # -- doing ---------------------------------------------------------------------------------
     def mouse_place(self) -> tuple[float, float]:
