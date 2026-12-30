@@ -1085,7 +1085,7 @@ Asked for by Trent: a microphone button in the message box, in Cortex and Cortex
 - **Checked:** `tests/test_dictation.py`, `tests/test_page_dictation.py` (the tests of the decoder are skipped where `requirements-local.txt` is not installed, as in CI), and `scripts/live_dictation_check.py`: the real model, and the page in Chrome with a
   spoken file as its microphone. There the model also runs once in a process that macOS allows no network at all.
 
-## 0.38 The agent on the desktop's screen (2026-12-30, branch `feat/visual-computer-use`)
+## 0.38 The agent on the desktop's screen (2026-12-30, PR #42, merged)
 
 Asked for by Trent: visual computer use inside the isolated Linux desktop, next to the fast browser tools. `LOCAL_ONLY=true` only; it adds no route, and the hosted ones for the desktop and the cards stay `403`.
 
@@ -1099,13 +1099,30 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
   so it can't hit the browser's own bar, and in other windows with xdotool. Fields for text go to `browser_type`; login and file fields, downloads and the browser's own bar are refused.
 - **No pictures** of a sign-in page, a visible password field (also one whose password is shown as text, and in every frame and window), a file or a page of Chromium itself, or while another tab or window gives no answer. An embedded page of another website
   that shows a filled-in login is refused too. Not seen by this check: a password field in a closed shadow root, which shows as dots unless the page shows it as text. Known logins are found in the page's text and fields, also if spread over elements; if one is in the title or address, everything around the page is black too.
-- **Limits:** a place that keeps changing (a video, a game) can't be approved, because it never looks the same; for keys that is the whole page. A click on an embedded page always needs a card. Each click on a drawing needs its own card. No dragging and no key combinations. The card's
+- **Limits:** a place that keeps changing (a video, a game) can't be approved, because it never looks the same; for keys that is the whole page. A click on an embedded page always needs a card. Each click on a drawing needs its own card. The card's
   picture stays in the local database until the chat is deleted.
 - **Also fixed:** `browser_click` does not click a button that holds an embedded page any more, also one hidden in a closed shadow root, and a page that is opened in the first seconds after the desktop's start is tried again (`ERR_NETWORK_CHANGED`; it was there before this change).
 - **The desktop is built again once** (a few minutes, logins kept) at its next start after this update.
 - **Checked:** `tests/test_screen.py`; `scripts/live_screen_check.py`, both halves passed: 32 checks with pages of its own in the real VM, and through the app with `qwen4:35b-a3b`, which read a number that a public page only draws, made a card for a click on
   it, and clicked once after the approval. `scripts/live_browser_check.py --no-model` again, because the driver changed.
 - **Tests:** all tests share one client; `tests/conftest.py` now signs it out after each test, because a test that ran after `test_page_desktop.py` could fail with a 401.
+
+## 0.39 A new chat per mode, follow-ups on the screen, dragging and key combinations (2026-12-30, PR #43)
+
+- **Switching between Cortex and Cortex Code** starts a new chat in the same project (`switchMode` in the page). The old chat stays in the sidebar and opens as before, in whichever mode is on. Files chosen for a message that was not sent yet are kept. A card that goes on in
+  Cortex Code (`continueAfter`) stays in its chat.
+- **Follow-ups keep the browser's tools.** The cause: `_web_answers` did not count steps with `screen_` tools, so a turn that only used the screen did not count as one with the browser (and its answer was not marked as strange text for the coding agent; both fixed). Also, a turn that had the tools but used none now
+  counts right after one that did (`_idle`, in memory only), and in a project with a folder "click", "draw", "add a circle" and the like stay with the screen, unless a file or (for drawing and typing) code is named. "Without the browser" and "stop using the desktop" end it, and with a folder also "back to the code". If the desktop is not running, the turn
+  still has the tools, so that the user is told to start it instead of hearing that something was done.
+- **`screen_drag(x1, y1, x2, y2)`** always makes a card: a picture of the whole way with a red cross, dots and a red square. Both ends are held to at the approval (element, label, all pixels of the picture). It moves in 12 to 40 steps, and the button is let go also after Stop or when the page gives no answer. Refused: links, pictures and
+  marked text (Chromium would carry them away), fields, logins, and two places that are not in the same window.
+- **`screen_key`** also takes letters, digits, and Ctrl or Shift (`read_key` in the driver, one list for page and windows). All of these need a card. Refused: what belongs to Chromium or the system (Ctrl+W, T, L, O, S, P, K, U, D, digits ...), Alt and Super, and Ctrl+V, because the card can't show what would be pasted.
+- **The mouse arrives first:** after the mouse has moved and before the button goes down, the element is looked up again (`arrive`, also in `browser_click`), because a page can put something else there at that moment. A button that only moves a little under the mouse is still clicked. What is left is the time between that look and the button, and where a drag ends is not looked up again after it has begun.
+- **Also fixed:** a second click at the same place in a window outside of the page never happened (`xdotool mousemove --sync` waits for a movement).
+- **CI:** the time limit is 25 minutes instead of 10. On `main` after #42 the SQLite job was cancelled at 10 minutes (it had taken 8m51s on the PR), without a failed test.
+- **Limits:** a place where the page shows something over the item as soon as the mouse is there (a picture with a hover text) is refused. One card per drag, so a drawing with many strokes needs many clicks. No drag and drop of files or cards that use the browser's own dragging.
+- **Checked:** `scripts/live_screen_check.py`, both halves passed: 41 checks in the real VM, and through the app with `qwen4:35b-a3b`, which opened excalidraw.com and, after "Draw a big rectangle in the middle of the empty canvas", chose the tool and drew it (two cards).
+  `scripts/live_browser_check.py --no-model`: 76 checks passed.
 
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
@@ -1167,6 +1184,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
+- **2026-12-30 (aw)**: Switching the mode starts a new chat, follow-ups keep the screen's tools, dragging and key combinations in the VM, and a longer time limit in CI. Suite **3,343 passed**, on SQLite and on Postgres 16. PR #43. See section 0.39.
 - **2026-12-30 (av)**: The agent can look at the desktop's screen and use the mouse and keyboard in the VM; what is not surely only reading waits for a card with a picture. Suite **3,225 passed**, on SQLite and on Postgres 16. PR #42. See section 0.38.
 - **2026-12-30 (au)**: Dictate: a microphone button in Local Cortex, speech to text on this Mac. Suite **3,114 passed**, on SQLite and on Postgres 16. PR #41. See section 0.37.
 - **2026-12-30 (at)**: Pre-Audit and sequential workers (Planner, Coder, Tester, Reviewer) with a fresh context each, and the Execution mode. Suite **3,052 passed**, on SQLite and on Postgres 16. PR #40. GitHub Actions started no job that day (support ticket filed), so on Trent's order #39 was merged with `--admin` after both suites passed locally (Postgres 16.16 in a local container) and so was #40. **When Actions works again:** check that CI on `main` is green, and run `scripts/live_workers_check.py` through its merge. See section 0.36.

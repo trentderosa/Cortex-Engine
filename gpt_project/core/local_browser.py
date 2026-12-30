@@ -30,6 +30,7 @@ SECONDS = 45  # for one step. The driver gives up on a page before that
 MAX_URL = 110
 MAX_TYPED, MAX_SEARCH, MAX_DRAFT_FIELDS = 6000, 200, 10
 MAX_SCREEN_TEXT = 500
+ON_SCREEN = ("id", "how", "where", "label", "href", "seen", "x", "y", "x2", "y2", "to", "text", "key")  # what a card about the screen says, and what is done
 FILL_SECONDS = 60
 
 STOPPED = (
@@ -75,6 +76,8 @@ How to work:
 10. Say only what you really saw on a page in this chat. If you did not find something, say so. Never guess a grade, a date or a name.
 11. The screen_ tools see and use the screen of the desktop as a person does. They are slower, so use them only for what the browser_ tools can't do: maps, charts, games and other things that a page draws
    itself, an item that has no number, or a window outside of the page. screen_look first, then use exactly the places (x, y) it gave you. A click that is not surely harmless makes a card. Look again after each action.
+   To draw: choose the tool first (screen_click on it, or screen_key with its letter), then screen_drag from one corner to the other. Each is a step of its own with its own card, so do one, end your answer, and go on after the approval.
+12. If the user asks for a click, a drawing, a text or a key, do it with a tool now. Never describe it as done, and never only say how you would do it.
 If the question needs no website, just answer it. You can't see the user's files or code in this turn: if it is about those, ask the user to name the file.
 
 For James Madison University (JMU): Canvas, with courses, grades, announcements and due dates, is at https://canvas.jmu.edu. Its left menu has Dashboard, Courses and Calendar.
@@ -109,6 +112,7 @@ _POINTS = re.compile(
 )
 # Then the user's own files and texts are needed, which a turn with the browser does not have.
 _OWN = re.compile(r"\b(?:uploaded|attached|attachments?|my (?:\w+ )?(?:notes?|essay|paper|draft|documents?|files?|pdf|text|sources)|this (?:e-?mail|text|draft|essay|paper))\b", re.IGNORECASE)
+_UPLOADED = re.compile(r"\b(?:uploaded|attached|attachments?)\b", re.IGNORECASE)
 # In a project with a folder these mean the folder, unless the browser is named.
 _CODE = re.compile(
     r"\b(?:code|coding|function|class|method|tests?|pytest|unit|bugs?|fix|refactor|implement|commit|push|branch|merge|pull request|pr|repo(?:sitory)?|folder|files?|script|module|variable|import|lint|run|build"
@@ -118,10 +122,46 @@ _CODE = re.compile(
 _NAMED = re.compile(rf"\b{_MAIL}|" r"\b(?:in|on|with|using|through) (?:the |my |your )?(?:desktop(?:'s)?(?: browser)?|browser|chromium)\b|\bmy ?madison\b|\bjmu\b.{0,40}\bcanvas\b", re.IGNORECASE | re.DOTALL)
 
 
+# After a turn with the browser, these are about what the user sees in the desktop. In a project with a folder only the first two groups are:
+# using the mouse, whatever the thing is called, and drawing or typing, unless code is named.
+_START = r"^\W*(?:(?:now|then|ok(?:ay)?|please|and|next|also|great|good|yes|again|can you|could you|try to)\W+)*"
+_POINTER = re.compile(_START + r"(?:(?:(?:double|right|left)[- ]?)?click|tap|drag|scroll|zoom)\b(?![- ]?(?:handlers?|listeners?|events?)\b)", re.IGNORECASE)
+_DRAWS = re.compile(
+    _START + r"(?:(?:draw|sketch|paint|erase|undo|redo|select|press|hit)\b|type\b(?! (?:hints?|errors?|annotations?|checks?|checking)\b)[^.?!\n]{1,80}\b(?:in|into|on|there|here)\b"
+    r"|(?:add|write|put|delete|remove|move|rename|connect|label|fill|make|change|edit)\b[^.?!\n]{0,60}\b(?:circle|ellipse|rectangle|square|triangle|diamond|arrow|shape|drawing|canvas|diagram|sticky note|in the box)\b)",
+    re.IGNORECASE,
+)
+_HANDS = re.compile(
+    _START + r"(?:type|drop|pan|resize|rotate|move|(?:add|write|put|delete|remove|rename|connect|label|fill|make|change|edit)\b[^.?!\n]{0,60}\b(?:box(?:es)?|arrows?|lines?|text|title|colou?r|screen|page|field|button))\b",
+    re.IGNORECASE,
+)
+_CHANGES = re.compile(_START + r"(?:click|scroll|drag|draw|select|type|drop|move|add|write|put|delete|remove|rename|connect|label|fill|make|change|edit)\b", re.IGNORECASE)
+_CODE_FILE = r"\b[\w-]+\.(?:py|js|ts|tsx|jsx|java|c|h|cpp|html|css|json|md|txt|toml|ya?ml|sh|sql|ipynb)\b"
+_NAMES_FILE = re.compile(_CODE_FILE, re.IGNORECASE)
+_SURELY_CODE = re.compile(
+    r"\b(?:code|coding|functions?|pytest|tests?|bugs?|refactor|implement|commit|push|branch|merge|pull request|repo(?:sitory)?|folder|files?|scripts?|modules?|variables?|imports?|lint|compile|endpoint|readme|docstring"
+    r"|unused|handlers?|listeners?|components?|templates?|models?|tables?|quer(?:y|ies)|migrations?|helpers?|utils?|class(?:es)?|methods?|css|html|logs?|logging|config(?:uration)?|schema|database|props?|hooks?)\b|" + _CODE_FILE,
+    re.IGNORECASE,
+)
+_NO_BROWSER = re.compile(r"\b(?:without|stop using|don't use|do not use|no longer need|done with|forget) (?:using )?(?:the |my )?(?:desktop(?:'s)?(?: browser)?|browser|chromium|screen(?! reader))\b", re.IGNORECASE)
+_TO_CODE = re.compile(r"\b(?:back|switch|return) to (?:the |my |our )?(?:code|coding|files?|folder|project)\b(?!\s*(?:page|tab|view|button|link|section|menu|list|site|on|in|at)\b)", re.IGNORECASE)
+
+
 def wants_browser(question: str, went_on: bool, has_folder: bool) -> bool:
-    """Whether this message is about a website. went_on: the answer before it used the browser. has_folder: without the browser, the coding agent answers."""
+    """Whether this message is about a website or the desktop's screen. went_on: the turn before it had the browser. has_folder: without the browser, the coding agent answers."""
     if question.startswith(BY_CARD):
         return went_on
+    if _NO_BROWSER.search(question) or (has_folder and _TO_CODE.search(question)):
+        return False
+    if went_on and not _UPLOADED.search(question):
+        if _POINTER.search(question) and not (has_folder and _NAMES_FILE.search(question)):
+            return True
+        if _DRAWS.search(question) and not (has_folder and _SURELY_CODE.search(question)):
+            return True
+        if _HANDS.search(question) and not has_folder:
+            return True
+        if has_folder and _CHANGES.search(question) and _SURELY_CODE.search(question):
+            return False
     if has_folder and _CODE.search(re.sub(r"https?://\S+", "", question)) and not (_NAMED.search(question) and not re.search(r"\b(?:fix|commit|implement|refactor)\b", question, re.IGNORECASE)):
         return False
     return bool(_STRONG.search(question)) or ((went_on or bool(_POINTS.search(question))) and not _OWN.search(question))
@@ -300,12 +340,17 @@ class Browser:
             raise WorkspaceError(f"screen_type: the text must be one line of 1 to {MAX_SCREEN_TEXT} characters.")
         return self._aim({"how": "type", "x": x, "y": y, "text": text})
 
+    def screen_drag(self, x1: int, y1: int, x2: int, y2: int) -> tuple[str, str]:
+        return self._aim({"how": "drag", "x": x1, "y": y1, "x2": x2, "y2": y2})
+
     def screen_key(self, key: str) -> tuple[str, str]:
         return self._aim({"how": "key", "key": key.strip()})
 
     def _aim(self, request: dict) -> tuple[str, str]:
         """The driver does what only reads, and describes the rest for a card."""
         place = f"({request['x']}, {request['y']})" if "x" in request else request["key"][:20]
+        if "x2" in request:
+            place += f" to ({request['x2']}, {request['y2']})"
         self.label = place
         if not self._size[0]:
             raise WorkspaceError("Call screen_look first, and use the places it gives you.")
@@ -316,7 +361,9 @@ class Browser:
             return "Done. Call screen_look or browser_snapshot to see the screen now.", "done"
         if "ask" not in answer:
             return self._show(answer)
-        details = {"host": _host(str(answer.get("url"))), "start": str(answer.get("start") or ""), **{key: answer["ask"][key] for key in ("id", "how", "where", "label", "href", "seen", "x", "y", "text", "key", "picture") if key in answer["ask"]}}
+        if request["how"] == "drag" and "to" not in answer["ask"]:  # an older driver takes it for a click
+            self._too_old()
+        details = {"host": _host(str(answer.get("url"))), "start": str(answer.get("start") or ""), **{key: answer["ask"][key] for key in (*ON_SCREEN, "picture") if key in answer["ask"]}}
         self.label = f"{place} {_line(details['label'], 90)}".strip()
         self.actions.append({"kind": "screen", "details": details})
         self.handoff = POINT
@@ -478,13 +525,17 @@ class Browser:
             self.handoff = OLD
             raise WorkspaceError("The desktop has to be started again by the user.")
         if "refused" in answer:
-            if request["do"] in ("see", "aim") and "(KeyError)" in str(answer["refused"]):  # it runs, but it is from before there was a screen_look
-                self.handoff = OLD
-                raise WorkspaceError("The desktop has to be started again by the user.")
+            # It runs, but it is from before there was a screen_look, or before there were key combinations.
+            if request["do"] in ("see", "aim") and re.search(r"\(KeyError\)|^There is no such key here\.", str(answer["refused"])):
+                self._too_old()
             raise WorkspaceError(_line(answer["refused"], 400))
         if answer.get("problem") == "closed" and request["do"] != "status":
             raise WorkspaceError("Chromium is closed. browser_open_url opens it.")
         return answer
+
+    def _too_old(self) -> None:
+        self.handoff = OLD
+        raise WorkspaceError("The desktop has to be started again by the user.")
 
     def _stop_loading(self) -> None:
         try:
@@ -579,9 +630,9 @@ def perform(desktop: Desktop, action: dict) -> dict:
     details = action["details"]
     host = _plain(details["host"])
     if action["kind"] == "screen":
-        _do(desktop, {"do": "point", **{key: details[key] for key in ("host", "start", "id", "how", "where", "label", "href", "seen", "x", "y", "text", "key") if key in details}})
+        _do(desktop, {"do": "point", **{key: details[key] for key in ("host", "start", *ON_SCREEN) if key in details}})
         place = "in a window of the desktop" if details["where"] == "window" else f"on {host or 'the page'}"
-        what = {"click": "The place on the card was clicked", "double": "The place on the card was double-clicked", "type": "The text was typed", "key": f"The key {details.get('key')} was pressed"}[details["how"]]
+        what = {"click": "The place on the card was clicked", "double": "The place on the card was double-clicked", "drag": "The mouse was dragged from the cross to the square on the card", "type": "The text was typed", "key": f"The key {details.get('key')} was pressed"}[details["how"]]
         return {"summary": f"{what} {place}.", "go_on": True}
     if action["kind"] == "draft":
         done = _do(desktop, {"do": "draft", "host": details["host"], "start": details["start"], "fields": [{key: field[key] for key in ("id", "label", "text")} for field in details["fields"]]})

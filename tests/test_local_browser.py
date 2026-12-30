@@ -16,7 +16,7 @@ from tests.test_desktop import machine, settle  # noqa: F401
 from tests.test_local_agent import Script, User, call, chat, folder, local, owner, project, script  # noqa: F401
 
 NAMES = {"browser_status", "browser_open_url", "browser_snapshot", "browser_click", "browser_scroll", "browser_back", "browser_type", "browser_fill_login", "vault_list_domains",
-         "screen_look", "screen_click", "screen_double_click", "screen_scroll", "screen_type", "screen_key"}
+         "screen_look", "screen_click", "screen_double_click", "screen_drag", "screen_scroll", "screen_type", "screen_key"}
 QUESTION = "Check my JMU Canvas dashboard for recent grades"
 
 

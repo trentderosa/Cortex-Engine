@@ -44,6 +44,29 @@ KEYS = {  # name: (key, code, number, text, the name for xdotool)
     "Tab": ("Tab", "Tab", 9, "", "Tab"), "Escape": ("Escape", "Escape", 27, "", "Escape"), "Enter": ("Enter", "Enter", 13, "\r", "Return"), "Space": (" ", "Space", 32, " ", "space"),
     "Backspace": ("Backspace", "Backspace", 8, "", "BackSpace"), "Delete": ("Delete", "Delete", 46, "", "Delete"),
 }  # fmt: skip
+KEYS.update({c: (c, f"Key{c.upper()}", ord(c.upper()), c, c) for c in "abcdefghijklmnopqrstuvwxyz"} | {c: (c, f"Digit{c}", ord(c), c, c) for c in "0123456789"})
+# What can be held down: (its bit in an event, key, code, number). And what may be pressed with Ctrl: nothing that opens, closes or saves something in Chromium itself.
+HELD = {"Ctrl": (2, "Control", "ControlLeft", 17), "Shift": (8, "Shift", "ShiftLeft", 16)}
+AROUND = {"Home", "End", "Up", "Down", "Left", "Right"}
+WITH_CTRL, WITH_BOTH = {*"abcgixyz", "Backspace", "Delete", "Enter", *AROUND}, {"g", "z", *AROUND}
+
+
+def read_key(text):
+    """(the usual way to write it, what is held down, the name in KEYS) of for example "ctrl + shift+Z". Refused if it is never pressed."""
+    *held, name = [part.strip() for part in text.strip().split("+")]
+    held = {{"ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift"}.get(part.lower()) for part in held}
+    if None in held:
+        raise rules.Refused("Only Ctrl and Shift can be held down here. This is Linux, so Ctrl is what Cmd is on a Mac.")
+    name = {known.lower(): known for known in KEYS}.get(name.lower())
+    if not name:
+        raise rules.Refused(f"This key can't be pressed here. The keys are a letter, a digit, {', '.join(k for k in KEYS if len(k) > 1)}, also with Ctrl or Shift, for example Ctrl+Z.")
+    if held == {"Ctrl"} and name == "v":
+        raise rules.Refused("Pasting is left to the user, because a card can't show what would be pasted. Use screen_type for a text.")
+    if "Ctrl" in held and name not in (WITH_BOTH if "Shift" in held else WITH_CTRL):
+        raise rules.Refused("This key combination belongs to the browser or the system, so it is left to the user.")
+    held = [one for one in HELD if one in held]
+    return "+".join([*held, name.upper() if held and len(name) == 1 else name]), held, name
+
 
 # Which fields are for text, and which are for a login or a card and are never typed into.
 FIELDS = r"""
@@ -155,21 +178,24 @@ SNAPSHOT = r"""(maxText) => {""" + FIELDS + r"""
     passwords, fields, frames, captcha, length: all, at: Math.round(100 * root.scrollTop / Math.max(1, root.scrollHeight - innerHeight)), scrolls: root.scrollHeight > innerHeight + 5 } };
 }"""
 # Where to click, if the element is really what lies on top there: a page can put something else over it.
-PLACE = r"""function (i) {
+PLACE = r"""function (i, at) {
   const el = this.elements[i];
   if (!el?.isConnected) return null;
-  el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-  const box = el.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+  if (!at) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  let dx = 0, dy = 0, open = true;
+  const frames = [];
+  for (let view = el.ownerDocument.defaultView; view !== window && view.frameElement; view = view.parent) {
+    const frame = view.frameElement, b = frame.getBoundingClientRect();
+    dx += b.left + frame.clientLeft; dy += b.top + frame.clientTop;
+    frames.push([frame, dx, dy]);
+  }
+  // at: the mouse is there already. A button may move a little under it, as long as it is still what lies there.
+  const box = el.getBoundingClientRect(), x = at ? at[0] - dx : box.left + box.width / 2, y = at ? at[1] - dy : box.top + box.height / 2;
   let top = el.ownerDocument.elementFromPoint(x, y);
   while (top?.shadowRoot && top.shadowRoot.elementFromPoint(x, y) && top.shadowRoot.elementFromPoint(x, y) !== top) top = top.shadowRoot.elementFromPoint(x, y);
   this.top = top;
   const inner = top?.closest?.("a, button, input, select, textarea, [role=button]");
-  let dx = 0, dy = 0, open = true;
-  for (let view = el.ownerDocument.defaultView; view !== window && view.frameElement; view = view.parent) {
-    const frame = view.frameElement, b = frame.getBoundingClientRect();
-    dx += b.left + frame.clientLeft; dy += b.top + frame.clientTop;
-    open &&= frame.getRootNode().elementFromPoint(x + dx, y + dy) === frame;
-  }
+  for (const [frame, right, down] of frames) open &&= frame.getRootNode().elementFromPoint(x + right, y + down) === frame;
   return { x: x + dx, y: y + dy, free: open && !!top && !["iframe", "frame", "object", "embed"].includes(top.localName) && (el === top || el.contains(top)) && (!inner || inner === el || !el.contains(inner)) };
 }"""
 # Text goes into the element itself and not to whatever has the focus, so a page can't lead it into another field or frame.
@@ -291,7 +317,7 @@ GUARD = r"""(secrets) => {
 # Where the page is on the screen: its window, the page in it, and how much it is enlarged.
 VIEW = "() => [screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight, devicePixelRatio]"
 # What lies on top at a point, and what a click there would use. It also says whether that is the same as the first time, which only the look for a card may set.
-HIT = r"""function (x, y, first) {
+HIT = r"""function (x, y, slot, first) {
   let doc = document, dx = 0, dy = 0, top = null, host = "";
   for (;;) {
     top = doc.elementFromPoint(x - dx, y - dy);
@@ -308,8 +334,8 @@ HIT = r"""function (x, y, first) {
     dx += box.left + top.clientLeft; dy += box.top + top.clientTop; doc = inner;
   }
   if (!top) return null;
-  if (first) this.card = top;
-  const same = this.card === top;
+  if (first) this[slot] = top;
+  const same = this[slot] === top;
   this.top = top;
   let act = top;
   while (act && !act.matches("a[href], button, input, select, textarea, option, summary, label, [role=button], [role=link], [role=tab], [role=menuitem], [role=switch], [role=checkbox], [role=radio], [role=option], [aria-expanded], [aria-haspopup]") && !act.isContentEditable)
@@ -317,7 +343,12 @@ HIT = r"""function (x, y, first) {
   const secret = act?.localName === "input" && (act.type === "password" || /user-?name|password|one-time-code|webauthn|\bcc-/i.test(act.getAttribute("autocomplete") || ""));
   const text = !!act && (act.isContentEditable || act.localName === "textarea" || act.localName === "input" && !["submit", "button", "image", "reset", "checkbox", "radio", "range", "color", "file"].includes(act.type));
   const item = act ? this.describe(act) : null;
-  return { same, tag: top.localName, host, secret, text, file: act?.localName === "input" && act.type === "file", item,
+  // The mouse would carry a link, a picture or marked text away instead of drawing.
+  let carried = false;
+  for (let el = top; el && !carried; el = el.assignedSlot || el.parentElement || el.getRootNode().host) carried = el.draggable === true;
+  const marked = doc.getSelection();
+  carried ||= !!marked && !marked.isCollapsed && marked.containsNode(top, true);
+  return { same, tag: top.localName, host, secret, text, carried, file: act?.localName === "input" && act.type === "file", item,
     plain: !!act && !["iframe", "frame", "object", "embed", "canvas"].includes(top.localName) && (["a", "button", "summary"].includes(act.localName) || ["tab", "button", "menuitem"].includes(act.getAttribute("role"))),
     words: (top.innerText || top.getAttribute("aria-label") || top.getAttribute("alt") || top.title || "").replace(/\s+/g, " ").trim().slice(0, 90) };
 }"""
@@ -353,6 +384,10 @@ class Gone(Exception):
     """Chromium was closed, or it ended a page while it was asked about it."""
 
 
+class Halfway(Exception):
+    """Stopped while the button of the mouse was down. It is up again."""
+
+
 class Picture:
     """The screen at one moment, with the windows at a point."""
 
@@ -381,8 +416,18 @@ class Picture:
         left, top, right, bottom = self.inside(box)
         return b"".join(self.pixels[4 * (y * self.width + left) : 4 * (y * self.width + right)] for y in range(top, bottom))
 
-    def png(self, box=None, step=1, mark=None):
-        """As base64. step: only every so many pixels. mark: a point to put a red cross on."""
+    def png(self, box=None, step=1, mark=None, to=None):
+        """As base64. step: only every so many pixels. mark: a point to put a red cross on. to: where it is dragged to, with a line of dots and a red square."""
+        red = set()
+        if mark:
+            arm = [n for n in range(-12, 13) if abs(n) >= 4]
+            red |= {(mark[0] + a, mark[1] + b) for n in arm for m in (-1, 0, 1) for a, b in ((n, m), (m, n))}
+        if to:
+            far = max(abs(to[0] - mark[0]), abs(to[1] - mark[1]))
+            for k in range(18, far - 14, 10):
+                x, y = (round(a + (b - a) * k / far) for a, b in zip(mark, to))
+                red |= {(x + a, y + b) for a in (0, 1) for b in (0, 1)}
+            red |= {(to[0] + a, to[1] + b) for a in range(-10, 11) for b in range(-10, 11) if max(abs(a), abs(b)) >= 9}
         left, top, right, bottom = self.inside(box or (0, 0, self.width, self.height))
         rows = []
         for y in range(top, bottom, step):
@@ -390,11 +435,8 @@ class Picture:
             line = bytearray(3 * len(row[:: 4 * step]))
             for colour in range(3):  # red, green, blue
                 line[colour::3] = row[2 - colour :: 4 * step]
-            if mark:
-                for x in range(max(left, mark[0] - 12), min(right, mark[0] + 13)):
-                    near = max(abs(x - mark[0]), abs(y - mark[1]))
-                    if 4 <= near <= 12 and (abs(x - mark[0]) <= 1 or abs(y - mark[1]) <= 1):
-                        line[3 * ((x - left) // step) : 3 * ((x - left) // step) + 3] = b"\xff\x00\x00"
+            for x in (x for x, at in red if at == y and left <= x < right):
+                line[3 * ((x - left) // step) : 3 * ((x - left) // step) + 3] = b"\xff\x00\x00"
             rows.append(b"\0" + line)
 
         def piece(kind, data):
@@ -744,17 +786,30 @@ class Chromium:
         return {"done": True}
 
     def press(self, session, kept, place, once=False):
-        spot = self.call("Runtime.callFunctionOn", session, objectId=kept, arguments=[{"value": place}], returnByValue=True, functionDeclaration=PLACE)["result"].get("value")
-        if not spot or not spot["free"]:
-            raise rules.Refused("Something else covers this item, so it was not clicked.")
-        if not self.really(session, kept, spot["x"], spot["y"]):
-            raise rules.Refused("Something that can't be looked into lies on this item, so it was not clicked. The user has to do this.")
+        def free(*at):
+            spot = self.call("Runtime.callFunctionOn", session, objectId=kept, arguments=[{"value": place}, *({"value": point} for point in at)], returnByValue=True, functionDeclaration=PLACE)["result"].get("value")
+            if not spot or not spot["free"]:
+                raise rules.Refused("Something else covers this item, so it was not clicked.")
+            if not self.really(session, kept, spot["x"], spot["y"]):
+                raise rules.Refused("Something that can't be looked into lies on this item, so it was not clicked. The user has to do this.")
+            return {"x": spot["x"], "y": spot["y"]}
+
+        spot = free()
         self.check()
         if once:
             self.snapshot = None  # one approval is one click, whatever happens now
-        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
-            self.call("Input.dispatchMouseEvent", session, type=kind, x=spot["x"], y=spot["y"], **({} if kind == "mouseMoved" else {"button": "left", "clickCount": 1}))
+        self.call("Input.dispatchMouseEvent", session, type="mouseMoved", **spot)
+        self.stop.wait(0.05)
+        free([spot["x"], spot["y"]])  # a page can put something else there when the mouse arrives
+        self.check()
+        self.click_here(session, spot["x"], spot["y"])
         self.stop.wait(0.3)
+
+    def click_here(self, session, x, y, count=1):
+        try:
+            self.call("Input.dispatchMouseEvent", session, type="mousePressed", x=x, y=y, button="left", clickCount=count)
+        finally:  # also if the page gave no answer, because the button may be down
+            self.call("Input.dispatchMouseEvent", session, type="mouseReleased", x=x, y=y, button="left", clickCount=count)
 
     def really(self, session, kept, x, y):
         """Whether what the page's scripts can see at this point (.top) is what a click reaches. A closed shadow root can hide another website's page there."""
@@ -867,7 +922,8 @@ class Chromium:
         need, before = self.private(session)
         if need:
             return need, None
-        made = Picture(*point)
+        made = Picture(*point[:2])
+        made.to = Picture(*point[2:]).at if point[2:] else []
         need, after = self.private(session)
         if need:
             return need, None
@@ -885,14 +941,17 @@ class Chromium:
     def aim(self, session, target, request):
         """The mouse or a key at a place that the agent chose on a picture. What only reads is done. Everything else is only described, for a card."""
         act, x, y = request["how"], request.get("x"), request.get("y")
+        to = (request["x2"], request["y2"]) if act == "drag" else ()
         self.asked = None
-        need, made = self.picture(session, *(() if act == "key" else (x, y)))
+        if act == "key":
+            request = {**request, "key": read_key(request["key"])[0]}
+        if to and max(abs(to[0] - x), abs(to[1] - y)) < 3:
+            raise rules.Refused("The two places are the same. Use screen_click for a click.")
+        need, made = self.picture(session, *(() if act == "key" else (x, y, *to)))
         if need:
             return need
-        found = self.find(session, made, act, x, y)
+        found = self.find(session, made, act, x, y, *to)
         if act == "key":
-            if request["key"] not in KEYS:
-                raise rules.Refused(f"There is no such key here. The keys are: {', '.join(KEYS)}.")
             if found["where"] == "page" and (request["key"] in MOVES or request["key"] in ARROWS and found["free"]):
                 self.check()
                 self.keys(session, request["key"])
@@ -917,16 +976,23 @@ class Chromium:
                         self.go(session, item["href"])
                     else:
                         self.check()
-                        self.mouse(session, found["x"], found["y"])
+                        self.mouse(session, found, hidden=False)
                         self.settle(session)
                     return {**self.look(session, target, request), "clicked": item["label"]}
-            if item and item["kind"] == "link":
+            if item and item["kind"] == "link" and act != "drag":
                 rules.needs_card({**item, "label": item["label"] or "x", "inside": False})
         self.number += 1
-        box = (x - 170, y - 80, x + 170, y + 80) if act != "key" else None
-        shown = {"id": self.number, "how": act, "where": found["where"], "label": found["label"], "href": found.get("href", ""), "seen": found.get("seen", ""), **{key: request[key] for key in ("x", "y", "text", "key") if key in request}}
+        box = self.around(x, y, *to) if act != "key" else None
+        shown = {"id": self.number, "how": act, "where": found["where"], "label": found["label"], "href": found.get("href", ""), "seen": found.get("seen", ""), **{key: request[key] for key in ("x", "y", "x2", "y2", "text", "key") if key in request}, **({"to": found["to"]} if to else {})}
         self.asked = {"shown": shown, "found": found, "part": made.part(self.area(found, box)), "session": session}
-        return {"ask": {**shown, "picture": made.png(box, mark=(x, y)) if box else made.png(step=3)}, **self.status(session, target, None), "start": self.born}
+        return {"ask": {**shown, "picture": made.png(box, 1 + (box[2] - box[0] > 800), (x, y), to) if box else made.png(step=3)}, **self.status(session, target, None), "start": self.born}
+
+    @staticmethod
+    def around(x, y, *to):
+        """The part of the screen that a card shows."""
+        if not to:
+            return x - 170, y - 80, x + 170, y + 80
+        return min(x, to[0]) - 80, min(y, to[1]) - 60, max(x, to[0]) + 80, max(y, to[1]) + 60
 
     @staticmethod
     def area(found, box):
@@ -934,20 +1000,25 @@ class Chromium:
         whole = found["area"]
         return (max(box[0], whole[0]), max(box[1], whole[1]), min(box[2], whole[2]), min(box[3], whole[3])) if box else whole
 
-    def find(self, session, made, act, x, y, kept=None):
-        """What is at this place, or for a key what has the focus: {where: page or window, label, ...}. Refused for what is never used."""
+    def find(self, session, made, act, x, y, *to, kept=None, slot="card", again=None):
+        """What is at this place, or for a key what has the focus: {where: page or window, label, ...}. to: where it is dragged to. Refused for what is never used."""
         left, top, zoom, wide, high, window = self.view(session)
         chain = made.focus if act == "key" else made.at
-        if act != "key" and not (0 <= x < made.width and 0 <= y < made.height):
+        if act != "key" and not all(0 <= a < made.width and 0 <= b < made.height for a, b in ((x, y), to or (x, y))):
             raise rules.Refused(f"This is outside of the screen, which has {made.width} x {made.height} points. Scroll it into view first.")
-        ours = not chain and act == "key" or any(all(abs(a - b) <= 2 for a, b in zip(entry[1:5], window)) for entry in chain)
+        def in_page(chain):
+            return any(all(abs(a - b) <= 2 for a, b in zip(entry[1:5], window)) for entry in chain)
+
+        ours = not chain and act == "key" or in_page(chain)
+        if to and (in_page(made.to) != ours or not ours and [entry[0] for entry in made.to[:1]] != [entry[0] for entry in chain[:1]]):
+            raise rules.Refused("Both places have to be in the page, or in the same window.")
         if not ours:
             names = [entry[5] for entry in chain if entry[5]]
-            return {"where": "window", "label": names[-1] if names else "the desktop outside of the page", "window": [entry[0] for entry in chain],
+            return {"where": "window", "label": names[-1] if names else "the desktop outside of the page", "to": "the same window" if to else "", "window": [entry[0] for entry in chain],
                     "area": (lambda e: (e[1], e[2], e[1] + e[3], e[2] + e[4]))(chain[-1] if act == "key" else chain[0]) if chain else (0, 0, made.width, made.height)}
         area = (left, top, left + wide, top + high)
-        again = kept is not None
-        if not again:
+        again = kept is not None if again is None else again
+        if not kept:
             self.call("Runtime.releaseObjectGroup", session, objectGroup="cortex-screen")
         kept = kept or self.call("Runtime.evaluate", session, expression=f"({SNAPSHOT})(0)", contextId=self.apart(session), objectGroup="cortex-screen")["result"]["objectId"]
 
@@ -960,10 +1031,11 @@ class Chromium:
             if focus["secret"]:
                 raise private
             return {"where": "page", "label": focus["label"], "free": focus["free"], "area": area, "same": focus["same"], "kept": kept}
+        end = self.find(session, made, "click", *to, kept=kept, slot="end", again=again) if to else {}
         if not (left <= x < left + wide and top <= y < top + high):
             raise rules.Refused("This is a part of the browser itself and not of the page. Use browser_open_url and browser_back, or leave it to the user.")
         point = (x - left) / zoom, (y - top) / zoom
-        hit = ask(HIT, *point, not again)
+        hit = ask(HIT, *point, slot, not again)
         if not hit:
             raise rules.Refused("There is nothing at this place of the page.")
         if hit["secret"]:
@@ -972,30 +1044,34 @@ class Chromium:
             raise rules.Refused("This chooses a file. Only the user can do that.")
         if hit["text"]:
             raise rules.Refused("This is a field for text. Call browser_snapshot, and then browser_type with its number.")
+        if to and hit["carried"]:
+            raise rules.Refused("Dragging here would carry a link, a picture or marked text away. Only the user can do that.")
         label = (hit["item"] or {}).get("label") or hit["words"]
         kind = {"canvas": "a place in a picture that the page draws itself", "iframe": f"a place in an embedded page from {hit['host'] or 'an unknown website'}"}.get(hit["tag"])
         item = hit["item"] if hit["item"] and not kind else {}
         seen = item.get("seen") or hit["words"]
-        return {"where": "page", "href": (hit["item"] or {}).get("href", ""), "seen": "" if kind or seen == label else seen, "area": area, "label": kind or label or f"something without a name ({hit['tag']})", "hit": hit, "same": hit["same"], "x": point[0], "y": point[1], "kept": kept}
+        return {"where": "page", "href": (hit["item"] or {}).get("href", ""), "seen": "" if kind or seen == label else seen, "area": area, "label": kind or label or f"something without a name ({hit['tag']})", "hit": hit, "same": hit["same"] and end.get("same", True),
+                "x": point[0], "y": point[1], "kept": kept, "to": end.get("label", ""), "end": (end["x"], end["y"]) if to else ()}
 
     def point(self, session, target, request):
         """What the user approved on a card about the screen, if it is all still as the card showed it."""
         self.same_start(request)
         asked = self.asked
-        if not asked or asked["session"] != session or any(self.without_secrets(asked["shown"].get(key)) != request.get(key) for key in ("id", "how", "where", "label", "href", "seen", "x", "y", "text", "key")):
+        if not asked or asked["session"] != session or any(self.without_secrets(asked["shown"].get(key)) != request.get(key) for key in ("id", "how", "where", "label", "href", "seen", "x", "y", "x2", "y2", "to", "text", "key")):
             raise rules.Refused(MOVED)
         self.same_host(session, request)
         act, x, y, before = request["how"], request.get("x"), request.get("y"), asked["found"]
-        box = (x - 170, y - 80, x + 170, y + 80) if act != "key" else None
+        to = (request["x2"], request["y2"]) if act == "drag" else ()
+        box = self.around(x, y, *to) if act != "key" else None
         for _ in range(8):  # a cursor in a field for text blinks
-            need, made = self.picture(session, *(() if act == "key" else (x, y)))
+            need, made = self.picture(session, *(() if act == "key" else (x, y, *to)))
             if need:
                 raise rules.Refused("A sign-in page is open now, so nothing was done.")
             try:
-                now = self.find(session, made, act, x, y, before.get("kept"))
+                now = self.find(session, made, act, x, y, *to, kept=before.get("kept"))
             except Gone as exc:
                 raise rules.Refused(MOVED) from exc
-            if any(now.get(key) != before.get(key) for key in ("where", "label", "href", "seen", "window", "area")) or not now.get("same", True):
+            if any(now.get(key) != before.get(key) for key in ("where", "label", "to", "href", "seen", "window", "area")) or not now.get("same", True):
                 raise rules.Refused(MOVED)
             if made.part(self.area(now, box)) == asked["part"]:
                 break
@@ -1009,8 +1085,10 @@ class Chromium:
                 self.by_hand(act, x, y, request)
             elif act == "key":
                 self.keys(session, request["key"])
+            elif act == "drag":
+                self.drag(session, now)
             else:
-                self.mouse(session, now["x"], now["y"], twice=act == "double")
+                self.mouse(session, now, twice=act == "double")
                 if act == "type":
                     self.stop.wait(0.3)
                     try:
@@ -1022,6 +1100,8 @@ class Chromium:
                     self.call("Input.insertText", session, text=request["text"])
         except Gone:
             return {"partly": "The page did not answer. It may have been done."}
+        except Halfway:
+            return {"partly": "It was stopped in the middle of dragging."}
         self.stop.wait(0.3)
         try:
             self.settle(session)
@@ -1031,27 +1111,93 @@ class Chromium:
 
     def by_hand(self, act, x, y, request):
         """Outside of the page: with the mouse and the keyboard of this desktop."""
-        steps = [["key", "--clearmodifiers", KEYS[request["key"]][4]]] if act == "key" else [["mousemove", "--sync", str(x), str(y)], ["click", *(["--repeat", "2", "--delay", "80"] if act == "double" else []), "1"]]
-        if act == "type":
-            steps += [["type", "--clearmodifiers", "--delay", "20", "--", request["text"]]]
-        for step in steps:
+        def do(*step):
             try:
                 if subprocess.run(["timeout", "10", "xdotool", *step], capture_output=True).returncode:
                     raise Gone("xdotool")
             except OSError as exc:
                 raise Gone("xdotool") from exc
 
-    def mouse(self, session, x, y, twice=False):
-        self.call("Input.dispatchMouseEvent", session, type="mouseMoved", x=x, y=y)
+        if act == "key":
+            _, held, name = read_key(request["key"])
+            return do("key", "--clearmodifiers", "+".join([*(one.lower() for one in held), KEYS[name][4]]))
+        do("mousemove", str(x), str(y))  # not with --sync: that waits for ever if the mouse is there already
+        self.stop.wait(0.1)
+        if act == "drag":
+            try:
+                do("mousedown", "1")
+                for a, b in self.way((x, y), (request["x2"], request["y2"])):
+                    do("mousemove", str(round(a)), str(round(b)))
+                    self.halfway(0.01)
+            finally:
+                do("mouseup", "1")
+            return
+        do("click", *(["--repeat", "2", "--delay", "80"] if act == "double" else []), "1")
+        if act == "type":
+            do("type", "--clearmodifiers", "--delay", "20", "--", request["text"])
+
+    @staticmethod
+    def way(start, end):
+        """The places between two points, close enough for a page that draws a line along them."""
+        count = min(40, max(12, int(max(abs(b - a) for a, b in zip(start, end)) / 12)))
+        return [tuple(a + (b - a) * k / count for a, b in zip(start, end)) for k in range(1, count + 1)]
+
+    def halfway(self, seconds):
+        if self.stop.wait(seconds):
+            raise Halfway
+
+    def arrive(self, session, found, hidden=True):
+        """Moves the mouse there. A page can put something else under it when it arrives, and then nothing is pressed. hidden: what can't be looked into was on the card."""
+        self.call("Input.dispatchMouseEvent", session, type="mouseMoved", x=found["x"], y=found["y"])
+        self.stop.wait(0.05)
+        now = self.call("Runtime.callFunctionOn", session, objectId=found["kept"], functionDeclaration=HIT, arguments=[{"value": v} for v in (found["x"], found["y"], "card", False)], returnByValue=True)["result"].get("value")
+        before = found["hit"]
+        other = not now or not now["same"] or any(now[key] != before[key] for key in ("tag", "host", "secret", "file", "text", "carried", "plain")) or any((now["item"] or {}).get(key) != (before["item"] or {}).get(key) for key in ("kind", "label", "href", "submits", "inside"))
+        if other or not hidden and not self.really(session, found["kept"], found["x"], found["y"]):
+            raise rules.Refused("The page put something else there when the mouse arrived, so nothing was pressed. Look at the screen again.")
+        self.check()
+
+    def drag(self, session, found):
+        self.arrive(session, found)
+        x, y = found["x"], found["y"]
+        try:
+            self.call("Input.dispatchMouseEvent", session, type="mousePressed", x=x, y=y, button="left", buttons=1, clickCount=1)
+            for x, y in self.way((x, y), found["end"]):
+                self.halfway(0.012)
+                self.call("Input.dispatchMouseEvent", session, type="mouseMoved", x=x, y=y, button="left", buttons=1)
+            self.halfway(0.05)
+        finally:  # never leave the button down
+            self.call("Input.dispatchMouseEvent", session, type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+
+    def mouse(self, session, found, twice=False, hidden=True):
+        self.arrive(session, found, hidden)
+        x, y = found["x"], found["y"]
         for count in (1, 2) if twice else (1,):
-            for kind in ("mousePressed", "mouseReleased"):
-                self.call("Input.dispatchMouseEvent", session, type=kind, x=x, y=y, button="left", clickCount=count)
+            self.click_here(session, x, y, count)
         self.stop.wait(0.3)
 
     def keys(self, session, name):
+        _, held, name = read_key(name)
         key, code, number, text, _ = KEYS[name]
-        for kind in ("keyDown", "keyUp"):
-            self.call("Input.dispatchKeyEvent", session, type=kind, key=key, code=code, windowsVirtualKeyCode=number, **({"text": text} if text and kind == "keyDown" else {}))
+        if "Shift" in held and len(name) == 1:
+            key = text = name.upper() if name.isalpha() else ")!@#$%^&*("[int(name)]
+        if "Ctrl" in held:
+            text = ""
+        down, bits = [], 0
+        try:
+            for one in held:
+                bits |= HELD[one][0]
+                down.append(one)
+                self.call("Input.dispatchKeyEvent", session, type="rawKeyDown", key=HELD[one][1], code=HELD[one][2], windowsVirtualKeyCode=HELD[one][3], modifiers=bits)
+            for kind in ("keyDown", "keyUp"):
+                self.call("Input.dispatchKeyEvent", session, type=kind, key=key, code=code, windowsVirtualKeyCode=number, **({"modifiers": bits} if bits else {}), **({"text": text} if text and kind == "keyDown" else {}))
+        finally:
+            for one in reversed(down):
+                bits &= ~HELD[one][0]
+                try:
+                    self.call("Input.dispatchKeyEvent", session, type="keyUp", key=HELD[one][1], code=HELD[one][2], windowsVirtualKeyCode=HELD[one][3], modifiers=bits)
+                except Gone:
+                    pass  # the other one still has to be let go
 
     def ask(self, request):
         """One request after the other. A stop ends its own run, also if that still waits."""
