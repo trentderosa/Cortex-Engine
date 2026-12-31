@@ -516,7 +516,8 @@ def test_run_now_without_a_scheduler_says_so(local, owner, scheduler, monkeypatc
 
 
 def test_the_loop_runs_what_is_due_and_ends(local, owner, scheduler, monkeypatch):  # noqa: F811
-    made = make(local, owner)
+    made, closers = make(local, owner), []
+    monkeypatch.setattr(api, "Hub", lambda opener: type("Noted", (), {"shutdown": lambda self: closers.append(threading.current_thread())})())
     script(monkeypatch, "From the loop.")
     scheduler.start()
     try:
@@ -528,3 +529,7 @@ def test_the_loop_runs_what_is_due_and_ends(local, owner, scheduler, monkeypatch
     finally:
         scheduler.shutdown()
     assert not scheduler._thread.is_alive()
+    until = time.monotonic() + 5
+    while not closers and time.monotonic() < until:
+        time.sleep(0.01)
+    assert closers[0].name == "routine-connectors" and not closers[0].daemon, "quitting waits for it, although the scheduler itself is a daemon"
