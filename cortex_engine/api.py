@@ -4116,7 +4116,7 @@ def _run_routine(routine: dict, signal: StopSignal) -> dict:
     except WorkspaceError as exc:
         return {"status": "failed", "summary": f"The project's folder can't be used: {exc}"}
     finally:
-        hub.shutdown()
+        threading.Thread(target=hub.shutdown, daemon=True, name="routine-connectors").start()  # a server may take seconds to end, and the user may be waiting for the model
     if not result or result["stopped"]:
         return {"status": "stopped", "summary": ""}
     with _running_lock:  # the project, the chat or the routine may have been deleted meanwhile

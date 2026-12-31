@@ -3,6 +3,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -86,7 +87,7 @@ def test_the_scheduler_never_starts_on_hosted(monkeypatch, local_only, wanted, s
 
 
 def test_run_api_switches_the_scheduler_on_only_locally():
-    source = open(run_api.__file__, encoding="utf-8").read()
+    source = Path(run_api.__file__).read_text(encoding="utf-8")
     assert 'os.environ["RUN_ROUTINES"] = "true" if LLM_SETTINGS.local_only else "false"' in source
 
 
@@ -299,7 +300,20 @@ def test_a_routine_has_connections_of_its_own(local, owner, server, scheduler, m
     ask(local, owner, "POST", f"/{made['id']}/run")
     script(monkeypatch, [call("mcp_notes_find_notes", query="x")], "Ok.")
     scheduler.tick()
+    until = time.monotonic() + 5
+    while server.open > 1 and time.monotonic() < until:  # they are closed after the run
+        time.sleep(0.01)
     assert users and api.connector_hub._links == users and server.open == 1 and len(server.launches) == 2, "its own were closed, and the user's were not"
+
+
+def test_nobody_waits_for_a_server_that_is_slow_to_end(local, owner, server, scheduler, monkeypatch):  # noqa: F811
+    made, free, closed = make(local, owner), threading.Event(), threading.Event()
+    monkeypatch.setattr(api, "Hub", lambda opener: type("Slow", (), {"shutdown": lambda self: free.wait(10) and closed.set()})())
+    script(monkeypatch, "Ok.")
+    ask(local, owner, "POST", f"/{made['id']}/run")
+    assert scheduler.tick() is True and not closed.is_set() and shown(local, owner)["last_status"] == "ok"
+    free.set()
+    assert closed.wait(5)
 
 
 def test_deleting_the_chat_deletes_what_the_panel_shows_of_it(local, owner, scheduler, monkeypatch):  # noqa: F811
