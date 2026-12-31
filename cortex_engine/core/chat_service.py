@@ -1280,9 +1280,14 @@ class ChatService:
         words = re.findall(r"[^\W_](?:[^\W_]|[.&+-](?=[^\W_]))*", re.sub(r"['\u2019]", "", text))
         return [word for word in words if word.lower() not in self._NO_TOPIC]
 
+    # How something is asked for, which is no topic and not about the user or the assistant.
+    _ASKING_RE = re.compile(
+        r"\b(?:(?:can|could|would|will) you(?: please)?|(?:tell|give|show|remind) (?:me|us)|do you (?:think|know)|i (?:mean|meant|wonder)|(?:i want|i'd like|i would like) to know|let me know)\b", re.IGNORECASE)
+
     def _points_back(self, question: str) -> bool:
         """"who is that right now", "and the Jets?", "who won": only clear from what was said before. A question with more than two words of a
         topic stands for itself, whatever pronouns it has: a wrong topic is worse than none."""
+        question = self._ASKING_RE.sub(" ", question)
         words = self._topic_words(question)
         if len(words) > 2 or re.search(r"\b(?:you|your|yourself|i|me|my)\b", question, re.IGNORECASE):
             return False
@@ -1303,7 +1308,7 @@ class ChatService:
                 continue
             before = before.rstrip(" ?!.")
             known = {word.lower() for word in self._topic_words(before)}
-            return " ".join([before, *(word for word in self._topic_words(question) if word.lower() not in known)])
+            return " ".join([before, *(word for word in self._topic_words(self._ASKING_RE.sub(" ", question)) if word.lower() not in known)])
         return question
 
     def _search_with_model(
@@ -1909,7 +1914,10 @@ class ChatService:
                 category = self._classify_query(topic)
                 fresh = fresh or self._is_freshness_sensitive(topic, category=category)
         asks = topic if not self._topic_words(question) or self._is_market_topic(question) else question  # "how much is it now", but not "who is their CEO"
-        market = self._live_market_context(question=asks) if self._needs_market_context(asks) else ""
+        if topic != question and self._extract_symbols_from_question(question) and self._needs_market_context(topic):
+            market = self._live_market_context(question=question)  # "and Tesla?" after a question for another price
+        else:
+            market = self._live_market_context(question=asks) if self._needs_market_context(asks) else ""
         weather = self._weather_context(user_location_label=user_location_label, user_timezone=user_timezone, question=question) if self._needs_weather_context(question) else ""
         found = LookUp(topic, category, fresh, search, market, weather)
         # The model's own search costs money, so it runs only if the user has web search on, and not if the server has it off.

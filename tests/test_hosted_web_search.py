@@ -255,6 +255,11 @@ def test_through_the_app(client, monkeypatch):
         "is it legal to record calls in Virginia", "what is it like to live in Japan", "give me a recipe that uses eggs", "what is that movie where a guy relives the same day", "what is the price of gold these days",
         "movies that came out this summer", "how do you say it in French", "who are you", "what is it like in Japan", "Python lists", "capital of France",
     )),
+    *(([BEST], question, BEST + more) for question, more in (
+        ("tell me more", ""), ("tell me more about them", ""), ("can you tell me who that is", ""), ("who is that, can you tell me", ""), ("give me their record", " record"), ("show me his stats", " stats"),
+        ("who do you think will win", " win"), ("I mean who is that", ""),
+    )),
+    *(([BEST], question, question) for question in ("tell me a joke", "my boss hates that", "what do you do", "can you help me")),
     ([BEST], "who won", BEST + " won"),
     ([BEST], "what's the score?", BEST + " score"),
     ([BEST], "when is the next game", BEST + " next game"),
@@ -326,6 +331,12 @@ def test_a_follow_up_gets_a_quote_only_if_it_asks_for_one(ask, question, quoted)
     asked = []
     ask(question, [{"role": "user", "content": "What is AAPL trading at?"}, {"role": "assistant", "content": "$339.98"}], get=yahoo(asked))
     assert bool(asked) is quoted
+
+
+def test_and_another_stock(ask):
+    asked = []
+    ask("what about Tesla?", [{"role": "user", "content": "What is AAPL trading at?"}, {"role": "assistant", "content": "$339.98"}], get=yahoo(asked))
+    assert [url.rsplit("/", 1)[1] for url in asked] == ["TSLA"]
 
 
 def test_when_the_market_opens_needs_no_quote(ask):
