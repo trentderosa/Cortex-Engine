@@ -1167,6 +1167,17 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 - **Found on the way:** macOS can show Accessibility as allowed and still throw away every click and key, without an error. That was so for programs started from this session's Terminal. Switching Mac Control on now checks it and says what to do (remove the app from the Accessibility list, add it again, restart it). It may also be why Cmd+Space did nothing in section 0.41, but that is not proven.
 - **Checked on this Mac:** `scripts/live_mac_pointer_check.py` (new): elements of Chrome in 0.03 s, the pointer over all windows without taking the focus, not on pictures, gone 0.01 s after Stop, and macOS finds what lies below it (8 of 8 places). `scripts/live_mac_check.py --look 2`: 2 of 2, with 21 numbered elements. **Not checked: a real click**, because of the permission above.
 
+## 0.43 Live Voice and the Companion window (2026-12-30, branch `feat/live-voice-mac-copilot`)
+
+- **The loop:** `Listening`, `Transcribing`, `Working`, `Speaking`, and again. The switch "Live Voice" is next to Mac Control, only in Local Cortex, and off for every new or other chat. Dictate still only inserts its text.
+- **When the user has finished:** the page looks at the loudness itself. 0.12 s of sound begins a message, 1.5 s of silence (or of a sound that stays the same, like a fan) ends it, 60 s is the longest, and short noises are thrown away. The sound drives this and no clock, because browsers slow down the clocks of a page behind other windows. It is sent as a WAV from memory to `/api/local/transcribe`.
+- **Reading aloud:** `POST /api/local/speak` runs `/usr/bin/say` with the text as its input, so it is never an option and not in the list of processes. Its commands in double brackets are removed. `DELETE` stops it, also when it arrives first (each text has a number). What is read: the first two sentences without code, links and tables, and whether a card waits.
+- **Interrupting:** by speaking clearly louder than the answer for 0.3 s, Stop (ends the answer or the agent's turn, then it listens again), Esc, "Turn off", the switch, or the mouse in the top left corner, also while Mac Control is off (`GET /api/local/speak/corner` waits for it). It learns how loud its own voice comes back from the loudspeaker. What it hears during or just after an answer and what sounds like that answer is not sent, and the page says so. Opening another chat switches the voice off, but the agent works on; only Stop, Esc, the switch and the corner end its turn, also before the server has told the run's number. If the watch for the corner fails for good, Live Voice goes off.
+- **Companion:** `/?companion=1` in a window of 380 x 560: the last 3 entries of the chat, Mac Control, Live Voice, the message box and Stop. Both switches begin off there. The main page loads the chat again when the user comes back to it and something was said there.
+- **Also:** `MacNative._describe` no longer reads a text inside a field, which could have been on a card (from the review of PR #46).
+- **Limits:** it hears everybody in the room, and videos too, and sends what it understands. Headphones help. In an answer without the agent's tools, Stop only keeps it from being read aloud. English only, like Dictate.
+- **Checked on this Mac:** the real page in a separate Chrome with a recorded question: Listening, Transcribing (1.0 s), Working with `qwen4:35b-a3b` (7.4 s), Speaking, Listening. `scripts/live_voice_check.py` (new): `say` stops within 45 ms, and Whisper understands a WAV. **Not checked:** a real microphone in a real room, how well speaking over the answer works with loudspeakers, and Live Voice together with real Mac Control clicks.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -1223,11 +1234,13 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
    **Mac Control:** Trent renews the Accessibility permission if the switch asks for it (section 0.42), runs `scripts/live_mac_pointer_check.py`, repeats his test (switch to Spotify, open GitHub in Chrome) and tries a drawing in Freeform or Excalidraw (sections 0.40 to 0.42).
+   **Live Voice:** Trent tries it with the real microphone, with and without headphones (section 0.43).
 7. On hold by Trent's choice: Settings modal with account memory (see and forget). (The Send button cut off on narrow phones is fixed, section 0.21.)
 8. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-30 (ba)**: Live Voice (listen, send, read a short answer aloud, listen again) and the Companion window, in Local Cortex only. Suite **3,951 passed**, on SQLite and on Postgres 16. See section 0.43.
 - **2026-12-30 (az)**: Mac Control clicks numbered elements exactly, shows a pointer before each action, stops at macOS dialogs with a Continue button, and has 40 steps. Suite **3,864 passed**, on SQLite and on Postgres 16. See section 0.42.
 - **2026-12-30 (ay)**: Mac Control opens apps and websites directly (`mac_open_app`, `mac_open_url`), and `mac_look` no longer fails on a busy screen. Suite **3,784 passed**, on SQLite and on Postgres 16. PR #45. See section 0.41.
 - **2026-12-30 (ax)**: Mac Control: an opt-in switch in Local Cortex, with which the agent sees and uses this Mac; risky apps and buttons wait for a card. Suite **3,634 passed**, on SQLite and on Postgres 16. PR #44. See section 0.40.

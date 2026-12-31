@@ -1521,6 +1521,20 @@ def test_a_row_that_shows_something_else_by_now(tree):
     assert not MacNative().still_there(item)
 
 
+@pytest.mark.parametrize("field, label", [("AXTextArea", ()), ("AXComboBox", ()), ("AXButton", ("my draft",))])
+def test_a_draft_at_the_place_of_a_click_is_never_read(tree, quartz, monkeypatch, field, label):
+    """Otherwise it would be on the card."""
+    tree(None)
+    monkeypatch.setattr(MacNative, "_everything", lambda self: None)
+    quartz.ax.AXUIElementGetPid = lambda *a: (1, 0)
+    around = Tree("AXGroup")
+    around.values["AXParent"] = Tree(field)
+    draft = Tree("AXStaticText", {"AXValue": "my draft", "AXParent": around})
+    quartz.ax.AXUIElementCopyElementAtPosition = lambda *a: (0, draft)
+    tree.asked.clear()
+    assert MacNative().at(10, 10).labels == label and (("AXStaticText", "AXValue") in tree.asked) is bool(label)
+
+
 @pytest.mark.parametrize("field", ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"])
 def test_a_draft_inside_a_row_is_never_read(tree, field):
     draft = Tree("AXStaticText", at(10, 100, Value="my private draft"))
