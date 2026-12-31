@@ -8,11 +8,13 @@ Never log or embed prompt / message text in errors.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import socket
 import time
+from contextlib import nullcontext
 from typing import Generator, Iterator, Protocol
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -710,6 +712,7 @@ class LLMWrapper:
         self.settings = settings or config.LLM_SETTINGS
         self.provider = self.settings.provider
         self.model = model or self.settings.model
+        self.gate = None  # a ModelGate (local_routines.py): in Local Cortex, whatever the user does comes before the routines
         if backend is not None:
             self._backend = backend
         elif self.provider == "ollama":
@@ -718,6 +721,15 @@ class LLMWrapper:
             self._backend = OpenAIBackend(self.settings)  # refuses when local_only
         else:
             raise LLMConfigError(f"Unknown LLM provider {self.provider!r}.")
+
+    def _turn(self):
+        return self.gate.user() if self.gate else nullcontext()
+
+    def for_routines(self) -> "LLMWrapper":
+        """The same model, for what holds the gate already."""
+        same = copy.copy(self)
+        same.gate = None
+        return same
 
     @property
     def has_efforts(self) -> bool:
@@ -740,12 +752,14 @@ class LLMWrapper:
     def chat(
         self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None, effort: str | None = None
     ) -> str:
-        return self._backend.chat(messages, temperature, max_tokens, model or self.model, **self._extra(effort))
+        with self._turn():
+            return self._backend.chat(messages, temperature, max_tokens, model or self.model, **self._extra(effort))
 
     def chat_stream(
         self, messages: list[dict], temperature: float = 0.2, max_tokens: int = 2048, model: str | None = None, effort: str | None = None
     ) -> Generator[str, None, None]:
-        yield from self._backend.chat_stream(messages, temperature, max_tokens, model or self.model, **self._extra(effort))
+        with self._turn():
+            yield from self._backend.chat_stream(messages, temperature, max_tokens, model or self.model, **self._extra(effort))
 
     def chat_tools(
         self, messages: list[dict], tools: list[dict], max_tokens: int, model: str | None = None, stop: StopSignal | None = None,
@@ -754,13 +768,15 @@ class LLMWrapper:
         """Local-only: the tools read files of this machine, so their results may never go to a hosted model."""
         if not self.settings.local_only or not isinstance(self._backend, OllamaBackend):
             raise LLMUnsupported("The local agent works only with a local model.")
-        yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model, stop, effort, num_ctx)
+        with self._turn():
+            yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model, stop, effort, num_ctx)
 
     def look(self, picture: str, question: str, model: str | None, stop: StopSignal, num_ctx: int, short: bool = False) -> dict:
         """Local-only, like chat_tools: a picture of the user's desktop never goes to a hosted model."""
         if not self.settings.local_only or not isinstance(self._backend, OllamaBackend):
             raise LLMUnsupported("The screen of the desktop is only shown to a local model.")
-        return self._backend.look(picture, question, model or self.model, stop, num_ctx, short)
+        with self._turn():
+            return self._backend.look(picture, question, model or self.model, stop, num_ctx, short)
 
     @property
     def can_search_web(self) -> bool:
@@ -773,7 +789,8 @@ class LLMWrapper:
         return self._backend.search_web(turns, instructions, model or self.model, required, user_timezone)
 
     def analyze_image(self, image_data_url: str, instruction: str | None = None) -> str:
-        return self._backend.analyze_image(image_data_url, instruction, self.model)
+        with self._turn():
+            return self._backend.analyze_image(image_data_url, instruction, self.model)
 
     def generate_image(self, prompt: str, size: str = "1024x1024", quality: str = "medium") -> str:
         return self._backend.generate_image(prompt, size, quality)

@@ -1007,6 +1007,7 @@
           <button id="companionBtn" class="sidebar-toggle" type="button" style="display:none;" title="This chat in a small window, to keep beside your other apps">Companion</button>
           <button id="openVaultBtn" class="sidebar-toggle" type="button" style="display:none;" aria-haspopup="dialog">Vault</button>
           <button id="openConnectorsBtn" class="sidebar-toggle" type="button" style="display:none;" aria-haspopup="dialog" title="Let Cortex use your mail, calendar, files and other services">Connectors</button>
+          <button id="openRoutinesBtn" class="sidebar-toggle" type="button" style="display:none;" aria-haspopup="dialog" title="Questions that Cortex answers by itself at set times">Routines</button>
           <button id="toggleDesktopBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="desktopPane" aria-expanded="false">Desktop</button>
           <button id="toggleProjectPanelBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="projectPanel">Project</button>
           <button id="toggleSidebarBtn" class="sidebar-toggle" type="button">Hide Sidebar</button>
@@ -1054,6 +1055,29 @@
             <button id="connectorCloseBtn" class="section-toggle-btn" type="button">Close</button>
           </div>
           <div id="connectorStatus" class="project-instructions-status" role="status" style="overflow-wrap:anywhere;"></div>
+        </form>
+      </dialog>
+      <dialog id="routinesPane" class="vault-pane" aria-labelledby="routinesTitle">
+        <h2 id="routinesTitle">Routines</h2>
+        <p>Cortex does these by itself while it is running on this Mac, one at a time and only when you are not using the model. A routine looks things up with your connectors and writes a report into its own chat. It never sends, changes or deletes anything: that waits on a card in its chat until you click it.</p>
+        <ul id="routineList"></ul>
+        <h3>New routine</h3>
+        <form id="routineForm" autocomplete="off">
+          <div class="login-fields">
+            <label>Name<input id="routineName" type="text" maxlength="60" placeholder="Morning mail" required></label>
+            <label>What to do<textarea id="routinePrompt" rows="3" maxlength="8000" placeholder="Which unread emails from today need an answer?" required></textarea></label>
+            <label>When<select id="routineWhen"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="interval">Every few minutes</option><option value="cron">Cron expression</option></select></label>
+            <label id="routineDayField" style="display:none;">Day<select id="routineDay"><option value="mon">Monday</option><option value="tue">Tuesday</option><option value="wed">Wednesday</option><option value="thu">Thursday</option><option value="fri">Friday</option><option value="sat">Saturday</option><option value="sun">Sunday</option></select></label>
+            <label id="routineTimeField">Time<input id="routineTime" type="time" value="08:00"></label>
+            <label id="routineMinutesField" style="display:none;">Minutes between two runs<input id="routineMinutes" type="number" min="5" max="10080" value="60"></label>
+            <label id="routineCronField" style="display:none;">Minute, hour, day of the month, month, weekday<input id="routineCron" type="text" maxlength="100" spellcheck="false" autocapitalize="none" placeholder="0 8 * * mon-fri"></label>
+            <label id="routineProjectField" style="display:none;">Project whose folder it may read<select id="routineProject"></select></label>
+          </div>
+          <div class="vault-buttons">
+            <button id="routineSaveBtn" class="section-toggle-btn" type="submit">Create</button>
+            <button id="routineCloseBtn" class="section-toggle-btn" type="button">Close</button>
+          </div>
+          <div id="routineStatus" class="project-instructions-status" role="status" style="overflow-wrap:anywhere;"></div>
         </form>
       </dialog>
       <section id="desktopPane" class="desktop-pane" aria-label="Linux desktop">
@@ -3197,6 +3221,158 @@
     connectorsPaneEl.addEventListener("close", closeConnectors);
     connectorEl("Form").addEventListener("submit", (event) => { event.preventDefault(); return saveConnector(); });
 
+    // The Routines of Local Cortex.
+    const routinesPaneEl = document.getElementById("routinesPane");
+    const routineEl = (name) => document.getElementById(`routine${name}`);
+    const ROUTINE_STATES = { ok: "Done", needs_approval: "Waits for your click", failed: "Failed", stopped: "Stopped", running: "Running" };
+    const DAY_NAMES = { sun: "Sunday", mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday" };
+    let routinePoll = null;
+
+    async function routineRequest(path, method, body) {
+      const res = await apiFetch(`/api/local/routines${path}`, { method, ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please check what you entered and try again.");
+      return data;
+    }
+
+    function routineSchedule(routine) {
+      if (routine.schedule_type === "interval") return `Every ${routine.schedule_expr} minutes`;
+      const [minute, hour, day, month, weekday] = routine.schedule_expr.split(" ");
+      const simple = /^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*";
+      const time = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
+      if (simple && weekday === "*") return `Daily at ${time}`;
+      if (simple && DAY_NAMES[weekday]) return `Every ${DAY_NAMES[weekday]} at ${time}`;
+      return `Cron: ${routine.schedule_expr}`;
+    }
+
+    const routineMoment = (text) => new Date(text).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+    async function changeRoutine(act, note = "") {
+      routineEl("List").querySelectorAll("button").forEach(button => (button.disabled = true));
+      try {
+        await act();
+        await showRoutines(note);
+      } catch (err) {
+        await showRoutines(err.message);
+      }
+    }
+
+    function openRoutineChat(chatId) {
+      closeRoutines();
+      return loadConversation(chatId, true);
+    }
+
+    function renderRoutine(routine) {
+      const row = document.createElement("li");
+      row.style.flexWrap = "wrap";
+      const about = document.createElement("div");
+      const name = document.createElement("span");
+      name.textContent = showHidden(routine.name);
+      const when = document.createElement("small");
+      const next = routine.running ? "running now" : routine.run_now ? "starts when the model is free" : routine.enabled ? `next: ${routineMoment(routine.next_run_at)}` : "paused";
+      when.textContent = `${routineSchedule(routine)}, ${next}`;
+      about.append(name, when);
+      row.appendChild(about);
+      const button = (text, act) => {
+        const made = document.createElement("button");
+        made.type = "button";
+        made.className = "section-toggle-btn";
+        made.textContent = text;
+        made.setAttribute("aria-label", `${text}: ${routine.name}`);
+        made.addEventListener("click", act);
+        row.appendChild(made);
+        return made;
+      };
+      button("Run now", () => changeRoutine(() => routineRequest(`/${routine.id}/run`, "POST"))).disabled = routine.running || routine.run_now;
+      button(routine.enabled ? "Pause" : "Resume", () => changeRoutine(() => routineRequest(`/${routine.id}/switch`, "POST", { enabled: !routine.enabled })));
+      if (routine.chat_id) button("Open chat", () => openRoutineChat(routine.chat_id));
+      button("Delete", () => {
+        if (!confirm(`Delete the routine ${routine.name}? Its chat stays.`)) return;
+        return changeRoutine(() => routineRequest(`/${routine.id}`, "DELETE"), "Deleted.");
+      });
+      if (routine.runs.length) {
+        const box = document.createElement("details");
+        const title = document.createElement("summary");
+        title.textContent = `Last run: ${ROUTINE_STATES[routine.runs[0].status] || routine.runs[0].status}`;
+        const runs = document.createElement("ul");
+        for (const run of routine.runs) {
+          const line = document.createElement("li");
+          const what = document.createElement("div");
+          const state = document.createElement("span");
+          state.textContent = `${ROUTINE_STATES[run.status] || run.status}, ${routineMoment(run.started_at)}`;
+          const summary = document.createElement("small");
+          summary.textContent = showHidden(run.summary);
+          what.append(state, summary);
+          line.appendChild(what);
+          runs.appendChild(line);
+        }
+        box.append(title, runs);
+        row.appendChild(box);
+      }
+      return row;
+    }
+
+    async function showRoutines(status = "") {
+      clearTimeout(routinePoll);
+      try {
+        const { routines } = await routineRequest("", "GET");
+        const open = [...routineEl("List").children].map(row => !!row.querySelector("details")?.open);
+        routineEl("List").replaceChildren(...routines.map(renderRoutine));
+        [...routineEl("List").children].forEach((row, i) => { const box = row.querySelector("details"); if (box && open[i]) box.open = true; });
+        routineEl("Status").textContent = showHidden(status || (routines.length ? "" : "No routines yet."));
+        if (routinesPaneEl.open && routines.some(routine => routine.running || routine.run_now)) routinePoll = setTimeout(() => showRoutines(status), 2000);
+      } catch (err) {
+        routineEl("List").replaceChildren();
+        routineEl("Status").textContent = showHidden(err.message);
+      }
+    }
+
+    function showRoutineFields() {
+      const when = routineEl("When").value;
+      const show = (name, wanted) => (routineEl(`${name}Field`).style.display = wanted ? "" : "none");
+      show("Day", when === "weekly");
+      show("Time", when === "daily" || when === "weekly");
+      show("Minutes", when === "interval");
+      show("Cron", when === "cron");
+    }
+
+    function closeRoutines() {
+      clearTimeout(routinePoll);
+      if (routinesPaneEl.open) routinesPaneEl.close();
+    }
+
+    function openRoutines() {
+      const none = new Option("None", "");
+      const own = projects.filter(project => project.local_folder && project.role === "owner");
+      routineEl("Project").replaceChildren(none, ...own.map(project => new Option(project.name, project.id)));
+      routineEl("ProjectField").style.display = own.length ? "" : "none";
+      showRoutineFields();
+      routinesPaneEl.showModal();
+      return showRoutines();
+    }
+
+    async function saveRoutine() {
+      const when = routineEl("When").value;
+      const [hour, minute] = (routineEl("Time").value || "08:00").split(":").map(Number);
+      const expression = { daily: `${minute} ${hour} * * *`, weekly: `${minute} ${hour} * * ${routineEl("Day").value}`, interval: routineEl("Minutes").value, cron: routineEl("Cron").value }[when];
+      const button = routineEl("SaveBtn");
+      button.disabled = true;
+      try {
+        await routineRequest("", "POST", { name: routineEl("Name").value, prompt: routineEl("Prompt").value, schedule_type: when === "interval" ? "interval" : "cron", schedule_expr: expression, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", workspace_id: routineEl("Project").value || "" });
+        routineEl("Name").value = routineEl("Prompt").value = "";
+        await showRoutines("Created.");
+      } catch (err) {
+        routineEl("Status").textContent = showHidden(err.message);
+      }
+      button.disabled = false;
+    }
+
+    document.getElementById("openRoutinesBtn").addEventListener("click", openRoutines);
+    routineEl("CloseBtn").addEventListener("click", closeRoutines);
+    routineEl("When").addEventListener("change", showRoutineFields);
+    routinesPaneEl.addEventListener("close", closeRoutines);
+    routineEl("Form").addEventListener("submit", (event) => { event.preventDefault(); return saveRoutine(); });
+
     // The Linux desktop of Local Cortex. The screen is drawn by noVNC, which is only loaded when it is needed.
     const DESKTOP_STATES = { stopped: "Stopped", starting: "Starting", running: "Running", error: "Error" };
     const DESKTOP_HINT = "A small Linux computer with its own browser, apart from your files. Logins and downloads stay on this Mac until you reset it.";
@@ -3217,6 +3393,8 @@
       if (!available && vaultPaneEl.open) closeVault();
       document.getElementById("openConnectorsBtn").style.display = available ? "" : "none";
       if (!available && connectorsPaneEl.open) closeConnectors();
+      document.getElementById("openRoutinesBtn").style.display = available ? "" : "none";
+      if (!available && routinesPaneEl.open) closeRoutines();
       if (!available && desktopOpen) return setDesktopOpen(false);
       button.setAttribute("aria-expanded", String(desktopOpen));
       appEl.classList.toggle("desktop-open", desktopOpen);

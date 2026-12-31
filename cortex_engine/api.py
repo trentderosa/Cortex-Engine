@@ -77,6 +77,7 @@ from .core.local_github import GitHub, look_up, repo_name
 from .core.local_merge import Merger
 from .core import new_repo
 from .core.local_review import own_messages, request_text
+from .core import local_routines as routines
 from .core.local_store import LocalStore
 from .core.local_workspace import Workspace, WorkspaceError, resolve_root
 from .core.pptx_text import PptxError, extract_pptx_text
@@ -170,6 +171,8 @@ if _ddg_only:
         "Live data quality is degraded — DDG-only mode. "
         "Set BRAVE_SEARCH_API_KEY or TAVILY_API_KEY in the environment."
     )
+if LLM_SETTINGS.local_only:
+    llm.gate = routines.ModelGate()  # a routine never uses the model while the user does
 chat_service = ChatService(llm=llm, chunks=chunks, web_search_tool=search_tool)
 dictation = Dictation()
 speaker = Speaker()
@@ -1773,8 +1776,21 @@ def shutdown_live_updates() -> None:
         embedded_scheduler = None
 
 
+@app.on_event("startup")
+def startup_routines() -> None:
+    """Only when run_api.py runs Local Cortex. Hosted Cortex has no scheduler, whatever its environment says."""
+    global routine_scheduler
+    if LLM_SETTINGS.local_only and os.getenv("RUN_ROUTINES", "").strip().lower() == "true":
+        routine_scheduler = _new_scheduler()
+        routine_scheduler.start()
+
+
 @app.on_event("shutdown")
 def shutdown_connectors() -> None:
+    global routine_scheduler
+    if routine_scheduler:  # first, because it uses them
+        routine_scheduler.shutdown()
+        routine_scheduler = None
     connector_hub.shutdown()
 
 
@@ -4043,6 +4059,152 @@ def approve_connector_action(action_id: int, body: ConnectorCard, user: dict = D
     finally:
         _running_browser_actions.discard(action_id)
     return _public_browser_action(_local_store().get_browser_action(int(user["id"]), action_id) or {**action, "status": status, "result": result})  # the chat may be deleted by now
+
+
+# ---------------------------------------------------------------------------
+# Routines (Local Cortex only)
+# ---------------------------------------------------------------------------
+ROUTINES_URL = "/api/local/routines"
+routine_scheduler: routines.Scheduler | None = None
+
+
+def _new_scheduler() -> routines.Scheduler:
+    return routines.Scheduler(_local_store, _run_routine, llm.gate or routines.ModelGate(), lambda: bool(_agent_runs or _browser_runs))
+
+
+def _routine_folder(routine: dict, user: dict) -> Workspace | None:
+    """The folder of the routine's project, which it may read."""
+    if not routine["workspace_id"] or not _owns_local_project(user, routine["workspace_id"]):
+        return None
+    workspace, path = storage.get_workspace(routine["workspace_id"]), _local_store().get_folder(routine["workspace_id"])
+    return Workspace(path) if workspace and path and not workspace["sources_only"] else None
+
+
+def _run_routine(routine: dict, signal: StopSignal) -> dict:
+    """One run, in the chat of the routine. It is not saved if it was stopped."""
+    user_id = int(routine["user_id"])
+    user = storage.get_user_by_id(user_id)
+    if not LLM_SETTINGS.local_only or not user:
+        return {"status": "failed", "summary": "It can't run here."}
+    store = _local_store()
+    chat_id = routine["chat_id"] if routine["chat_id"] and storage.get_conversation_record(routine["chat_id"]) else None
+    try:
+        folder = _routine_folder(routine, user)
+        turn = routines.RoutineTurn(_connectors(user), folder, signal)
+        turn.open()
+        messages = routines.routine_messages(routine, datetime.now(ZoneInfo("UTC")), MAX_STEPS, turn, store.list_browser_actions(chat_id) if chat_id else [])
+        result = None
+        for kind, data in run_agent(llm.for_routines(), None, messages, DEFAULT_MODEL, signal=signal, effort=_resolve_effort(None, DEFAULT_MODEL), browser=turn):
+            if kind == "done":
+                result = _mark_connector_turn(data)
+    except Stopped:
+        return {"status": "stopped", "summary": ""}
+    except LLMError as exc:
+        return {"status": "stopped", "summary": ""} if signal.is_set() else {"status": "failed", "summary": exc.user_message}
+    except WorkspaceError as exc:
+        return {"status": "failed", "summary": f"The project's folder can't be used: {exc}"}
+    if not result or result["stopped"]:
+        return {"status": "stopped", "summary": ""}
+    with _running_lock:  # the project, the chat or the routine may have been deleted meanwhile
+        if not any(own["id"] == routine["id"] for own in store.list_routines(user_id, 0)):
+            return {"status": "stopped", "summary": ""}
+        if not chat_id or not storage.get_conversation_record(chat_id):
+            chat_id = storage.create_conversation(user_id, routine["workspace_id"] or None)
+            storage.set_conversation_title(chat_id, routine["name"])
+            store.change_routine(routine["id"], chat_id=chat_id)
+        storage.add_turn(chat_id, routine["prompt"], result["answer"], [], False, _save_browser_work(user_id, chat_id, result))
+    waits = bool(result["browser_actions"])
+    return {"status": "needs_approval" if waits else "ok", "summary": "A card in its chat waits for your click." if waits else " ".join(result["answer"].split())[:300], "chat_id": chat_id}
+
+
+def _routine_user(request: Request) -> dict:
+    if not LLM_SETTINGS.local_only:
+        raise HTTPException(status_code=403, detail="Routines are only available when Cortex Engine runs on your own computer (LOCAL_ONLY=true).")
+    return _connector_user(request)  # the same checks: this computer, the app's own page, signed in
+
+
+class SaveRoutine(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    prompt: str = Field(min_length=1, max_length=8000)
+    schedule_type: Literal["cron", "interval"]
+    schedule_expr: str = Field(min_length=1, max_length=100)
+    timezone: str = Field(min_length=1, max_length=64)
+    workspace_id: str = Field(default="", max_length=100)
+
+
+class SwitchRoutine(BaseModel):
+    enabled: bool
+
+
+def _own_routine(number: int, user: dict) -> dict:
+    for routine in _local_store().list_routines(int(user["id"])):
+        if routine["id"] == number:
+            return routine
+    raise HTTPException(status_code=404, detail="This routine does not exist any more.")
+
+
+def _public_routine(routine: dict) -> dict:
+    running = bool(routine_scheduler and routine_scheduler.running == routine["id"])
+    kept = ("id", "name", "prompt", "schedule_type", "schedule_expr", "timezone", "workspace_id", "enabled", "run_now", "chat_id", "last_run_at", "next_run_at", "last_status", "last_summary")
+    return {**{key: routine[key] for key in kept}, "running": running, "runs": [{key: run[key] for key in ("id", "started_at", "finished_at", "status", "summary", "chat_id")} for run in routine["runs"]]}
+
+
+@app.get(ROUTINES_URL)
+def list_routines(user: dict = Depends(_routine_user)) -> dict:
+    return {"routines": [_public_routine(routine) for routine in _local_store().list_routines(int(user["id"]))]}
+
+
+@app.post(ROUTINES_URL)
+def add_routine(body: SaveRoutine, user: dict = Depends(_routine_user)) -> dict:
+    name, prompt, now = " ".join(body.name.split()), _sanitize_chat_message(body.prompt), datetime.now(ZoneInfo("UTC"))
+    if not name or not prompt:
+        raise HTTPException(status_code=409, detail="A routine needs a name and a text that says what to do.")
+    if body.workspace_id and not _owns_local_project(user, body.workspace_id):
+        raise HTTPException(status_code=404, detail="Project not found.")
+    if len(_local_store().list_routines(int(user["id"]), 0)) >= routines.MAX_ROUTINES:
+        raise HTTPException(status_code=409, detail=f"There can be at most {routines.MAX_ROUTINES} routines.")
+    try:
+        schedule = routines.check_schedule(body.schedule_type, body.schedule_expr, body.timezone, now)
+        first = routines.stamp(routines.next_run(body.schedule_type, schedule, body.timezone, now))
+    except routines.RoutineError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    number = _local_store().add_routine(int(user["id"]), name, prompt, body.schedule_type, schedule, body.timezone, body.workspace_id, first)
+    return _public_routine(_own_routine(number, user))
+
+
+@app.post(ROUTINES_URL + "/{routine_id}/switch")
+def switch_routine(routine_id: int, body: SwitchRoutine, user: dict = Depends(_routine_user)) -> dict:
+    """Pause or resume. What was missed while it was paused is not made up for."""
+    routine = _own_routine(routine_id, user)
+    following = routines.stamp(routines.next_run(routine["schedule_type"], routine["schedule_expr"], routine["timezone"], datetime.now(ZoneInfo("UTC"))))
+    _local_store().change_routine(routine_id, enabled=body.enabled, run_now=False, next_run_at=following)
+    if routine_scheduler and not body.enabled:
+        routine_scheduler.cancel(routine_id)
+    return _public_routine(_own_routine(routine_id, user))
+
+
+@app.post(ROUTINES_URL + "/{routine_id}/run")
+def run_routine_now(routine_id: int, user: dict = Depends(_routine_user)) -> dict:
+    """As soon as the model is free. Also a paused one, once."""
+    _own_routine(routine_id, user)
+    if not routine_scheduler:
+        raise HTTPException(status_code=409, detail="Routines run only when Cortex Engine was started with run_api.py.")
+    if routine_scheduler.running == routine_id:
+        raise HTTPException(status_code=409, detail="It is running already.")
+    _local_store().change_routine(routine_id, run_now=True)
+    routine_scheduler.wake()
+    return _public_routine(_own_routine(routine_id, user))
+
+
+@app.delete(ROUTINES_URL + "/{routine_id}")
+def delete_routine(routine_id: int, user: dict = Depends(_routine_user)) -> dict:
+    """The routine and its history. Its chat stays, like every other chat."""
+    _own_routine(routine_id, user)
+    with _running_lock:
+        _local_store().delete_routine(routine_id)
+    if routine_scheduler:
+        routine_scheduler.cancel(routine_id)
+    return {"deleted": True}
 
 
 def _approved_login(desktop: Desktop, action: dict, body: ApproveBrowserAction, user: dict) -> dict:
