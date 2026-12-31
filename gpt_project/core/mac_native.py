@@ -237,13 +237,23 @@ class MacNative:
                 break
             kind = kind or (role if role in ("AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton") else "")
             secure = secure or str(self._ask(now, "AXSubrole") or "") == "AXSecureTextField"
-            for name in ("AXTitle", "AXDescription", *(("AXValue",) if role == "AXStaticText" else ())):
+            for name in ("AXTitle", "AXDescription", *(("AXValue",) if role == "AXStaticText" and not self._in_field(now) else ())):
                 value = self._ask(now, name)
                 if isinstance(value, str) and value.strip():
                     labels.append(" ".join(value.split())[:120])
             now = self._ask(now, "AXParent")
         window = self._ask(element, "AXWindow")
         return Element(app, tuple(dict.fromkeys(labels)), secure, kind, self._title(window))
+
+    def _in_field(self, element: object) -> bool:
+        """Whether this text is in a field, so that the user has typed it."""
+        for _ in range(8):
+            if element is None:
+                return False
+            if str(self._ask(element, "AXRole") or "") in _TYPED:
+                return True
+            element = self._ask(element, "AXParent")
+        return False
 
     def _title(self, element: object, *names: str) -> str:
         for name in names or ("AXTitle",):

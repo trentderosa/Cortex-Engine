@@ -90,6 +90,7 @@ from .core.mac_control import BY_CARD as MAC_BY_CARD
 from .core.mac_control import OFF as MAC_OFF
 from .core.mac_control import MAC_STEPS, Busy, MacControl, MacTurn, do_approved, mac_messages
 from .core.speech import FORMATS, MAX_BYTES, MAX_SECONDS, BadAudio, Dictation, SpeechError, TooLong
+from .core.voice import Speaker, VoiceError
 from .core.sources_only import (
     MAX_INSTRUCTIONS_CHARS,
     SOURCES_ONLY_PROMPT,
@@ -163,6 +164,7 @@ if _ddg_only:
     )
 chat_service = ChatService(llm=llm, chunks=chunks, web_search_tool=search_tool)
 dictation = Dictation()
+speaker = Speaker()
 mac_control = MacControl()  # off until the user switches it on
 embedded_scheduler: BackgroundScheduler | None = None
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -986,6 +988,15 @@ def _check_dictation(request: Request) -> None:
             raise HTTPException(status_code=403)
     except HTTPException:
         raise HTTPException(status_code=403, detail="Dictate can only be used from this computer, at http://127.0.0.1.") from None
+
+
+def _check_voice(request: Request) -> None:
+    try:
+        _check_dictation(request)
+    except HTTPException as exc:
+        raise HTTPException(status_code=403, detail=str(exc.detail).replace("Dictate", "Live Voice", 1)) from None
+    if not _current_user(request):
+        raise HTTPException(status_code=401, detail="Sign in to Cortex Engine first.")
 
 
 MAC_CONTROL_URL = "/api/local/mac-control"
@@ -2245,6 +2256,58 @@ async def transcribe(request: Request) -> dict:
     except SpeechError as exc:
         status = {BadAudio: 400, TooLong: 413}.get(type(exc), 503)
         raise HTTPException(status_code=status, detail=str(exc)) from None
+
+
+SPEAK_URL = "/api/local/speak"
+CORNER_WAIT = 10.0  # seconds per request
+
+
+class Speak(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    number: int = Field(ge=1)
+
+
+class StopSpeaking(BaseModel):
+    number: int = Field(ge=0)
+
+
+@app.get(SPEAK_URL, dependencies=[Depends(_check_voice)])
+def speaking_ready() -> dict:
+    problem = speaker.problem()
+    return {"ready": problem is None, "problem": problem}
+
+
+@app.post(SPEAK_URL, dependencies=[Depends(_check_voice)])
+def speak(body: Speak) -> dict:
+    """Reads a text aloud on this Mac. Answers when it is over, or when it was stopped."""
+    try:
+        return {"finished": speaker.speak(body.text, body.number)}
+    except VoiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
+@app.delete(SPEAK_URL, dependencies=[Depends(_check_voice)])
+def stop_speaking(body: StopSpeaking) -> dict:
+    speaker.stop(body.number)
+    return {"stopped": True}
+
+
+@app.get(SPEAK_URL + "/corner", dependencies=[Depends(_check_voice)])
+def wait_for_corner() -> dict:
+    """The mouse in the top left corner ends Live Voice too, also while Mac Control is off. The page asks again and again.
+
+    It waits here, because browsers slow down the clocks of pages in the background. corner is None if the mouse can't be watched.
+    """
+    end = time.monotonic() + CORNER_WAIT
+    while time.monotonic() < end:
+        try:
+            if mac_control.in_corner():
+                speaker.stop()
+                return {"corner": True}
+        except Exception:
+            return {"corner": None}
+        time.sleep(0.1)
+    return {"corner": False}
 
 
 class SwitchMacControl(BaseModel):

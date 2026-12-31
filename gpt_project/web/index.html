@@ -401,6 +401,19 @@
     .dictation { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--ink); }
     .dictation.recording::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #d92d20; animation: step-pulse 1.2s ease-in-out infinite; }
     .dictation-text { overflow-wrap: anywhere; min-width: 0; }
+    /* Live Voice and the Companion window, in Local Cortex only */
+    .voice-state { padding: 3px 10px; border-radius: 999px; background: #475467; color: #fff; font-weight: 600; }
+    .voice[data-state="listening"] .voice-state { background: #067647; }
+    .voice[data-state="speaking"] .voice-state { background: #6941c6; }
+    .voice[data-state="working"] .voice-state, .voice[data-state="transcribing"] .voice-state { background: #175cd3; }
+    .voice[data-state="problem"] .voice-state { background: #b42318; }
+    .voice-meter { width: 70px; height: 6px; border-radius: 3px; background: #d0d5dd; overflow: hidden; }
+    .voice-meter > div { width: 0; height: 100%; background: #12b76a; }
+    body.companion aside, body.companion .sidebar-backdrop, body.companion #modeSwitch, body.companion #starterPrompts, body.companion #attachBtn,
+    body.companion .header-actions > :not(#macControlBtn):not(#voiceBtn), body.companion #chat > :nth-last-child(n+4) { display: none !important; }
+    body.companion .app { display: block; padding: 0; }
+    body.companion main { height: 100vh; }
+    body.companion header { padding: 8px; }
     @media (prefers-reduced-motion: reduce) { .dictation.recording::before { animation: none; } }
     .attachment-tray {
       grid-column: 1 / -1;
@@ -981,6 +994,8 @@
         </div>
         <div class="header-actions">
           <button id="macControlBtn" class="sidebar-toggle" type="button" style="display:none;" aria-pressed="false" title="Lets Cortex see and use this Mac: click, draw, type and scroll. Off until you switch it on.">Mac Control: off</button>
+          <button id="voiceBtn" class="sidebar-toggle" type="button" style="display:none;" aria-pressed="false" title="Talk with Cortex without the keyboard: it sends what you say and reads a short answer aloud. All on this computer.">Live Voice: off</button>
+          <button id="companionBtn" class="sidebar-toggle" type="button" style="display:none;" title="This chat in a small window, to keep beside your other apps">Companion</button>
           <button id="openVaultBtn" class="sidebar-toggle" type="button" style="display:none;" aria-haspopup="dialog">Vault</button>
           <button id="toggleDesktopBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="desktopPane" aria-expanded="false">Desktop</button>
           <button id="toggleProjectPanelBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="projectPanel">Project</button>
@@ -1041,6 +1056,14 @@
           <span id="dictationTime" aria-hidden="true"></span>
           <button id="dictationStopBtn" class="section-toggle-btn" type="button">Stop and insert</button>
           <button id="dictationCancelBtn" class="section-toggle-btn" type="button">Cancel</button>
+        </div>
+        <div id="voice" class="dictation voice" style="display:none">
+          <span id="voiceState" class="voice-state" role="status"></span>
+          <div class="voice-meter" aria-hidden="true"><div id="voiceLevel"></div></div>
+          <span id="voiceText" class="dictation-text"></span>
+          <button id="voiceStopBtn" class="section-toggle-btn" type="button">Stop</button>
+          <button id="voiceMuteBtn" class="section-toggle-btn" type="button" aria-pressed="false">Mute answers</button>
+          <button id="voiceOffBtn" class="section-toggle-btn" type="button">Turn off</button>
         </div>
         <div id="attachmentTray" class="attachment-tray" aria-live="polite"></div>
         <div id="starterPrompts" class="starter-prompts">
@@ -1292,6 +1315,7 @@
       const normalized = String(id || "").trim();
       if (normalized !== conversationId) openChatProjectId = undefined;
       if (macOn && normalized !== (conversationId || "") && !options.keepOpening) leaveMac(); // it stays on for one chat, also one without a message yet
+      if (voice && normalized !== (conversationId || "") && !options.keepOpening) stopVoice(); // and so does Live Voice
       conversationId = normalized || null;
       if (!conversationId) {
         localStorage.removeItem(KEY);
@@ -1332,6 +1356,7 @@
         switchMacControl(false).catch(() => { macReset = false; });
       }
       renderMacControl();
+      renderVoice();
       formEl.classList.toggle("can-dictate", local);
       document.getElementById("codeModeBtn").setAttribute("aria-pressed", String(codeMode()));
       document.getElementById("chatModeBtn").setAttribute("aria-pressed", String(!codeMode()));
@@ -1339,6 +1364,7 @@
 
     // Mac Control. The server decides whether it is on. It is off again whenever this page opens, and it can switch itself off (the mouse in the corner).
     const MAC_URL = "/api/local/mac-control";
+    const isCompanion = new URLSearchParams(location.search).has("companion");
     let macOn = false, macKey = "", macTimer = null, macReset = false;
 
     function renderMacControl() {
@@ -3566,6 +3592,8 @@
       const chips = starterPromptsEl?.querySelectorAll(".starter-chip") || [];
       chips.forEach(chip => chip.disabled = true);
       showThinking();
+      voiceWorks();
+      let aloud = "There was a problem. Please look at the chat."; // for Live Voice
       try {
         // Upload selected files first so they can be used in this turn.
         if (withFiles && pendingFiles.length) {
@@ -3705,6 +3733,7 @@
         }
         const finalAnswer = finalPayload?.answer || builtAnswer || "No response generated.";
         revealBubbleContent(bubble, finalAnswer);
+        aloud = spokenAnswer(finalAnswer, finalPayload?.agent);
         addCitations(bubble.content, finalPayload?.conversation_id, finalPayload?.message_id, finalPayload?.citations);
         if (finalPayload?.agent) {
           followEnd(turn, () => {
@@ -3742,7 +3771,9 @@
         sendEl.disabled = false;
         attachBtnEl.disabled = false;
         chips.forEach(chip => chip.disabled = false);
+        const last = !turn.done; // a second try has its own end
         endTurn(turn);
+        if (last) voiceAnswers(aloud);
         // Not away from something else the user is typing in or looking at.
         if (!turn.kept && [document.body, promptEl, sendEl, stopEl].includes(document.activeElement)) promptEl.focus();
       }
@@ -3811,6 +3842,7 @@
         if (openingChat?.id === convId) openingChat = null; // it was still loading, and must not come back
         if (conversationId === convId) {
           if (macOn) leaveMac();
+          stopVoice();
           setConversationId(null, { keepOpening: true });
           clearChat();
           addMeta("Conversation deleted. Start a new one.");
@@ -3964,7 +3996,7 @@
     }
 
     async function startDictation() {
-      if (dictation || !authRuntime?.local_only) return;
+      if (dictation || voice || !authRuntime?.local_only) return;
       const run = dictation = { request: new AbortController(), pieces: [] };
       showDictation("starting", "Starting the microphone...");
       try {
@@ -4034,6 +4066,289 @@
       promptEl.setSelectionRange?.(before.length + added.length, before.length + added.length);
     }
 
+    // Live Voice, in Local Cortex only, and off until the user switches it on. It listens, sends what was said, reads a short answer aloud and listens again.
+    // Sound goes to this app on this computer and nowhere else. It never clicks: cards wait for the user's own click.
+    const SPEAK_URL = "/api/local/speak", MUTED_KEY = "cortex_voice_muted";
+    const VOICE = { quiet: 1.5, longest: 60, before: 0.6, starts: 0.12, interrupts: 0.3, least: 0.25 }; // seconds
+    const VOICE_STATES = {
+      starting: ["Starting", ""], listening: ["Listening", "Just speak. Your voice stays on this computer."], transcribing: ["Transcribing", ""],
+      working: ["Working", ""], speaking: ["Speaking", "Speak louder than it, or press Stop, to interrupt."], problem: ["Off", ""],
+    };
+    let voice = null, voiceMuted = localStorage.getItem(MUTED_KEY) === "1", speechNumber = 0;
+
+    function renderVoice() {
+      const on = !!authRuntime?.local_only && !!currentUser;
+      if (!on && voice) stopVoice();
+      const button = document.getElementById("voiceBtn");
+      button.style.display = on ? "" : "none";
+      button.classList.toggle("mac-on", !!voice);
+      button.setAttribute("aria-pressed", String(!!voice));
+      button.textContent = `Live Voice: ${voice ? "ON" : "off"}`;
+      document.getElementById("companionBtn").style.display = on && !isCompanion ? "" : "none";
+      document.body.classList.toggle("companion", on && isCompanion);
+      const mute = document.getElementById("voiceMuteBtn");
+      mute.textContent = voiceMuted ? "Unmute answers" : "Mute answers";
+      mute.setAttribute("aria-pressed", String(voiceMuted));
+    }
+
+    function showVoice(state, text = "") {
+      if (voice) voice.state = state;
+      const row = document.getElementById("voice");
+      row.style.display = state ? "" : "none";
+      row.dataset.state = state || "";
+      const [name, hint] = VOICE_STATES[state] || ["", ""];
+      document.getElementById("voiceState").textContent = name;
+      document.getElementById("voiceText").textContent = text || hint;
+      document.getElementById("voiceLevel").style.width = "0%";
+      document.getElementById("voiceStopBtn").style.display = ["transcribing", "working", "speaking"].includes(state) ? "" : "none";
+      document.getElementById("voiceMuteBtn").style.display = state === "problem" ? "none" : "";
+      document.getElementById("voiceOffBtn").textContent = state === "problem" ? "Close" : "Turn off";
+      dictateBtnEl.disabled = !!voice;
+      renderVoice();
+      keepStopInReach();
+    }
+
+    async function startVoice() {
+      if (voice || !authRuntime?.local_only || !currentUser) return;
+      endDictation();
+      const run = voice = { state: "starting", request: new AbortController(), floor: 0.004, before: [], loud: 0, heard: null };
+      showVoice("starting", "Starting the microphone...");
+      try {
+        const Sound = window.AudioContext || window.webkitAudioContext;
+        if (!navigator.mediaDevices?.getUserMedia || !Sound) throw plainError("This browser can't listen here. Open Cortex Engine at http://127.0.0.1 in Chrome or Safari.");
+        run.sound = new Sound({ sampleRate: 16000 }); // now, because browsers want a click for it
+        const res = await apiFetch("/api/local/transcribe", { signal: run.request.signal });
+        const ready = await res.json();
+        if (!res.ok || !ready.ready) throw plainError(ready.problem || ready.detail || "Speech to text is not available.");
+        if (voice !== run) return;
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+        run.stream = stream;
+        if (voice !== run) return turnMicrophoneOff(run);
+        for (const track of stream.getTracks()) track.onended = () => { if (voice === run) stopVoice("The microphone was disconnected. Live Voice is off."); };
+        // The sound itself drives this and no clock: browsers slow down the clocks of a page behind other windows.
+        run.node = run.sound.createScriptProcessor(1024, 1, 1);
+        run.node.onaudioprocess = (event) => hearVoice(run, new Float32Array(event.inputBuffer.getChannelData(0)), run.sound.sampleRate);
+        run.sound.createMediaStreamSource(stream).connect(run.node);
+        run.node.connect(run.sound.destination); // stays silent, but without it nothing is heard
+        await run.sound.resume?.();
+        if (voice !== run) return;
+        watchCorner(run);
+        if (sendEl.disabled) showVoice("working");
+        else listenVoice(run);
+      } catch (err) {
+        if (voice === run) stopVoice(microphoneProblem(err).replace("Dictate", "Live Voice"));
+        else turnMicrophoneOff(run);
+      }
+    }
+
+    // Off, at once and whatever it is doing.
+    function stopVoice(problem = "") {
+      const run = voice;
+      if (!run) return;
+      if (run.state === "speaking") stopSpeech();
+      if (run.state === "working" && agentRun) stopEl.click();
+      voice = null;
+      run.request.abort();
+      turnMicrophoneOff(run);
+      if (run.node) run.node.onaudioprocess = null;
+      run.sound?.close?.();
+      showVoice(problem ? "problem" : null, problem);
+    }
+
+    function listenVoice(run) {
+      if (voice !== run) return;
+      Object.assign(run, { heard: null, loud: 0, before: [] });
+      showVoice("listening");
+    }
+
+    // Some sound from the microphone, many times a second.
+    function hearVoice(run, samples, rate) {
+      if (voice !== run) return;
+      const seconds = samples.length / rate;
+      const level = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
+      if (!["listening", "speaking"].includes(run.state)) return;
+      document.getElementById("voiceLevel").style.width = `${Math.min(100, Math.round(level * 600))}%`;
+      if (run.heard) {
+        const heard = run.heard;
+        heard.parts.push(samples);
+        heard.seconds += seconds;
+        const loud = Math.max(0.01, run.floor * 2);
+        if (level > loud) heard.voiced += seconds;
+        heard.last.push(level);
+        while (heard.last.length > VOICE.quiet / seconds) heard.last.shift();
+        const most = Math.max(...heard.last), least = Math.min(...heard.last);
+        // Silence, or a sound that stays the same: nobody speaks like that, but a fan does.
+        const over = heard.last.length >= Math.floor(VOICE.quiet / seconds) && (most <= loud || most < least * 1.5);
+        if (over || heard.seconds >= VOICE.longest) {
+          run.floor = Math.min(0.05, least); // how loud the room is now
+          if (heard.voiced < VOICE.least) return listenVoice(run); // a door, a cough
+          writeVoice(run, heard, rate);
+        }
+        return;
+      }
+      const speaking = run.state === "speaking";
+      run.before.push(samples);
+      while (run.before.length > 1 && (run.before.length - 1) * seconds > VOICE.before) run.before.shift();
+      // While the answer is read aloud the microphone hears it too, so the user has to be clearly louder.
+      const needed = speaking ? Math.max(0.03, run.echo * 1.8) : Math.max(0.01, run.floor * 3);
+      if (speaking) run.spoke += seconds;
+      if (level > needed && !(speaking && run.spoke < 0.8)) run.loud += seconds;
+      else {
+        run.loud = 0;
+        if (speaking) run.echo = Math.max(run.echo, level);
+        else run.floor += (level - run.floor) * (level < run.floor ? 0.3 : 0.02);
+      }
+      if (run.loud < (speaking ? VOICE.interrupts : VOICE.starts)) return;
+      if (speaking) {
+        stopSpeech();
+        showVoice("listening");
+      }
+      Object.assign(run, { heard: { parts: run.before, seconds: run.before.length * seconds, last: [], voiced: run.loud }, before: [], loud: 0 });
+    }
+
+    // What was heard as a WAV file, only in memory.
+    function voiceWav(parts, rate) {
+      const length = parts.reduce((sum, part) => sum + part.length, 0);
+      const view = new DataView(new ArrayBuffer(44 + 2 * length));
+      const write = (at, text) => [...text].forEach((c, k) => view.setUint8(at + k, c.charCodeAt(0)));
+      write(0, "RIFF"); view.setUint32(4, 36 + 2 * length, true); write(8, "WAVEfmt "); view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true); view.setUint32(28, 2 * rate, true);
+      view.setUint16(32, 2, true); view.setUint16(34, 16, true); write(36, "data"); view.setUint32(40, 2 * length, true);
+      let at = 44;
+      for (const part of parts) for (const x of part) { view.setInt16(at, Math.max(-1, Math.min(1, x)) * 32767, true); at += 2; }
+      return new Blob([view.buffer], { type: "audio/wav" });
+    }
+
+    async function writeVoice(run, heard, rate) {
+      const job = run.job = {};
+      showVoice("transcribing");
+      let text = "";
+      try {
+        const res = await apiFetch("/api/local/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: voiceWav(heard.parts, rate), signal: run.request.signal });
+        const data = await res.json();
+        if (voice !== run || run.job !== job) return;
+        if (!res.ok) throw plainError(data.detail || "What you said could not be turned into text.");
+        text = data.text.trim();
+      } catch (err) {
+        if (voice === run && run.job === job) stopVoice(err.plain ? err.message : "Speech to text could not be reached. Live Voice is off.");
+        return;
+      }
+      if (!text || soundsLikeItself(run, text)) return listenVoice(run);
+      if (sendEl.disabled) { // another message was sent meanwhile
+        insertDictation(text);
+        return showVoice("working");
+      }
+      addBubble(text, "user");
+      await sendMessage(text);
+    }
+
+    // Its own voice from the loudspeaker must not become a message.
+    function soundsLikeItself(run, text) {
+      const words = (value) => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+      const said = new Set(words(run.said || "")), heard = words(text);
+      return heard.length >= 3 && Date.now() - (run.saidAt || 0) < 15000 && heard.filter(word => said.has(word)).length / heard.length >= 0.7;
+    }
+
+    function voiceWorks() {
+      if (!voice || voice.state === "starting") return;
+      if (voice.state === "speaking") stopSpeech();
+      Object.assign(voice, { job: null, heard: null, hush: false });
+      showVoice("working");
+    }
+
+    // One or two sentences, without what can't be read aloud, and what the user has to do.
+    function spokenAnswer(answer, agent) {
+      const text = String(answer).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "a link")
+        .replace(/^\s*(#+|[-*+]|\d+\.|>)\s+/gm, "").replace(/^\s*\|.*$/gm, " ").replace(/[*_`~#|]/g, "").replace(/\s*\n+\s*/g, "\n");
+      const sentences = text.split(/(?<=[.!?:])\s+|\n/).map(part => part.trim()).filter(part => /[\p{L}\p{N}]/u.test(part));
+      let short = sentences.slice(0, 2).join(" ");
+      if (short.length > 240) short = short.slice(0, 240).replace(/\s+\S*$/, "") + ".";
+      const cards = [...(agent?.changes || []), ...(agent?.commands || []), ...(agent?.git_actions || []), ...(agent?.browser_actions || [])];
+      if (cards.some(card => card.status === "pending")) short += " A card is waiting for your click.";
+      if (agent?.steps?.at(-1)?.waits) short += ' Say "continue" when you are ready.';
+      return short.trim();
+    }
+
+    async function voiceAnswers(text) {
+      const run = voice;
+      if (!run || run.state !== "working") return;
+      if (voiceMuted || run.hush || !text) return listenVoice(run);
+      const number = speechNumber = Math.max(Date.now(), speechNumber + 1);
+      Object.assign(run, { said: text, saidAt: Date.now(), echo: 0, spoke: 0, heard: null, before: [], loud: 0 });
+      showVoice("speaking");
+      let problem = "";
+      try {
+        const res = await apiFetch(SPEAK_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, number }) });
+        if (!res.ok) problem = (await res.json()).detail || "The answer could not be read aloud.";
+      } catch (_) {
+        problem = "The answer could not be read aloud.";
+      }
+      if (voice !== run) return;
+      run.saidAt = Date.now();
+      if (run.state !== "speaking" || speechNumber !== number) return; // the user has interrupted it
+      if (typeof problem === "string" && problem) addMeta(problem);
+      listenVoice(run);
+    }
+
+    function stopSpeech() {
+      apiFetch(SPEAK_URL, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ number: speechNumber }), keepalive: true }).catch(() => { /* it is short */ });
+    }
+
+    // What it does now, and then it listens again.
+    function interruptVoice() {
+      const run = voice;
+      if (!run) return;
+      if (run.state === "working") {
+        run.hush = true;
+        if (agentRun) stopEl.click();
+        else showVoice("working", "This answer can't be stopped, but it will not be read aloud.");
+      } else if (["speaking", "transcribing"].includes(run.state)) {
+        if (run.state === "speaking") stopSpeech();
+        run.job = null;
+        listenVoice(run);
+      }
+    }
+
+    async function watchCorner(run) {
+      while (voice === run) {
+        try {
+          const res = await apiFetch(`${SPEAK_URL}/corner`, { signal: run.request.signal });
+          const { corner } = await res.json();
+          if (!res.ok || corner === null) return; // the mouse can't be watched here
+          if (corner && voice === run) return stopVoice("The mouse was moved to the top left corner, so Live Voice was switched off.");
+        } catch (_) {
+          return;
+        }
+      }
+    }
+
+    document.getElementById("voiceBtn").addEventListener("click", () => (voice ? stopVoice() : startVoice()));
+    document.getElementById("voiceOffBtn").addEventListener("click", () => (voice ? stopVoice() : showVoice(null)));
+    document.getElementById("voiceStopBtn").addEventListener("click", interruptVoice);
+    document.getElementById("voiceMuteBtn").addEventListener("click", () => {
+      voiceMuted = !voiceMuted;
+      localStorage.setItem(MUTED_KEY, voiceMuted ? "1" : "0");
+      if (voiceMuted && voice?.state === "speaking") interruptVoice();
+      renderVoice();
+    });
+    window.addEventListener("pagehide", () => stopVoice());
+
+    // The Companion is this page in a small window, with the same chat. Mac Control knows it by its title and leaves it alone.
+    let companionWindow = null;
+    document.getElementById("companionBtn").addEventListener("click", () => {
+      if (sendEl.disabled) return addMeta("Wait until this answer is done, then open the Companion.");
+      companionWindow = window.open("/?companion=1", "cortex-companion", "popup=yes,width=380,height=560");
+      if (!companionWindow) return addMeta("The browser blocked the small window. Allow pop-ups for this page, then try again.");
+      stopVoice(); // the small window has its own switches, both off
+      if (macOn) leaveMac();
+    });
+    window.addEventListener("focus", () => { // what was said there belongs here too
+      if (!companionWindow || sendEl.disabled || promptEl.value) return;
+      if (companionWindow.closed) companionWindow = null;
+      const chat = localStorage.getItem(KEY);
+      if (chat) loadConversation(chat);
+    });
+
     const toggleDictation = () => (dictation ? stopDictation() : startDictation());
     dictateBtnEl.addEventListener("click", toggleDictation);
     document.getElementById("dictationStopBtn").addEventListener("click", stopDictation);
@@ -4045,6 +4360,8 @@
         if (!e.repeat) toggleDictation();
       } else if (e.key === "Escape" && dictation && !projectMenu.id && (e.target === promptEl || !e.target?.matches?.("input, textarea, select"))) {
         endDictation(); // not when it was meant for a menu or another field
+      } else if (e.key === "Escape" && voice && !projectMenu.id && (e.target === promptEl || !e.target?.matches?.("input, textarea, select"))) {
+        stopVoice();
       }
     });
 
@@ -4071,6 +4388,7 @@
       const switching = projectId && projectId !== activeProjectId ? activateProject(projectId, { announce: false, fresh: true }) : null;
       if (!projectId && activeProjectId) leaveProject({ announce: false });
       if (macOn) leaveMac(); // also if nothing was written in the old one
+      stopVoice();
       setConversationId(null);
       clearChat();
       if (!keepFiles) pendingFiles = [];
