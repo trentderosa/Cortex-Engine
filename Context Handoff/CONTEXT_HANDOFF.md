@@ -1282,7 +1282,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
-- **2026-12-31 (bf)**: After the live test of (be): CNBC behind Yahoo, which refuses Render, and source links also where OpenAI's live feeds give none. Suite **4,321 passed**, on SQLite and on Postgres 16. See section 0.47.
+- **2026-12-31 (bf)**: After the live test of (be): CNBC behind Yahoo, which refuses Render, and source links also where OpenAI's live feeds give none. Suite **4,324 passed**, on SQLite and on Postgres 16. See section 0.47.
 - **2026-12-30 (be)**: Hosted web search through OpenAI's web_search tool, follow-ups with their topic in the old search, and stock quotes that work again. Suite **4,313 passed**, on SQLite and on Postgres 16. See section 0.47.
 - **2026-12-30 (bd)**: Mac Control bound to one user and chat on the server, hashed session tokens and 30-day sessions, an honest forgot-password answer, MIT license. Suite **4,210 passed**, on SQLite and on Postgres 16. See section 0.46.
 - **2026-12-30 (bc)**: Repository and package renamed to Cortex Engine, old files removed or moved, new README. Suite **4,176 passed**, on SQLite and on Postgres 16. See section 0.45.

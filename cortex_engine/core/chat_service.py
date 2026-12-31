@@ -2160,7 +2160,7 @@ class ChatService:
                 answer = self.llm.chat(messages=stale_fix_messages, model=model, effort=effort)
 
         answer = self._normalize_response_punctuation(answer)
-        answer = self._with_sources(answer, look_up.quote_pages + (web_results if web_report else []))
+        answer = self._with_sources(answer, (look_up.quote_pages[:1] + web_results) if web_report else look_up.quote_pages)
 
         if history is None:
             self.history.append({"role": "user", "content": question})
@@ -2289,7 +2289,7 @@ class ChatService:
                 answer = self.llm.chat(messages=sf, model=model, effort=effort)
                 yield ("replace", answer)
         answer = self._normalize_response_punctuation(answer)
-        answer = self._with_sources(answer, look_up.quote_pages + (web_results if web_report else []))
+        answer = self._with_sources(answer, (look_up.quote_pages[:1] + web_results) if web_report else look_up.quote_pages)
         if history is None:
             self.history.append({"role": "user", "content": question})
             self.history.append({"role": "assistant", "content": answer})

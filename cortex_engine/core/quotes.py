@@ -17,13 +17,15 @@ _INDEXES = {"GSPC": ("^GSPC", ".SPX"), "DJI": ("^DJI", ".DJI"), "IXIC": ("^IXIC"
 def fetch_quote(symbol: str, get: Callable) -> dict | None:
     """The latest price of one symbol, or None. get(url, params=, headers=, timeout=) returns a response, or raises."""
     key = symbol.strip().upper().lstrip("^")
-    at_yahoo, at_cnbc = _INDEXES.get(key, (key, key))
+    at_yahoo, at_cnbc = _INDEXES.get(key, (key, key.replace("-", ".")))  # BRK-B is BRK.B at CNBC
+    failed = []
     # Yahoo refuses the servers of some hosting companies, Render's among them, so CNBC is behind it.
     for name, ask in (("query1", _yahoo), ("query2", _yahoo), ("cnbc", _cnbc)):
         try:
             return {"symbol": key, **ask(name, at_cnbc if name == "cnbc" else at_yahoo, get)}
         except Exception as exc:  # not reachable, refused, or no such symbol
-            logger.info("quote_source_failed source=%s error=%s status=%s", name, type(exc).__name__, getattr(getattr(exc, "response", None), "status_code", None))
+            failed.append(f"{name}:{getattr(getattr(exc, 'response', None), 'status_code', None) or type(exc).__name__}")
+    logger.warning("quote_failed sources=%s", ",".join(failed))
     return None
 
 

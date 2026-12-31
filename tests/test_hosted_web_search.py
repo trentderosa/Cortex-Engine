@@ -369,10 +369,16 @@ def test_what_cnbc_can_answer(found, change, clock):
     assert quote is None if clock is None else (quote["price"], quote["change"], quote["time"]) == (5.0, change, clock)
 
 
-def test_an_index_has_its_name_at_cnbc():
+@pytest.mark.parametrize("symbol, name", [("^GSPC", ".SPX"), ("BRK-B", "BRK.B")])
+def test_cnbc_has_its_own_names(symbol, name, caplog):
     asked = []
-    quotes.fetch_quote("^GSPC", lambda url, params, **k: asked.append(params.get("symbols")) or Reply(429, meta=None))
-    assert asked == [None, None, ".SPX"]
+    assert quotes.fetch_quote(symbol, lambda url, params, **k: asked.append(params.get("symbols")) or Reply(429, meta=None)) is None
+    assert asked == [None, None, name] and "quote_failed sources=query1:TypeError,query2:TypeError,cnbc:KeyError" in caplog.text and "BRK" not in caplog.text
+
+
+def test_many_quotes_leave_room_for_what_the_search_cites(ask):
+    answer = ask("How is the stock market doing today?", get=yahoo([]))[0]
+    assert answer.endswith("Sources: [Yahoo Finance: SPY](https://finance.yahoo.com/quote/SPY), [NFL Power Rankings](https://www.nfl.com/news/rankings)")
 
 
 def test_when_the_market_opens_needs_no_quote(ask):
