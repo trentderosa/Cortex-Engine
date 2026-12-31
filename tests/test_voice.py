@@ -174,7 +174,7 @@ def mac(monkeypatch):
 @pytest.fixture
 def talk(page, model, speaker, mac):  # noqa: F811
     page.run("""(globalThis.mic = { on: 0, closed: 0 },
-      navigator.mediaDevices = { getUserMedia: async () => { if (mic.error) throw Object.assign(new Error('x'), { name: mic.error }); mic.on++; let live = true; return { getTracks: () => [{ stop() { if (live) mic.on--; live = false; } }] }; } },
+      navigator.mediaDevices = { getUserMedia: async () => { if (mic.error) throw Object.assign(new Error('x'), { name: mic.error }); mic.on++; let live = true; mic.track = { stop() { if (live) mic.on--; live = false; } }; return { getTracks: () => [mic.track] }; } },
       window.AudioContext = class { constructor() { this.sampleRate = 16000; this.destination = {}; } createScriptProcessor() { return (mic.node = { connect() {} }); } createMediaStreamSource() { return { connect() {} }; } async resume() {} close() { mic.closed++; } },
       globalThis.hear = (level, seconds) => { for (let k = 0; k < seconds * 16000 / 1024; k++) mic.node.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(1024).fill(level) } }); },
       globalThis.reach = async (...states) => { for (let k = 0; k < 600 && !states.includes(voice?.state ?? null); k++) await new Promise(r => setTimeout(r, 5)); return voice?.state ?? null; },
@@ -300,7 +300,7 @@ STOPPED = "paths.includes('/browser-runs/r1/stop')"
 
 
 @needs_node
-@pytest.mark.parametrize("how, ends", [("byId('voiceStopBtn').click()", True), ("byId('voiceOffBtn').click()", True), ("document.fire('keydown', { key: 'Escape' })", True), ("startNewChat()", False), ("(setConversationId('other'), 1)", False)])
+@pytest.mark.parametrize("how, ends", [("byId('voiceStopBtn').click()", True), ("byId('voiceOffBtn').click()", True), ("document.fire('keydown', { key: 'Escape' })", True), ("startNewChat()", False), ("mic.track.onended()", False), ("(network.fail = (url) => url.endsWith('/corner') ? 500 : null, reach(null))", False), ("(setConversationId('other'), 1)", False)])
 @pytest.mark.parametrize("early", [False, True])
 def test_only_the_user_ends_the_agents_work(talk, how, ends, early):
     """Looking at another chat switches the voice off, and the agent works on. Stop counts also before the server has told the number of the run."""

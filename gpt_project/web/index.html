@@ -4127,7 +4127,7 @@
         const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
         run.stream = stream;
         if (voice !== run) return turnMicrophoneOff(run);
-        for (const track of stream.getTracks()) track.onended = () => { if (voice === run) stopVoice("The microphone was disconnected. Live Voice is off."); };
+        for (const track of stream.getTracks()) track.onended = () => { if (voice === run) stopVoice("The microphone was disconnected. Live Voice is off.", false); };
         // The sound itself drives this and no clock: browsers slow down the clocks of a page behind other windows.
         run.node = run.sound.createScriptProcessor(2048, 1, 1);
         run.node.onaudioprocess = (event) => hearVoice(run, new Float32Array(event.inputBuffer.getChannelData(0)), run.sound.sampleRate);
@@ -4338,7 +4338,7 @@
           failures = 0;
         } catch (_) {
           if (voice !== run) return;
-          if (++failures >= 4) return stopVoice("Cortex Engine could not be reached, so Live Voice was switched off."); // never listening without this way to stop it
+          if (++failures >= 4) return stopVoice("Cortex Engine could not be reached, so Live Voice was switched off.", false); // never listening without this way to stop it
           await new Promise(resolve => setTimeout(resolve, 500));
         }
       }

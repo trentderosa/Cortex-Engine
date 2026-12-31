@@ -1240,7 +1240,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
-- **2026-12-30 (ba)**: Live Voice (listen, send, read a short answer aloud, listen again) and the Companion window, in Local Cortex only. Suite **3,947 passed**, on SQLite and on Postgres 16. See section 0.43.
+- **2026-12-30 (ba)**: Live Voice (listen, send, read a short answer aloud, listen again) and the Companion window, in Local Cortex only. Suite **3,951 passed**, on SQLite and on Postgres 16. See section 0.43.
 - **2026-12-30 (az)**: Mac Control clicks numbered elements exactly, shows a pointer before each action, stops at macOS dialogs with a Continue button, and has 40 steps. Suite **3,864 passed**, on SQLite and on Postgres 16. See section 0.42.
 - **2026-12-30 (ay)**: Mac Control opens apps and websites directly (`mac_open_app`, `mac_open_url`), and `mac_look` no longer fails on a busy screen. Suite **3,784 passed**, on SQLite and on Postgres 16. PR #45. See section 0.41.
 - **2026-12-30 (ax)**: Mac Control: an opt-in switch in Local Cortex, with which the agent sees and uses this Mac; risky apps and buttons wait for a card. Suite **3,634 passed**, on SQLite and on Postgres 16. PR #44. See section 0.40.
