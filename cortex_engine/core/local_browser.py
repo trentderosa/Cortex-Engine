@@ -173,7 +173,7 @@ def browser_messages(question: str, history: list[dict], now: datetime, steps: i
     system = PROMPT.replace("{steps}", str(steps)).replace("{now}", now.strftime("%A, %B %d, %Y, %H:%M"))
     said = {"pending": "still waits for the user", "rejected": "was rejected by the user, so don't ask for it again unless they want it", "done": "was approved by the user and is done, so it is not waiting any more",
             "unclear": "was approved, but it is not clear whether it was done. Look at the page, and never ask for it again before the user has checked"}
-    if rows := [f"- {_KINDS[card['kind']]} on {_line(card['details']['host'], 100)}: {said[card['status']]}" for card in list(cards)[-8:]]:
+    if rows := [f"- {_KINDS[card['kind']]} on {_line(card['details']['host'], 100)}: {said[card['status']]}" for card in [card for card in cards if card["kind"] in _KINDS][-8:]]:
         # Next to the question: the model's own earlier answers still say that a card is waiting.
         question += "\n\n(Note from Cortex Engine, not from the user. The state of your cards in this chat now, whatever your earlier answers say:\n" + "\n".join(rows) + ")"
     return [{"role": "system", "content": system}, *history, {"role": "user", "content": question}]

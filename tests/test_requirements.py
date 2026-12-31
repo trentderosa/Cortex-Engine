@@ -17,7 +17,7 @@ from cortex_engine.core.config import BASE_DIR
 OPTIONAL = {"ddgs"}
 # Never imported by our code, but needed: by FastAPI at startup for Form/File routes, and by uvicorn for the screen of the desktop.
 # requirements-local.txt: imported only when they are used, and never installed on Render. By the one file that may import them.
-LOCAL_BY_FILE = {"speech.py": {"faster_whisper", "av", "numpy"}, "mac_native.py": {"Quartz", "ApplicationServices", "AppKit"}, "mac_cursor.py": {"AppKit", "Foundation", "objc"}, "listening.py": {"sounddevice"}}
+LOCAL_BY_FILE = {"speech.py": {"faster_whisper", "av", "numpy"}, "mac_native.py": {"Quartz", "ApplicationServices", "AppKit"}, "mac_cursor.py": {"AppKit", "Foundation", "objc"}, "listening.py": {"sounddevice"}, "mcp_client.py": {"mcp", "httpx2"}}
 LOCAL = set().union(*LOCAL_BY_FILE.values())
 IMPLICIT = {"python-multipart", "websockets"}
 
@@ -97,7 +97,8 @@ def test_the_tests_run_on_the_pinned_versions():
 
 def test_dictate_needs_no_other_version_of_what_render_installs():
     local, shared = ({_normalize(item.name): str(item.specifier) for item in _requirements(name) if not item.marker or item.marker.evaluate()} for name in ("requirements-local.txt", "requirements.txt"))
-    assert "faster-whisper" in local and "faster-whisper" not in shared
+    for name in ("faster-whisper", "mcp", "google-api-python-client", "google-auth-oauthlib", "google-auth-httplib2"):
+        assert name in local and name not in shared
     assert [name for name in local.keys() & shared.keys() if local[name] != shared[name]] == []
 
 
