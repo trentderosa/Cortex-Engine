@@ -1,4 +1,5 @@
 """Creator-only admin dashboard: who can reach it, what it counts, and what it must never contain."""
+import hashlib
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -100,7 +101,7 @@ def test_expired_or_logged_out_creator_gets_401(client, creator_token, route):
     creator_id = api.storage.get_user_by_email(CREATOR)["id"]
     expired = api.storage.create_session(creator_id)
     with api.storage._connect() as conn:
-        conn.execute("UPDATE user_sessions SET expires_at = '2020-01-01 00:00:00' WHERE token = ?", (expired,))
+        conn.execute("UPDATE user_sessions SET expires_at = '2020-01-01 00:00:00' WHERE token = ?", (hashlib.sha256(expired.encode()).hexdigest(),))
     assert _call(client, route, expired).status_code == 401
     client.post("/auth/logout", headers={"Authorization": f"Bearer {creator_token}"})
     assert _call(client, route, creator_token).status_code == 401
@@ -149,7 +150,8 @@ def test_only_the_creator_is_told_it_is_admin(client, creator_token, make_user):
 def test_password_reset_is_not_a_way_into_the_creator_account(client, creator_token):
     assert api.PASSWORD_RESET_DEV_MODE  # the risky mode, on in tests
     email = CREATOR.upper()
-    assert "reset_token" not in client.post("/auth/forgot_password", json={"email": email}).json()
+    answer = client.post("/auth/forgot_password", json={"email": email})
+    assert answer.status_code == 501 and answer.json() == {"detail": api.NO_RESET_EMAIL}
     resp = client.post("/auth/reset_password_email", json={"email": email, "new_password": "taken over 123"})
     assert resp.status_code == 403
     assert client.post("/auth/login", json={"email": CREATOR, "password": PASSWORD}).status_code == 200

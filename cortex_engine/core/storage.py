@@ -52,6 +52,15 @@ def _rank_text_rows(query: str, rows: list[dict], text_getter, top_k: int = 5) -
     return ranked[:top_k]
 
 
+SESSION_DAYS = 30
+_HASHED = re.compile(r"[0-9a-f]{64}")
+
+
+def _hash_token(token: str) -> str:
+    """What is stored of a session or a password reset. The token itself is random enough (at least 40 bytes) to need no salt and no slow hash."""
+    return hashlib.sha256((token or "").encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def _add_guest_profile(account: dict, guest: dict) -> dict:
     """The account's memory plus what a guest chat learned. The account's own name and style win."""
     merged = {**guest, **{key: value for key, value in account.items() if value}}
@@ -74,6 +83,15 @@ class ChatStorage:
         self.db = open_database(db_path, database_url)
         self.db_path = getattr(self.db, "path", None)  # None on Postgres
         self._init_db()
+
+    @staticmethod
+    def _drop_plain_tokens(conn) -> None:
+        """Until December 30, 2026 the tokens themselves were stored. Whoever has seen one, for example in a backup, must not get in with it,
+        so these sessions and resets are ended and not converted. Their users sign in once more."""
+        for table in ("user_sessions", "password_reset_tokens"):
+            for (token,) in [tuple(row) for row in conn.execute(f"SELECT token FROM {table}").fetchall()]:
+                if not _HASHED.fullmatch(token):
+                    conn.execute(f"DELETE FROM {table} WHERE token = ?", (token,))
 
     def _connect(self):
         return self.db.connect()
@@ -305,6 +323,7 @@ class ChatStorage:
                 )
                 """
             )
+            self._drop_plain_tokens(conn)
             for table in ("usage_events", "anonymous_prompt_events"):
                 conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_created_at ON {table}(created_at)")
 
@@ -858,7 +877,7 @@ class ChatStorage:
             conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ?", (user_id,))
             conn.execute(
                 "INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES (?, ?, ?)",
-                (token, user_id, expires_at),
+                (_hash_token(token), user_id, expires_at),
             )
             return token
 
@@ -873,7 +892,7 @@ class ChatStorage:
                 FROM password_reset_tokens
                 WHERE token = ? AND expires_at > ?
                 """,
-                ((token or "").strip(), now),
+                (_hash_token((token or "").strip()), now),
             ).fetchone()
             if not row:
                 return False
@@ -902,20 +921,20 @@ class ChatStorage:
             conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
             return True
 
-    def create_session(self, user_id: int, ttl_days: int = 180) -> str:
+    def create_session(self, user_id: int, ttl_days: int = SESSION_DAYS) -> str:
         token = secrets.token_urlsafe(48)
         expires_at = utc_timestamp(timedelta(days=max(ttl_days, 1)))
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO user_sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
-                (token, user_id, expires_at),
+                (_hash_token(token), user_id, expires_at),
             )
         return token
 
     def get_user_by_token(self, token: str, max_age_days: int | None = None) -> dict | None:
         now = utc_timestamp()
         age_clause = ""
-        params: list[object] = [token, now]
+        params: list[object] = [_hash_token(token), now]
         if max_age_days is not None:
             age_clause = " AND s.created_at >= ?"
             params.append(utc_timestamp(-timedelta(days=max(max_age_days, 1))))
@@ -959,14 +978,14 @@ class ChatStorage:
 
     def delete_session(self, token: str) -> None:
         with self._connect() as conn:
-            conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
+            conn.execute("DELETE FROM user_sessions WHERE token = ?", (_hash_token(token),))
 
     def delete_sessions_for_user(self, user_id: int) -> int:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
             return int(cur.rowcount or 0)
 
-    def touch_session(self, token: str, ttl_days: int = 180) -> bool:
+    def touch_session(self, token: str, ttl_days: int = SESSION_DAYS) -> bool:
         new_expiry = utc_timestamp(timedelta(days=max(ttl_days, 1)))
         with self._connect() as conn:
             cur = conn.execute(
@@ -975,7 +994,7 @@ class ChatStorage:
                 SET expires_at = ?
                 WHERE token = ? AND expires_at > ?
                 """,
-                (new_expiry, token, utc_timestamp()),
+                (new_expiry, _hash_token(token), utc_timestamp()),
             )
             return cur.rowcount > 0
 

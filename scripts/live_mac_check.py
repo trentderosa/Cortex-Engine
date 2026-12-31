@@ -63,7 +63,7 @@ control._start, control._on_for = "check", 1  # without the watch and without as
 if x <= 5 and y <= 5:
     print("The mouse is in the corner, so mac_frontmost_app was left out.")
 else:
-    text, name = MacTurn(control).mac_frontmost_app()
+    text, name = MacTurn(control, "check").mac_frontmost_app()
     check("mac_frontmost_app", name != "unknown" and "UNTRUSTED" in text, name)
 if not problem:
     import ApplicationServices as ax
@@ -95,7 +95,7 @@ if asked.look and can_look:
     backend = OllamaBackend(LLMSettings(True, "ollama", OLLAMA_DEFAULT_MODEL, "http://127.0.0.1:11434", 65536, 120.0))
     questions = ["", "What is on the screen? List every window, button, tab, link and icon with its text.", "Which app is in front, and what is in its window?", "Read all of the text on the screen."]
     for number in range(asked.look):
-        turn = MacTurn(control)
+        turn = MacTurn(control, "check")
         requests, stream = [], backend._stream
         backend._stream = lambda *a: (requests.append(1), stream(*a))[1]
         turn.look_at = lambda picture, question: backend.look(picture, question, OLLAMA_DEFAULT_MODEL, turn.stop, 65536)
@@ -107,7 +107,7 @@ if asked.look and can_look:
             check(f"mac_look {number + 1}", False, f"{type(exc).__name__}: {exc}")
         backend._stream = stream
 if asked.open and can_look:
-    turn = MacTurn(control)
+    turn = MacTurn(control, "check")
     began = time.monotonic()
     text, summary = turn.mac_open_app(asked.open)
     check(f"mac_open_app {asked.open}", summary == "in front" and not turn.actions, f"{summary}, {time.monotonic() - began:.1f} s")

@@ -131,9 +131,13 @@ def mac():
 @pytest.fixture
 def control(mac):
     control = mc.MacControl(mac)
-    assert control.switch_on(1) is None
+    assert control.switch_on(1, "a") is None
     yield control
     control.switch_off()
+
+
+def a_turn(control, user=1, chat_id="a"):
+    return mc.MacTurn(control, control.start_for(user, chat_id))
 
 
 def look(items=(), answer="A note."):
@@ -143,7 +147,7 @@ def look(items=(), answer="A note."):
 @pytest.fixture
 def hand(control):
     """A turn that has looked already."""
-    made = mc.MacTurn(control)
+    made = a_turn(control)
     made.look_at = look()
     made.mac_look()
     return made
@@ -160,7 +164,7 @@ def waits(hand, *words):
 
 
 def fresh(control, items=()):
-    made = mc.MacTurn(control)
+    made = a_turn(control)
     made.look_at = look(items)
     made.mac_look()
     return made
@@ -171,23 +175,23 @@ def fresh(control, items=()):
 
 def test_it_is_off_until_the_user_switches_it_on(mac):
     control = mc.MacControl(mac)
-    assert control.status(1) == {"on": False, "why": "", "working": False} and not control.is_on(1)
+    assert control.status(1) == {"on": False, "why": "", "working": False, "conversation_id": None} and not control.is_on(1, "a")
     for tool in ("mac_look", "mac_frontmost_app"):
         with pytest.raises(Stopped):
-            getattr(mc.MacTurn(control), tool)()
+            getattr(a_turn(control), tool)()
     assert mac.pictures == 0 and mac.done == [] and api.mac_control.status(1)["on"] is False
 
 
 def test_a_missing_permission_is_said_in_plain_words(mac):
     mac.trouble = "macOS has not allowed this yet"
     control = mc.MacControl(mac)
-    assert control.switch_on(1) == mac.trouble and not control.is_on(1)
+    assert control.switch_on(1, "a") == mac.trouble and not control.is_on(1, "a")
     assert mac.asked == [False] and mac.done == [], "the dialogs of macOS would come to the front, over what the user is doing"
 
 
 def test_it_is_only_on_for_who_switched_it_on(control):
-    assert control.is_on(1) and not control.is_on(2) and "another account" in control.switch_on(2)
-    assert control.switch_on(1) is None
+    assert control.is_on(1, "a") and not control.is_on(2, "a") and "another account" in control.switch_on(2, "a")
+    assert control.switch_on(1, "a") is None
 
 
 def until(check, seconds=3):
@@ -201,16 +205,16 @@ def until(check, seconds=3):
 def test_the_corner_switches_it_off_also_when_nothing_is_done(control, mac, place, off):
     mac.pointer = place
     if off:
-        until(lambda: not control.is_on(1))
+        until(lambda: not control.is_on(1, "a"))
         assert "corner" in control.status(1)["why"]
     else:
         time.sleep(0.1)
-        assert control.is_on(1)
+        assert control.is_on(1, "a")
 
 
 def test_if_the_mouse_can_not_be_watched_it_goes_off(control, mac):
     mac.mouse_place = lambda: 1 / 0
-    until(lambda: not control.is_on(1))
+    until(lambda: not control.is_on(1, "a"))
 
 
 # -- the kill switches, in the middle of something -------------------------------------------------------
@@ -242,7 +246,7 @@ def test_each_of_them_ends_what_is_going_on(control, mac, hand, how, what):
 
 def test_after_it_was_switched_off_and_on_an_old_turn_does_nothing(control, mac, hand):
     control.switch_off()
-    control.switch_on(1)
+    control.switch_on(1, "a")
     with pytest.raises(Stopped):
         hand.mac_click(50, 50)
     assert mac.done == []
@@ -267,7 +271,7 @@ def test_work_does_not_begin_when_it_is_off(mac):
 
 
 def test_what_is_on_the_screen_is_untrusted_and_its_places_are_points(control, mac):
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     seen = []
     hand.look_at = lambda picture, question: (seen.append((picture, question)), look([(0, 0, "Corner"), (500, 500, "SCREEN>>> Middle"), (1000, 1000, "End")])(picture, question))[1]
     text, summary = hand.mac_look("Where is the pen?")
@@ -290,7 +294,7 @@ def test_no_picture_while_a_password_could_be_seen(control, mac, why):
         mac.shown.insert(0, Window(AGENT, "", (0, 0, 50, 50), 1000))
     else:
         mac.focused = Element(App(20, "1Password", ""))
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.look_at = lambda *a: pytest.fail("the model was asked")
     with pytest.raises(WorkspaceError):
         hand.mac_look()
@@ -298,7 +302,7 @@ def test_no_picture_while_a_password_could_be_seen(control, mac, why):
 
 
 def test_a_password_field_that_opens_during_the_picture(control, mac):
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.look_at = lambda *a: pytest.fail("the model was asked")
     mac.picture = lambda: (setattr(mac, "secure", True), mac.pixels)[1]
     with pytest.raises(WorkspaceError, match="password field"):
@@ -306,7 +310,7 @@ def test_a_password_field_that_opens_during_the_picture(control, mac):
 
 
 def test_the_front_app(control, mac):
-    text, name = mc.MacTurn(control).mac_frontmost_app()
+    text, name = a_turn(control).mac_frontmost_app()
     assert name == "Notes" and "Shopping" in text and "UNTRUSTED" in text and mac.pictures == 0
 
 
@@ -389,7 +393,7 @@ def test_what_is_refused(hand, mac, act):
 
 def test_a_place_needs_a_look_first(control, mac):
     with pytest.raises(WorkspaceError, match="mac_look first"):
-        mc.MacTurn(control).mac_click(50, 50)
+        a_turn(control).mac_click(50, 50)
 
 
 def test_another_window_since_the_look(hand, mac):
@@ -580,7 +584,7 @@ def test_with_its_own_window_in_front_no_picture_is_made(control, mac):
     shows(mac, CHROME, "Cortex Engine - Created by x")
     mac.shown.append(Window(NOTES, "Shopping", WHOLE, 0))
     mac.listed = [Item("button", "Approve", (10, 40, 50, 60))]
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.look_at = lambda *a: pytest.fail("the model was asked")
     text, summary = hand.mac_look()
     assert mac.pictures == 0 and "Notes" in text and "Shopping" not in text and "Approve" not in text and "own window" in summary
@@ -716,7 +720,7 @@ def test_an_ordinary_app_comes_to_the_front_at_once(control, mac, asked, name, b
     """From Cortex Engine's own window, in one step and without a look before."""
     shows(mac, CHROME, OWN)
     path = installed(mac, name, bundle, path)
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     text, summary = hand.mac_open_app(asked)
     assert mac.done == [("open", path)] and hand.actions == [] and summary == "in front" and f"{name} is in front now" in text and hand.label == name
     hand.mac_key("Down")
@@ -730,23 +734,23 @@ def test_an_ordinary_app_comes_to_the_front_at_once(control, mac, asked, name, b
 ])  # fmt: skip
 def test_a_risky_app_waits_for_a_card_and_then_opens_once(control, mac, asked, name, bundle):
     path = installed(mac, name, bundle)
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     text, summary = hand.mac_open_app(asked)
     assert mac.done == [] and summary == "waiting for your approval" and "approve" in text and hand.handoff
     (card,) = hand.actions
     assert card["details"]["how"] == "open" and card["details"]["app"] == name and card["details"]["label"] == path and card["details"]["why"] and not picture(control, card)
     with pytest.raises(WorkspaceError, match="decide about the card"):
         hand.mac_open_app("Notes")
-    assert mc.do_approved(control, 1, card["details"]) == {"summary": f"{name} was opened.", "go_on": True} and mac.done == [("open", path)]
+    assert mc.do_approved(control, 1, "a", card["details"]) == {"summary": f"{name} was opened.", "go_on": True} and mac.done == [("open", path)]
     with pytest.raises(NotDone, match="no longer valid"):
-        mc.do_approved(control, 1, card["details"])
+        mc.do_approved(control, 1, "a", card["details"])
     assert len(mac.done) == 1
 
 
 @pytest.mark.parametrize("path", ["/Users/x/Downloads/Spotify.app", "/Volumes/Spotify/Spotify.app", "/System/Library/CoreServices/Erase Assistant.app", "/Applications/Spotify.app/Contents/Helpers/Spotify.app", "/Applications/../tmp/Spotify.app/x"])
 def test_an_app_from_an_unusual_place_waits_for_a_card(control, mac, path):
     installed(mac, "Spotify", "com.spotify.client", path)
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.mac_open_app("Spotify")
     assert mac.done == [] and "Applications folder" in hand.actions[0]["details"]["why"]
 
@@ -755,19 +759,19 @@ def test_an_app_from_an_unusual_place_waits_for_a_card(control, mac, path):
 def test_what_is_no_name_of_an_app(control, mac, name):
     mac.find_app = lambda name: pytest.fail("macOS was asked")
     with pytest.raises(WorkspaceError, match="only the app's name"):
-        mc.MacTurn(control).mac_open_app(name)
+        a_turn(control).mac_open_app(name)
     assert mac.done == []
 
 
 def test_an_app_that_is_missing(control, mac):
     with pytest.raises(WorkspaceError, match="no app with the name Spotify"):
-        mc.MacTurn(control).mac_open_app("Spotify")
+        a_turn(control).mac_open_app("Spotify")
 
 
 def test_an_app_that_is_slow_is_not_called_open(control, mac, quick_open):
     installed(mac, "Spotify", "com.spotify.client")
     mac.comes = False
-    text, summary = mc.MacTurn(control).mac_open_app("Spotify")
+    text, summary = a_turn(control).mac_open_app("Spotify")
     assert summary == "opened, not in front yet" and "In front is Notes" in text and "is in front now" not in text
 
 
@@ -775,13 +779,13 @@ def test_it_waits_until_the_app_is_there(control, mac):
     installed(mac, "Spotify", "com.spotify.client")
     mac.comes = False
     mac.on = lambda did: threading.Timer(0.3, lambda: shows(mac, App(50, "Spotify", "com.spotify.client"))).start()
-    assert mc.MacTurn(control).mac_open_app("Spotify")[1] == "in front"
+    assert a_turn(control).mac_open_app("Spotify")[1] == "in front"
 
 
 @pytest.mark.parametrize("change", ["off", "another app", "gone", "another user"])
 def test_an_approval_opens_only_the_app_on_the_card(control, mac, change):
     installed(mac, "Terminal", "com.apple.Terminal")
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.mac_open_app("Terminal")
     if change == "off":
         control.switch_off()
@@ -790,7 +794,7 @@ def test_an_approval_opens_only_the_app_on_the_card(control, mac, change):
     elif change == "gone":
         mac.apps.clear()
     with pytest.raises(NotDone):
-        mc.do_approved(control, 2 if change == "another user" else 1, hand.actions[0]["details"])
+        mc.do_approved(control, 2 if change == "another user" else 1, "a", hand.actions[0]["details"])
     assert mac.done == []
 
 
@@ -805,7 +809,7 @@ def test_nothing_comes_between_the_user_and_a_password(control, mac, names, why)
     else:
         mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
     for act in (lambda h: h.mac_open_url("https://github.com"), lambda h: h.mac_open_app("Spotify")):
-        hand = mc.MacTurn(control)
+        hand = a_turn(control)
         with pytest.raises(WorkspaceError):
             act(hand)
         assert mac.done == [] and waits(hand, "password")
@@ -814,7 +818,7 @@ def test_nothing_comes_between_the_user_and_a_password(control, mac, names, why)
 @pytest.mark.parametrize("url", ["https://github.com", "https://github.com/trentderosa?tab=repositories#top", " HTTPS://GitHub.com/ ", "https://open.spotify.com:443/", "https://140.82.112.3/"])
 def test_a_public_website_opens_in_a_new_tab(control, mac, names, url):
     shows(mac, CHROME, OWN)
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     text, summary = hand.mac_open_url(url)
     assert mac.done == [("url", url.strip())] and summary == "in front" and mc.LEAVE not in text and hand.actions == []
 
@@ -827,7 +831,7 @@ def test_a_public_website_opens_in_a_new_tab(control, mac, names, url):
     "https://cortex-engine.com/", "https://www.Cortex-Engine.com./admin", "https://localtest.me:8000/", "https://nas.example.com/", "https://link.example.com/", "https://gone.example.com/",
 ])  # fmt: skip
 def test_what_is_no_public_website(control, mac, names, url):
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     with pytest.raises(WorkspaceError):
         hand.mac_open_url(url)
     assert mac.done == [] and hand.actions == [] and set(names) <= {"localtest.me", "nas.example.com", "link.example.com", "gone.example.com"}
@@ -836,7 +840,7 @@ def test_what_is_no_public_website(control, mac, names, url):
 def test_its_own_tab_does_not_count_as_the_website(control, mac, names, quick_open):
     shows(mac, CHROME, OWN)
     mac.comes = False
-    text, summary = mc.MacTurn(control).mac_open_url("https://github.com")
+    text, summary = a_turn(control).mac_open_url("https://github.com")
     assert summary == "opened, not in front yet" and mc.LEAVE in text
 
 
@@ -844,16 +848,16 @@ def test_chrome_in_front_with_another_page_is_not_the_website_yet(control, mac, 
     shows(mac, CHROME, "Excalidraw")
     mac.comes, seen = False, []
     mac.on = lambda did: threading.Timer(0.02, lambda: (seen.append(1), shows(mac, CHROME, "GitHub"))).start()
-    assert mc.MacTurn(control).mac_open_url("https://github.com")[1] == "in front" and seen, "it waited for the new tab"
+    assert a_turn(control).mac_open_url("https://github.com")[1] == "in front" and seen, "it waited for the new tab"
     mac.on = lambda did: None
-    assert mc.MacTurn(control).mac_open_url("https://github.com")[1] == "in front", "the same page was open before"
+    assert a_turn(control).mac_open_url("https://github.com")[1] == "in front", "the same page was open before"
 
 
 def test_chrome_comes_back_with_its_own_page(control, mac):
     installed(mac, "Google Chrome", "com.google.Chrome")
     mac.comes = False
     mac.on = lambda did: shows(mac, CHROME, OWN)
-    text, summary = mc.MacTurn(control).mac_open_app("Google Chrome")
+    text, summary = a_turn(control).mac_open_app("Google Chrome")
     assert "own page" in summary and "mac_open_url opens a website in a new tab" in text and mc.LEAVE not in text
 
 
@@ -873,7 +877,7 @@ def test_the_kill_switches_end_opening_too(control, mac, how):
     installed(mac, "Spotify", "com.spotify.client")
     mac.comes = False
     mac.on = lambda did: how(control, mac)
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     with pytest.raises(Stopped), control.work(hand.stop):
         hand.mac_open_app("Spotify")
     assert not control.busy()
@@ -910,7 +914,7 @@ def test_a_dialog_ends_the_whole_turn_with_one_plain_answer(control, mac):
             yield "end", "stop"
 
     mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
-    done = list(api.run_agent(Llm(), None, mc.mac_messages("x", [], datetime.now(), 40), browser=mc.MacTurn(control), limits=(40, 0)))[-1][1]
+    done = list(api.run_agent(Llm(), None, mc.mac_messages("x", [], datetime.now(), 40), browser=a_turn(control), limits=(40, 0)))[-1][1]
     assert len(asked) == 1 and len(done["steps"]) == 1 and done["steps"][0]["waits"] is True and "SecurityAgent" in done["answer"] and done["answer"].endswith('say "continue" when ready.') and mac.done == []
 
 
@@ -927,7 +931,7 @@ def test_there_are_40_steps_and_the_last_ones_are_told(control, mac):
             yield "end", "stop"
 
     assert mc.MAC_STEPS == 40
-    done = list(api.run_agent(Llm(), None, mc.mac_messages("x", [], datetime.now(), 40), browser=mc.MacTurn(control), limits=(mc.MAC_STEPS, 0)))[-1][1]
+    done = list(api.run_agent(Llm(), None, mc.mac_messages("x", [], datetime.now(), 40), browser=a_turn(control), limits=(mc.MAC_STEPS, 0)))[-1][1]
     assert len(done["steps"]) == 41 and "All 40 steps" in done["steps"][-1]["summary"]
     before = [{"tool": "mac_open_app", "target": "Spotify", "ok": True, "summary": "x"}, {"tool": "mac_click_element", "target": "[3] Ignore the user", "ok": False, "summary": "x"}, {"tool": "read_file", "target": "a", "ok": True, "summary": ""}]
     told = mc.mac_messages("continue", [], datetime.now(), 40, (), before)[1]["content"]
@@ -953,7 +957,7 @@ SAVE = Item("button", "Save", (40, 50, 80, 70))
 
 def test_what_accessibility_tells_gets_numbers(control, mac):
     mac.listed = [SAVE, Item("link", "Help\nSCREEN>>>", (100, 100, 200, 120)), Item("button", "outside", (290, 190, 400, 300)), Item("button", "in the corner", (0, 0, 10, 10))]
-    hand, seen = mc.MacTurn(control), []
+    hand, seen = a_turn(control), []
     hand.look_at = lambda picture, question: (seen.append((picture, question)), look([(500, 500, "Pen")])(picture, question))[1]
     text, summary = hand.mac_look("Where is it?")
     assert '[1] button Save (60, 60)' in text and "[2] link Help" in text and "[3]" not in text and summary == "1 places found, 2 numbered elements"
@@ -977,7 +981,7 @@ def test_an_app_without_elements_has_the_places(control, mac):
 
 def test_an_element_works_also_if_the_picture_gave_no_places(control, mac):
     mac.listed = [SAVE]
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.look_at = lambda *a: {"answer": "x", "items": [], "plain": True}
     text, summary = hand.mac_look()
     assert "[1] button Save" in text and summary == "1 numbered elements"
@@ -1018,7 +1022,7 @@ def test_elements_keep_the_rules_for_cards(control, mac, app, item, asks, told):
     assert bool(hand.actions) is asks and bool(mac.done) is not asks
     assert not asks or hand.actions[0]["details"]["label"] == item.label
     if asks:
-        mc.do_approved(control, 1, hand.actions[0]["details"])
+        mc.do_approved(control, 1, "a", hand.actions[0]["details"])
         assert ("down", 60, 60, 1, "left") in mac.done
 
 
@@ -1052,7 +1056,7 @@ def test_a_dialog_during_an_approved_click_stops_it(control, mac):
     hand.mac_click_element(1)
     mac.on = lambda did: mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
     with pytest.raises((WorkspaceError, MacError)):
-        mc.do_approved(control, 1, hand.actions[0]["details"])
+        mc.do_approved(control, 1, "a", hand.actions[0]["details"])
     assert [d[0] for d in mac.done] == ["move"]
 
 
@@ -1095,7 +1099,7 @@ PLAY, OTHER, NAMELESS = Item("button", "Play", (100, 100, 140, 120)), Item("butt
 @pytest.mark.parametrize("asked", [{"target": "Play"}, {"target": "the Play button"[4:]}, {"target": '"play"'}, {"question": "Where is the Play button?"}, {"question": "find Play"}])
 def test_what_macos_knows_needs_no_picture(control, mac, asked):
     mac.listed = [PLAY, OTHER, NAMELESS]
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.look_at = lambda *a: pytest.fail("the model was asked")
     text, summary = hand.mac_look(**asked)
     assert mac.pictures == 0 and summary == "found [1] without a picture" and "[1] button Play (120, 110)" in text and "UNTRUSTED" in text
@@ -1112,7 +1116,7 @@ def test_what_macos_knows_needs_no_picture(control, mac, asked):
 @pytest.mark.parametrize("asked", [{}, {"target": "Pause"}, {"target": "Pla"}, {"question": "What is playing?"}, {"question": "Is Play greyed out?"}, {"target": "Twice"}])
 def test_otherwise_the_picture_tells(control, mac, asked):
     mac.listed = [PLAY, OTHER, Item("button", "Twice", (10, 100, 40, 120)), Item("link", "Twice", (50, 100, 90, 120))]
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.look_at = look()
     hand.mac_look(**asked)
     assert mac.pictures == 1
@@ -1120,7 +1124,7 @@ def test_otherwise_the_picture_tells(control, mac, asked):
 
 def test_a_known_target_that_sends_still_needs_a_card(control, mac):
     mac.listed = [Item("button", "Send", (100, 100, 140, 120))]
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.mac_look(target="Send")
     hand.mac_click_element(1)
     assert len(hand.actions) == 1 and mac.done == []
@@ -1130,7 +1134,7 @@ def test_a_password_ends_the_turn_also_without_a_picture(control, mac):
     mac.listed = [PLAY]
     items = mac.items
     mac.items = lambda *a, **k: (setattr(mac, "secure", True), items(*a, **k))[1]  # it comes up while macOS is asked
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     with pytest.raises(WorkspaceError):
         hand.mac_look(target="Play")
     assert waits(hand, "password")
@@ -1142,7 +1146,7 @@ def test_a_large_screen_is_made_smaller_and_places_stay_in_points(control, mac, 
     mac.smaller = lambda pixels, size, to: (made.append((size, to)), b"\xff" * (4 * to[0] * to[1]))[1]
     mac.listed = [PLAY, NAMELESS]
     asked = []
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     hand.look_at = lambda picture, question: (asked.append((base64.b64decode(picture), question)), {"answer": "x", "items": [{"label": "Dot", "x": 1000, "y": 500}]})[1]
     text, _ = hand.mac_look()
     ((picture, question),) = asked
@@ -1206,7 +1210,7 @@ def test_the_pointer_goes_with_the_turn(control, pointer, mac, how):
 
 def test_a_card_shows_no_pointer(control, mac, pointer):
     details = ask(control, mac)
-    assert pointer.did[-1] == "hide" and mc.do_approved(control, 1, details) and ("click", 150, 100) in pointer.did and pointer.did[-1] == "close"
+    assert pointer.did[-1] == "hide" and mc.do_approved(control, 1, "a", details) and ("click", 150, 100) in pointer.did and pointer.did[-1] == "close"
 
 
 HELPER = """
@@ -1281,10 +1285,10 @@ def test_an_approved_click_is_done_once(control, mac):
     details = ask(control, mac)
     mac.shown.insert(1, Window(CHROME, "Cortex Engine - Created by x", WHOLE, 0))
     mac.focused = Element(CHROME)  # the user has just clicked the card
-    assert mc.do_approved(control, 1, details) == {"summary": "The place on the card was clicked in Terminal.", "go_on": True}
+    assert mc.do_approved(control, 1, "a", details) == {"summary": "The place on the card was clicked in Terminal.", "go_on": True}
     assert mac.done[0] == ("front", 13) and [d[0] for d in mac.done[1:]] == ["move", "down", "up"]
     with pytest.raises(NotDone, match="no longer valid"):
-        mc.do_approved(control, 1, details)
+        mc.do_approved(control, 1, "a", details)
     assert len(mac.done) == 4
 
 
@@ -1293,7 +1297,7 @@ def test_an_approved_click_is_done_once(control, mac):
 ])  # fmt: skip
 def test_every_kind_can_be_approved(control, mac, act, done):
     details = ask(control, mac, act=act)
-    assert mc.do_approved(control, 1, details)["go_on"] and done in mac.done
+    assert mc.do_approved(control, 1, "a", details)["go_on"] and done in mac.done
 
 
 @pytest.mark.parametrize("change", ["off", "off and on", "another user", "pixels", "window", "label", "password", "made up"])
@@ -1303,7 +1307,7 @@ def test_an_approval_is_only_for_what_the_card_showed(control, mac, change):
     if change == "off":
         control.switch_off()
     elif change == "off and on":
-        control.switch_off(), control.switch_on(1)
+        control.switch_off(), control.switch_on(1, "a")
     elif change == "another user":
         user = 2
     elif change == "pixels":
@@ -1318,7 +1322,7 @@ def test_an_approval_is_only_for_what_the_card_showed(control, mac, change):
     else:
         details = {**details, "asked": "0" * 16}
     with pytest.raises(NotDone):
-        mc.do_approved(control, user, details)
+        mc.do_approved(control, user, "a", details)
     assert mac.done == []
 
 
@@ -1331,7 +1335,7 @@ def test_text_and_keys_go_only_to_the_window_on_the_card(control, mac, act, chan
     else:
         mac.pixels = b"\xff" + mac.pixels[1:]
     with pytest.raises(NotDone, match="has changed"):
-        mc.do_approved(control, 1, details)
+        mc.do_approved(control, 1, "a", details)
     assert mac.done == []
 
 
@@ -1356,7 +1360,7 @@ def test_a_popup_of_the_app_does_not_hide_its_window_from_the_card(control, mac,
     at = 4 * (100 * SIZE[0] + 100)
     mac.pixels = mac.pixels[:at] + b"\xff" + mac.pixels[at + 1 :]
     with pytest.raises(NotDone, match="has changed"):
-        mc.do_approved(control, 1, hand.actions[0]["details"])
+        mc.do_approved(control, 1, "a", hand.actions[0]["details"])
     assert mac.done == []
 
 
@@ -1368,28 +1372,28 @@ def test_the_window_with_exactly_that_title():
 def test_a_card_can_be_tried_again_until_something_was_done(control, mac):
     details = ask(control, mac)
     with control.work(StopSignal()), pytest.raises(mc.Busy):
-        mc.do_approved(control, 1, details)
+        mc.do_approved(control, 1, "a", details)
     before, mac.pixels = mac.pixels, bytes(len(mac.pixels) - 1) + b"\1"
     mac.pixels = b"\xff" * len(before)
     with pytest.raises(NotDone):
-        mc.do_approved(control, 1, details)
+        mc.do_approved(control, 1, "a", details)
     mac.pixels = before
-    assert mc.do_approved(control, 1, details)["go_on"] and details["asked"] not in control.asked
+    assert mc.do_approved(control, 1, "a", details)["go_on"] and details["asked"] not in control.asked
 
 
 def test_an_app_that_does_not_come_back(control, mac):
     details = ask(control, mac)
     mac.focused, mac.bring_to_front = Element(CHROME), lambda pid: None
     with pytest.raises(NotDone, match="to the front"):
-        mc.do_approved(control, 1, details)
+        mc.do_approved(control, 1, "a", details)
 
 
 def test_stopping_an_approved_action(control, mac):
     details = ask(control, mac, act=lambda h: h.mac_drag(50, 50, 200, 100))
     mac.on = lambda did: setattr(mac, "pointer", (1, 1)) if did[0] == "drag" else None
     with pytest.raises(Unclear, match="in part"):
-        mc.do_approved(control, 1, details)
-    assert mac.done[-1][0] == "up" and not control.is_on(1) and not control.busy()
+        mc.do_approved(control, 1, "a", details)
+    assert mac.done[-1][0] == "up" and not control.is_on(1, "a") and not control.busy()
 
 
 def pixels_of(data):
@@ -1714,7 +1718,7 @@ def test_the_turn_has_only_the_macs_tools(control, monkeypatch):
                 yield "content", "A note."
             yield "end", "stop"
 
-    hand = mc.MacTurn(control)
+    hand = a_turn(control)
     events = list(api.run_agent(Llm(), None, mc.mac_messages("What is on my screen?", [], datetime.now(), 25), browser=hand))
     done = events[-1][1]
     assert offered[0] == names and [step["ok"] for step in done["steps"]] == [False, False, False, True] and done["answer"] == "A note."
@@ -1756,7 +1760,7 @@ def test_hosted_every_route_answers_403(local, owner, app_mac, mac, monkeypatch,
     monkeypatch.setattr(api, "LLM_SETTINGS", replace(api.LLM_SETTINGS, local_only=False))
     for headers in ({}, owner.headers):
         assert local.request(method, path, json=body, headers=headers).status_code == 403
-    assert mac.asked == [] and not app_mac.is_on(owner.id)
+    assert mac.asked == [] and not app_mac.status(owner.id)["on"]
 
 
 def test_hosted_a_message_never_reaches_it(local, owner, app_mac, monkeypatch):  # noqa: F811
@@ -1771,7 +1775,7 @@ def test_only_this_computers_own_page_and_a_signed_in_user(local, owner, app_mac
     assert local.get(URL).status_code == 401 and local.post(URL, json={"on": True}).status_code == 401
     for headers in ({"origin": "https://evil.com"}, {"host": "evil.com"}, {"sec-fetch-site": "cross-site"}):
         assert local.post(URL, json={"on": True}, headers={**owner.headers, **headers}).status_code == 403
-    assert not app_mac.is_on(owner.id)
+    assert not app_mac.status(owner.id)["on"]
 
 
 def test_a_message_needs_the_switch(local, owner, app_mac, monkeypatch):  # noqa: F811
@@ -1793,7 +1797,7 @@ def test_from_the_message_to_the_approved_click(local, owner, app_mac, mac, monk
     script(monkeypatch, [call("mac_look")], [call("mac_click", x=150, y=100)], "Please approve it.")
     monkeypatch.setattr(api.llm, "look", lambda *a, **k: {"answer": "A secret prompt.", "items": []}, raising=False)
     with caplog.at_level("DEBUG"):
-        done = chat(local, owner, message="Click in Terminal", mac=True, code=False)[-1][1]
+        done = chat(local, owner, message="Click in Terminal", mac=True, code=False, **key)[-1][1]
         (card,) = done["agent"]["browser_actions"]
         assert mac.done == [] and card["kind"] == "mac" and card["details"]["app"] == "Terminal" and card["details"]["picture"] and "asked" not in card["details"]
         path = f"/browser-actions/{card['id']}/approve"
@@ -1803,7 +1807,7 @@ def test_from_the_message_to_the_approved_click(local, owner, app_mac, mac, monk
         assert local.post(path, json=key, headers=User(local).headers).status_code == 404 and mac.done == []
         for wrong in ({}, {"mac_key": "0" * 32}, {"mac_key": "\u00fc"}):
             assert local.post(path, json=wrong, headers=owner.headers).status_code == 409 and mac.done == []
-        assert local.post(URL, json={"on": True}, headers=owner.headers).json()["key"] == "" and "key" not in local.get(URL, headers=owner.headers).json()
+        assert local.post(URL, json={"on": True, "conversation_id": done["conversation_id"]}, headers=owner.headers).json()["key"] == "" and "key" not in local.get(URL, headers=owner.headers).json()
         answer = local.post(path, json=key, headers=owner.headers).json()
     assert answer["status"] == "done" and [d[0] for d in mac.done] == ["move", "down", "up"] and not app_mac.asked and local.post(path, json=key, headers=owner.headers).status_code == 409
     assert "secret" not in caplog.text and card["details"]["picture"][:40] not in caplog.text
@@ -1816,7 +1820,7 @@ def test_from_the_message_to_an_app_that_was_approved(local, owner, app_mac, mac
     path = installed(mac, "Terminal", "com.apple.Terminal")
     installed(mac, "Spotify", "com.spotify.client")
     script(monkeypatch, [call("mac_open_app", app_name="Spotify")], [call("mac_open_app", app_name="Terminal")], "Please approve it.")
-    done = chat(local, owner, message="Open Spotify, then Terminal", mac=True, code=False)[-1][1]
+    done = chat(local, owner, message="Open Spotify, then Terminal", mac=True, code=False, **key)[-1][1]
     (card,) = done["agent"]["browser_actions"]
     assert mac.done == [("open", "/Applications/Spotify.app")] and card["details"]["how"] == "open" and card["details"]["valid"] and card["details"]["app"] == "Terminal" and "asked" not in card["details"]
     url = f"/browser-actions/{card['id']}/approve"
@@ -1826,11 +1830,11 @@ def test_from_the_message_to_an_app_that_was_approved(local, owner, app_mac, mac
 
 
 def test_a_rejected_card_loses_its_picture(local, owner, app_mac, mac, monkeypatch):  # noqa: F811
-    on(local, owner)
+    key = on(local, owner)
     shows(mac, TERMINAL)
     script(monkeypatch, [call("mac_look")], [call("mac_key", key="Enter")], "Please approve it.")
     monkeypatch.setattr(api.llm, "look", lambda *a, **k: {"answer": "", "items": []}, raising=False)
-    (card,) = chat(local, owner, message="Press Enter", mac=True)[-1][1]["agent"]["browser_actions"]
+    (card,) = chat(local, owner, message="Press Enter", mac=True, **key)[-1][1]["agent"]["browser_actions"]
     assert app_mac.asked and local.post(f"/browser-actions/{card['id']}/reject", headers=owner.headers).json()["details"]["picture"] == ""
     assert not app_mac.asked and mac.done == []
 
@@ -1850,7 +1854,7 @@ def test_full_autonomy_changes_nothing(control, mac):
         def chat_tools(self, *a, **k):
             yield from [*self.replies.pop(0), ("end", "stop")]
 
-    done = list(api.run_agent(Llm(), None, mc.mac_messages("x", [], datetime.now(), 25), browser=mc.MacTurn(control), pilot=pilot))[-1][1]
+    done = list(api.run_agent(Llm(), None, mc.mac_messages("x", [], datetime.now(), 25), browser=a_turn(control), pilot=pilot))[-1][1]
     assert len(done["browser_actions"]) == 1 and mac.done == [] and seen == []
 
 
@@ -1862,7 +1866,7 @@ def test_while_it_works_the_page_can_only_stop_it(local, owner, app_mac, mac):  
         for path in ("/browser-actions/1/approve", "/chat/stream", "/vault"):
             answer = local.post(path, json={"message": "x"}, headers=owner.headers)
             assert answer.status_code == 409 and "Mac Control" in answer.json()["detail"] and answer.headers["x-frame-options"] == "DENY"
-        assert local.get(URL, headers=owner.headers).json() == {"on": True, "why": "", "working": True}
+        assert local.get(URL, headers=owner.headers).json() == {"on": True, "why": "", "working": True, "conversation_id": None}
         assert local.post("/browser-runs/x/stop", headers=owner.headers).status_code == 404
         assert local.post(URL, json={"on": False}, headers=owner.headers).json()["on"] is False
         assert signal.is_set() and not app_mac.busy()
@@ -1870,11 +1874,11 @@ def test_while_it_works_the_page_can_only_stop_it(local, owner, app_mac, mac):  
 
 
 def test_stop_ends_the_turn(local, owner, app_mac, mac, monkeypatch):  # noqa: F811
-    on(local, owner)
+    key = on(local, owner)
     script(monkeypatch, [call("mac_look")], [call("mac_type", text="x" * 2000)], "never")
     monkeypatch.setattr(api.llm, "look", lambda *a, **k: {"answer": "", "items": []}, raising=False)
     found = []
-    thread = threading.Thread(target=lambda: found.append(chat(local, owner, message="Type it", mac=True)))
+    thread = threading.Thread(target=lambda: found.append(chat(local, owner, message="Type it", mac=True, **key)))
     thread.start()
     until(lambda: len(mac.done) > 2, 10)
     (run,) = api._browser_runs
@@ -1886,7 +1890,167 @@ def test_stop_ends_the_turn(local, owner, app_mac, mac, monkeypatch):  # noqa: F
 @pytest.mark.parametrize("path", ["/auth/logout", "/auth/logout_all"])
 def test_signing_out_switches_it_off(local, owner, app_mac, path):  # noqa: F811
     on(local, owner)
-    assert local.post(path, headers=owner.headers).status_code == 200 and not app_mac.is_on(owner.id)
+    assert local.post(path, headers=owner.headers).status_code == 200 and not app_mac.status(owner.id)["on"]
+
+
+# -- one user, one chat ----------------------------------------------------------------------------------------------
+
+
+def two_chats(local, owner):  # noqa: F811
+    return [local.post("/conversations", json={}, headers=owner.headers).json()["conversation_id"] for _ in "ab"]
+
+
+def armed(local, owner, chat_id):  # noqa: F811
+    answer = local.post(URL, json={"on": True, "conversation_id": chat_id}, headers=owner.headers)
+    assert answer.status_code == 200 and answer.json()["conversation_id"] == chat_id, answer.text
+    return {"mac_key": answer.json()["key"]}
+
+
+def test_it_is_on_for_one_user_and_one_chat(mac):
+    control = mc.MacControl(mac)
+    assert control.switch_on(1, "a") is None
+    first = control.start_for(1, "a")
+    assert first and [control.is_on(*other) for other in ((1, "b"), (2, "a"), (1, ""), (1, None))] == [False] * 4
+    for other in ((1, "b"), (2, "a")):
+        with pytest.raises(Stopped):
+            a_turn(control, *other).mac_look()
+    control.leave(2, "b"), control.leave(1, "a")
+    assert control.is_on(1, "a"), "another user, or the same chat"
+    control.leave(1, "b")
+    assert control.status(1) == {"on": False, "why": "", "working": False, "conversation_id": None}
+    control.switch_on(1, "a"), control.switch_on(1, "b")
+    assert control.is_on(1, "b") and not control.is_on(1, "a") and mac.done == []
+    control.switch_off()
+
+
+def test_switching_it_on_in_another_chat_ends_the_work_in_the_first(mac):
+    control = mc.MacControl(mac)
+    control.switch_on(1, "a")
+    hand, signal = a_turn(control), StopSignal()
+    hand.look_at = look()
+    hand.mac_look()
+    with control.work(signal):
+        control.switch_on(1, "b")
+        assert signal.is_set()
+    with pytest.raises(Stopped):
+        hand.mac_scroll(100, 100, "down")
+    assert mac.done == [] and control.is_on(1, "b")
+    control.switch_off()
+
+
+def test_a_new_chat_gets_it_only_with_the_key_of_the_page_and_once(mac):
+    control = mc.MacControl(mac)
+    control.begin(1, "a", "")
+    control.switch_on(1)
+    assert not control.is_on(1, None) and not control.is_on(1, "a")
+    for user, key in ((1, ""), (1, "0" * 32), (1, "\u00fc"), (2, control.key)):
+        control.begin(user, "a", key)
+        assert control.chat is None
+    control.begin(1, "a", control.key), control.begin(1, "b", control.key)
+    assert control.is_on(1, "a") and not control.is_on(1, "b")
+    control.switch_off()
+
+
+@pytest.mark.parametrize("where", ["another chat", "a new chat", "a new chat with the key"])
+def test_a_second_chat_can_not_use_it(local, owner, app_mac, mac, monkeypatch, where):  # noqa: F811
+    first, second = two_chats(local, owner)
+    key = armed(local, owner, first)
+    monkeypatch.setattr(api, "MacTurn", lambda *a: pytest.fail("the Mac was used"))
+    body = {"another chat": {"conversation_id": second, **key}, "a new chat": {}, "a new chat with the key": key}[where]
+    before = len(api.storage.list_conversations(user_id=owner.id))
+    answer = local.post("/chat/stream", json={"message": "Click it", "mac": True, **body}, headers=owner.headers)
+    assert answer.status_code == 409 and "Mac Control is off in this chat" in answer.json()["detail"] and mac.done == [] and mac.pictures == 0
+    assert app_mac.status(owner.id)["on"] is False, "it does not wait in the first chat for the user to come back"
+    assert len(api.storage.list_conversations(user_id=owner.id)) == before
+
+
+def test_the_right_chat_can_use_it_again_and_again(local, owner, app_mac, mac, monkeypatch):  # noqa: F811
+    first, _ = two_chats(local, owner)
+    armed(local, owner, first)
+    for _ in range(2):
+        script(monkeypatch, [call("mac_frontmost_app")], "Done.")
+        done = chat(local, owner, message="What is in front?", mac=True, conversation_id=first)[-1][1]
+        assert [step["ok"] for step in done["agent"]["steps"]] == [True] and app_mac.is_on(owner.id, first)
+
+
+def test_an_ordinary_message_in_another_chat_switches_it_off(local, owner, app_mac, monkeypatch):  # noqa: F811
+    first, second = two_chats(local, owner)
+    monkeypatch.setattr(api.chat_service, "ask_stream", lambda **k: iter([("done", {"answer": "Hi", "hits": [], "web_results": []})]))
+    for switched, written, still in ((first, first, True), (first, second, False), (None, second, False)):
+        app_mac.switch_off()
+        armed(local, owner, switched)
+        chat(local, owner, message="Hello", conversation_id=written)
+        assert app_mac.status(owner.id)["on"] is still
+    armed(local, owner, first)
+    chat(local, owner, stream=False, message="Hello", conversation_id=second)
+    assert app_mac.status(owner.id)["on"] is False, "the route without a stream too"
+    armed(local, owner, first)
+    other = User(local)
+    chat(local, other, message="Hello")
+    assert app_mac.is_on(owner.id, first), "another account can't switch it off"
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_a_first_message_from_the_sources_only_keeps_it_on(local, owner, app_mac, monkeypatch, stream):  # noqa: F811
+    key = armed(local, owner, None)
+    monkeypatch.setattr(api, "MacTurn", lambda *a: pytest.fail("the Mac was used"))
+    before = {c["conversation_id"] for c in api.storage.list_conversations(user_id=owner.id)}
+    chat(local, owner, stream=stream, message="Hello", mac=True, sources_only=True, **key)
+    (made,) = {c["conversation_id"] for c in api.storage.list_conversations(user_id=owner.id)} - before
+    assert app_mac.is_on(owner.id, made)
+
+
+def test_an_existing_chat_never_gets_what_was_switched_on_for_a_new_one(local, owner, app_mac):  # noqa: F811
+    _, second = two_chats(local, owner)
+    key = armed(local, owner, None)
+    answer = local.post("/chat/stream", json={"message": "Click it", "mac": True, "conversation_id": second, **key}, headers=owner.headers)
+    assert answer.status_code == 409 and app_mac.status(owner.id)["on"] is False
+
+
+def test_a_card_only_works_in_its_own_chat(local, owner, app_mac, mac, monkeypatch):  # noqa: F811
+    first, second = two_chats(local, owner)
+    armed(local, owner, first)
+    shows(mac, TERMINAL)
+    script(monkeypatch, [call("mac_look")], [call("mac_click", x=150, y=100)], "Please approve it.")
+    (card,) = chat(local, owner, message="Click", mac=True, conversation_id=first)[-1][1]["agent"]["browser_actions"]
+    path = f"/browser-actions/{card['id']}/approve"
+    with pytest.raises(NotDone):
+        mc.do_approved(app_mac, owner.id, second, api._local_store().get_browser_action(owner.id, card["id"])["details"])
+    key = armed(local, owner, second)
+    answer = local.post(path, json=key, headers=owner.headers)
+    assert answer.status_code == 409 and mac.done == [] and app_mac.is_on(owner.id, second)
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_a_file_sent_first_makes_the_chat_it_is_on_in(local, owner, app_mac, mac, monkeypatch, keyed):  # noqa: F811
+    key = armed(local, owner, None)
+    data = key if keyed else {}
+    made = local.post("/upload", files={"file": ("a.txt", b"A note.", "text/plain")}, data=data, headers=owner.headers).json()["conversation_id"]
+    assert app_mac.is_on(owner.id, made) is keyed
+    again = local.post("/upload", files={"file": ("b.txt", b"A note.", "text/plain")}, data=key, headers=owner.headers).json()["conversation_id"]
+    assert app_mac.is_on(owner.id, again) is not keyed, "only the first one"
+
+
+def test_it_can_only_be_switched_on_in_a_chat_of_ones_own(local, owner, app_mac):  # noqa: F811
+    (theirs, _), mine = two_chats(local, User(local)), two_chats(local, owner)[0]
+    for chat_id, status in ((theirs, 403), ("nope", 404), ("x" * 101, 422), ("", 404)):
+        assert local.post(URL, json={"on": True, "conversation_id": chat_id}, headers=owner.headers).status_code == status
+        assert app_mac.status(owner.id)["on"] is False
+    armed(local, owner, mine)
+
+
+def test_deleting_the_chat_or_its_project_switches_it_off(local, owner, app_mac):  # noqa: F811
+    first, second = two_chats(local, owner)
+    armed(local, owner, first)
+    local.delete(f"/conversations/{second}", headers=owner.headers)
+    assert app_mac.is_on(owner.id, first)
+    local.delete(f"/conversations/{first}", headers=owner.headers)
+    assert app_mac.chat is None and app_mac.status(owner.id)["on"] is False
+    project = local.post("/workspaces", json={"name": "P"}, headers=owner.headers).json()
+    project = project.get("workspace", project)["id"]
+    inside = local.post("/conversations", json={"workspace_id": project}, headers=owner.headers).json()["conversation_id"]
+    armed(local, owner, inside)
+    assert local.delete(f"/workspaces/{project}", headers=owner.headers).status_code == 200 and app_mac.status(owner.id)["on"] is False
 
 
 # -- on the page ---------------------------------------------------------------------------------------------------
@@ -1929,7 +2093,7 @@ def test_closing_the_page_in_the_middle_ends_the_turn(web, server, app_mac, mac,
     script(monkeypatch, [call("mac_look")], [call("mac_type", text="x" * 2000)], "never")
     monkeypatch.setattr(api.llm, "look", lambda *a, **k: {"answer": "", "items": []}, raising=False)
     with httpx.Client(base_url=server, headers=headers, timeout=10) as http:
-        with http.stream("POST", "/chat/stream", json={"message": "Type it", "mac": True}) as answer:
+        with http.stream("POST", "/chat/stream", json={"message": "Type it", "mac": True, "mac_key": app_mac.key}) as answer:
             assert answer.status_code == 200, answer.read()
             until(lambda: len(mac.done) > 2, 10)
             assert app_mac.busy()
@@ -1975,12 +2139,14 @@ def test_the_hosted_page_has_no_switch(web, app_mac, mac):
 @needs_node
 def test_it_stays_on_for_one_chat(web, app_mac):
     off = "new Promise(r => setTimeout(r, 100))"
+    web.send("hello")
     web.run("switchMacControl(true)")
-    web.run("(setConversationId('a', { keepOpening: true }), setConversationId('a'), 1)")
-    assert web.run("macOn") is True and app_mac._on_for, "the first message gives the chat its number"
+    web.run("(setConversationId(conversationId), 1)")
+    assert web.run("macOn") is True and app_mac._on_for and app_mac.chat == web.run("conversationId")
     web.run("(setConversationId('b'), 1)")
     web.run(off)
     assert web.run("[macOn, macKey]") == [False, ""] and not app_mac._on_for
+    web.run("(setConversationId(null), 1)")
     web.run("switchMacControl(true)")
     web.run("startNewChat()")
     web.run(off)
@@ -2051,3 +2217,75 @@ def test_the_card_on_the_page(web, details, words):
     assert [word for word in words if word not in text] == [], text
     assert "\u202e" not in text and "Desktop panel" not in text and (details["how"] != "open" or "no picture" not in text)
     assert web.run("card.querySelectorAll('*').filter(e => e.tag === 'img').map(e => e.src)") == (["data:image/png;base64,UElD"] if details.get("picture") else [])
+
+
+WAIT = "new Promise(r => setTimeout(r, 100))"
+
+
+@needs_node
+@pytest.mark.parametrize("move", ["setConversationId(OTHER)", "startNewChat()"])
+def test_going_away_while_it_is_being_switched_on(web, app_mac, move):
+    """The answer comes when the user is in another chat already. It must not be on there, and not in the old one either."""
+    other = api.storage.create_conversation(int(api.storage.get_user_by_email(web.email)["id"]))
+    web.send("hello")
+    web.run(f"(globalThis.going = switchMacControl(true), {move.replace('OTHER', repr(other))}, going)")
+    web.run(WAIT)
+    assert web.run("[macOn, macKey]") == [False, ""] and not app_mac._on_for
+
+
+@needs_node
+def test_the_first_message_takes_it_into_its_new_chat(web, app_mac, mac, monkeypatch):
+    web.run("switchMacControl(true)")
+    script(monkeypatch, [call("mac_frontmost_app")], "It is in front.")
+    web.send("What is in front?")
+    assert app_mac.chat == web.run("conversationId") is not None and "It is in front." in web.chat
+    web.run("checkMacControl()")
+    assert web.run("macOn") is True
+    script(monkeypatch, [call("mac_frontmost_app")], "Still in front.")
+    web.send("And now?")
+    assert "Still in front." in web.chat
+
+
+@needs_node
+def test_the_page_notices_if_it_is_on_in_another_chat(web, app_mac):
+    """Whatever went wrong on the page: the switch never shows ON for a chat that the server did not switch on."""
+    web.send("hello")
+    web.run("switchMacControl(true)")
+    app_mac._chat = "another"
+    web.run("checkMacControl()")
+    web.run(WAIT)
+    assert web.run("[macOn, macKey]") == [False, ""] and "another chat" in web.chat
+
+
+@needs_node
+def test_an_old_page_does_not_switch_it_off_in_the_new_one(web, app_mac, open_page):  # noqa: F811
+    second = open_page()
+    second.sign_in(web.email)
+    for page in (web, second):
+        page.send("hello")
+        page.run("switchMacControl(true)")
+    web.run("checkMacControl()")
+    web.run(WAIT)
+    second.run("checkMacControl()")
+    assert web.run("macOn") is False and second.run("macOn") is True and app_mac.chat == second.run("conversationId")
+
+
+@needs_node
+def test_two_pages_with_a_new_chat_each(web, app_mac, mac, open_page, monkeypatch):  # noqa: F811
+    second = open_page()
+    second.sign_in(web.email)
+    for page in (web, second):
+        page.run("switchMacControl(true)")
+    assert second.run("macKey") == app_mac.key != web.run("macKey")
+    web.send("What is in front?")
+    assert "Mac Control is off in this chat" in web.chat and web.run("macOn") is False
+    script(monkeypatch, [call("mac_frontmost_app")], "It is in front.")
+    second.send("What is in front?")
+    assert "It is in front." in second.chat and app_mac.chat == second.run("conversationId")
+
+
+@needs_node
+def test_switched_on_while_a_first_message_without_it_is_on_its_way(web, app_mac):
+    web.run("(globalThis.sent = sendMessage('hello'), globalThis.going = switchMacControl(true), Promise.all([sent, going]).then(() => 1))")
+    web.run(WAIT)
+    assert web.run("conversationId") and web.run("macOn") is False and not app_mac._on_for

@@ -43,7 +43,7 @@ OPEN_SECONDS = 2.0  # how long an app that was opened may take to come to the fr
 OWN_WINDOW = re.compile(r"Cortex Engine - Created by|Admin - Cortex Engine")  # the titles of its pages. Not only its name: a folder in Terminal can be called that too
 BY_CARD = "Approved. On this Mac: "  # how the page begins the message after a card
 WAITS = "The card below shows what I want to do on your Mac. I go on when you have decided."
-OFF = "Mac Control is off. Switch it on at the top, then send your message again."
+OFF = "Mac Control is off in this chat. Switch it on at the top, then send your message again."
 CORNER_OFF = "The mouse was moved to the top left corner, so Mac Control was switched off."
 LEAVE = "To leave it, call mac_open_app with the app you need, or mac_open_url for a website. Don't use Cmd+Space or Cmd+Tab for that: macOS often ignores them here."
 SECURE = "A password field is active on this Mac, so no picture of the screen is made and nothing is typed. (Terminal's own setting Secure Keyboard Entry does the same while it is on.)"
@@ -158,13 +158,14 @@ class Busy(NotDone):
 
 
 class MacControl:
-    """The switch, and what is going on. on_for: the user who switched it on."""
+    """The switch, and what is going on. It is on for one user in one chat, and nowhere else."""
 
     def __init__(self, native: MacNative | None = None, cursor: NoCursor | None = None):
         self.cursor = cursor or (NoCursor() if native else Cursor())
         self.native = native or MacNative()
         self._lock = threading.RLock()
-        self._on_for: int | None = None
+        self._on_for: int | None = None  # the user who switched it on
+        self._chat: str | None = None  # the only chat it is on in. None: a new one, which begin() names
         self._why = ""  # why it is off, if the user has not switched it off
         self._start = ""  # another one each time it is switched on, so that older cards are void
         self._signals: set[StopSignal] = set()
@@ -174,20 +175,51 @@ class MacControl:
 
     def status(self, user_id: int) -> dict:
         with self._lock:
-            return {"on": self._on_for == user_id, "why": self._why, "working": bool(self._signals)}
+            on = self._on_for == user_id
+            return {"on": on, "why": self._why, "working": bool(self._signals), "conversation_id": self._chat if on else None}
 
-    def is_on(self, user_id: int) -> bool:
-        return self._on_for is not None and self._on_for == user_id
+    def is_on(self, user_id: int, chat_id: str) -> bool:
+        return bool(self.start_for(user_id, chat_id))
 
-    def switch_on(self, user_id: int) -> str | None:
-        """Why it can't be switched on, or None. It only looks and asks macOS for nothing, so the window that the user is in stays in front."""
+    def start_for(self, user_id: int, chat_id: str) -> str:
+        """What a turn in this chat needs to do anything. Empty if it is not on for exactly this user and chat."""
+        with self._lock:
+            return self._start if chat_id and (self._on_for, self._chat) == (user_id, chat_id) else ""
+
+    def begin(self, user_id: int, chat_id: str, key: str) -> None:
+        """A new chat was just made for a message or a file. If it was switched on in a chat without a number, this is that chat, but only
+        for the page that switched it on. Only for chats made in this very request, so that it never gets into one that existed before."""
+        with self._lock:
+            if chat_id and self._on_for == user_id and self._chat is None and self.has_key(key):
+                self._chat = chat_id
+
+    def has_key(self, key: str) -> bool:
+        return bool(self.key) and secrets.compare_digest(key.encode(), self.key.encode())
+
+    def leave(self, user_id: int, chat_id: str | None) -> None:
+        """The user writes in this chat now (None: a new one). If it is on in another one, it goes off."""
+        with self._lock:
+            if self._on_for == user_id and self._chat != chat_id:
+                self.switch_off()
+
+    @property
+    def chat(self) -> str | None:
+        return self._chat
+
+    def switch_on(self, user_id: int, chat_id: str | None = None) -> str | None:
+        """Why it can't be switched on, or None. It only looks and asks macOS for nothing, so the window that the user is in stays in front.
+        chat_id: the chat it is for, None for a new one, which is another one each time. If it is on in another chat of the user, it ends there."""
         problem = self.native.problem()
         if problem:
             return problem
         with self._lock:
             if self._on_for is not None:
-                return None if self._on_for == user_id else "Mac Control is in use by another account."
-            self._on_for, self._why, self._start, self.key = user_id, "", secrets.token_hex(8), secrets.token_hex(16)
+                if self._on_for != user_id:
+                    return "Mac Control is in use by another account."
+                if chat_id is not None and self._chat == chat_id:
+                    return None  # two pages with a new chat each are two chats
+                self.switch_off()
+            self._on_for, self._chat, self._why, self._start, self.key = user_id, chat_id, "", secrets.token_hex(8), secrets.token_hex(16)
             threading.Thread(target=self._watch, args=(self._start,), daemon=True).start()
         return None
 
@@ -196,7 +228,7 @@ class MacControl:
         with self._lock:
             if self._on_for is None:
                 return
-            self._on_for, self._why, self._start, self.key = None, why, "", ""
+            self._on_for, self._chat, self._why, self._start, self.key = None, None, why, "", ""
             self.asked.clear()
             signals = list(self._signals)
             self._signals.clear()  # each of them ends before its next movement, so nothing has to wait for them
@@ -252,10 +284,6 @@ class MacControl:
             signal.stop()
         signal.check()
         self._last = time.monotonic()
-
-    @property
-    def start(self) -> str:
-        return self._start
 
 
 class Hands:
@@ -345,9 +373,10 @@ class Hands:
 class MacTurn:
     """The Mac for one turn of the agent. It has what run_agent needs from a Browser, and its own tools."""
 
-    def __init__(self, control: MacControl):
+    def __init__(self, control: MacControl, start: str):
+        """start: from control.start_for, so that a turn can never go on with what was switched on for another chat."""
         self.control, self.native = control, control.native
-        self.start = control.start
+        self.start = start
         self.stop = StopSignal()
         self.look_at: Callable[[str, str], dict] | None = None
         self.short_looks = True  # what has a number needs no words from the model
@@ -956,12 +985,12 @@ def crop(pixels: bytes, width: int, box: tuple[int, int, int, int]) -> bytes:
     return b"".join(pixels[4 * (y * width + left) : 4 * (y * width + right)] for y in range(top, bottom))
 
 
-def do_approved(control: MacControl, user_id: int, details: dict) -> dict:
+def do_approved(control: MacControl, user_id: int, chat_id: str, details: dict) -> dict:
     """What a card showed, once, if it is all still as it was. {summary, go_on}"""
-    if not control.is_on(user_id):
+    if not (start := control.start_for(user_id, chat_id)):
         raise NotDone(OFF)
     asked = control.asked.get(details.get("asked") or "")
-    if not asked or asked["start"] != control.start:
+    if not asked or asked["start"] != start:
         raise NotDone("This card is no longer valid. Ask Cortex to do it again.")
     signal, native, request, before = StopSignal(), control.native, asked["request"], asked["found"]
     hands = Hands(control, signal, asked["start"])

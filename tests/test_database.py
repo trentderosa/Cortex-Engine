@@ -1,6 +1,8 @@
 """The storage layer must behave the same on SQLite and on Postgres. Postgres here is a real server, not a mock."""
+import hashlib
 import inspect
 import re
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -259,6 +261,65 @@ def test_sessions_and_resets_expire_on_both(open_store):
     assert store.get_user_by_token(token) is None
     assert store.touch_session(token) is False
     assert store.reset_password_with_token(reset, PASSWORD) is False
+
+
+def stored_tokens(store):
+    with store._connect() as conn:
+        return [[row[0] for row in conn.execute(f"SELECT token FROM {table} ORDER BY token").fetchall()] for table in ("user_sessions", "password_reset_tokens")]
+
+
+def test_only_hashes_of_tokens_are_stored_on_both(open_store):
+    store = open_store()
+    user = store.create_user("a@example.com", PASSWORD)["id"]
+    token, second = store.create_session(user), store.create_session(user)
+    reset = store.create_password_reset_token("a@example.com")
+    sha = lambda text: hashlib.sha256(text.encode()).hexdigest()  # noqa: E731
+    assert stored_tokens(store) == [sorted([sha(token), sha(second)]), [sha(reset)]]
+    assert store.get_user_by_token(token)["id"] == user and store.touch_session(token)
+    for wrong in ("", "nope", token[:-1], token + "x", token.swapcase(), sha(token), f" {token}", "\x00", "\udcff"):  # what is stored is no key either
+        assert store.get_user_by_token(wrong) is None and store.touch_session(wrong) is False
+        store.delete_session(wrong)
+    assert store.reset_password_with_token(sha(reset), PASSWORD) is False
+    store.delete_session(token)
+    assert store.get_user_by_token(token) is None and store.get_user_by_token(second)["id"] == user
+    assert store.reset_password_with_token(reset, PASSWORD) is True and stored_tokens(store) == [[], []]
+
+
+def test_a_session_lasts_30_days_on_both(open_store):
+    store = open_store()
+    user = store.create_user("a@example.com", PASSWORD)["id"]
+    token = store.create_session(user)
+
+    def expiry():
+        with store._connect() as conn:
+            return str(conn.execute("SELECT expires_at FROM user_sessions").fetchone()[0])
+
+    def age(days):
+        with store._connect() as conn:
+            conn.execute("UPDATE user_sessions SET expires_at = ?", (utc_timestamp(timedelta(days=30 - days)),))
+
+    assert utc_timestamp(timedelta(days=30, minutes=-1)) < expiry() <= utc_timestamp(timedelta(days=30))
+    age(29)
+    assert store.get_user_by_token(token)["id"] == user and store.touch_session(token) and expiry() > utc_timestamp(timedelta(days=29))
+    age(31)
+    assert store.get_user_by_token(token) is None and store.touch_session(token) is False
+
+
+def test_tokens_stored_before_they_were_hashed_are_ended_on_both(open_store):
+    store = open_store()
+    user = store.create_user("a@example.com", PASSWORD)["id"]
+    kept = store.create_session(user)
+    old = secrets.token_urlsafe(48)
+    with store._connect() as conn:
+        for table in ("user_sessions", "password_reset_tokens"):
+            conn.execute(f"INSERT INTO {table} (token, user_id, expires_at) VALUES (?, ?, ?)", (old, user, utc_timestamp(timedelta(days=180))))
+    assert store.get_user_by_token(old) is None, "also before the next start"
+    for _ in range(2):
+        store = open_store()
+        assert stored_tokens(store) == [[hashlib.sha256(kept.encode()).hexdigest()], []]
+        assert store.get_user_by_token(old) is None and store.get_user_by_token(kept)["id"] == user
+        assert store.reset_password_with_token(old, PASSWORD) is False
+    assert store.authenticate_user("a@example.com", PASSWORD)["id"] == user
 
 
 def test_usage_older_than_an_hour_is_not_counted(open_store):

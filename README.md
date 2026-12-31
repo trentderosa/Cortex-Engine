@@ -58,11 +58,11 @@ flowchart TB
 These run with different levels of isolation, and the difference matters.
 
 **Isolated from your Mac**
-- *Command sandboxes* start with `--network none`. They get a copy of the project folder without secrets, and what they write is thrown away. Installing packages is a separate step that has internet access but sees only the package names.
+- *Command sandboxes* start with `--network none`. They get a copy of the project folder that filters out sensitive file paths, such as `.env` and key files, and what they write is thrown away. The filter goes by the path and not the content: a password inside an ordinary source file is copied too. Installing packages is a separate step that has internet access but sees only the package names.
 - *The Linux Desktop* has internet access, because that is its purpose, but mounts no Mac folder and publishes no port. Its browser is set to block addresses of this Mac and the home network.
 
 **On your real Mac**
-- *Mac Control is not a sandbox.* It moves the real mouse and types on the real keyboard. It is off until you switch it on, again for every chat.
+- *Mac Control is not a sandbox.* It moves the real mouse and types on the real keyboard. It is off until you switch it on, again for every chat. The server holds the one account and chat it is on for and refuses every other.
 - In ordinary apps it clicks without asking. Buttons that send, pay or delete, and apps such as Terminal, Mail, Messages and System Settings, need a card.
 - It stops when the cursor is in a password field, when macOS reports secure input, when a password manager is on the screen, and when macOS shows a dialog of its own. It does not recognise a password that is on the screen as ordinary text, for example in a note. The picture of it goes only to the local model.
 - Moving the mouse into the top left corner stops it and Live Voice at once.
@@ -99,7 +99,7 @@ Run the tests. They use a scripted model and a temporary database, and need neit
 
 ## Tests and CI
 
-GitHub Actions runs the whole suite twice on every pull request, once on SQLite and once on Postgres 16. Both have to pass before a merge. As of December 30, 2026, there are **4,176 tests**. On a Mac all of them pass on both databases. In CI, which runs on Linux, **4,163 pass** and 13 are skipped, because they need a Mac's file system or the optional local packages.
+GitHub Actions runs the whole suite twice on every pull request, once on SQLite and once on Postgres 16. Both have to pass before a merge. As of December 30, 2026, there are **4,210 tests**. On a Mac all of them pass on both databases. In CI, which runs on Linux, **4,197 pass** and 13 are skipped, because they need a Mac's file system or the optional local packages.
 
 The privacy rules are tested as well: in local-only mode the HTTP clients are replaced and the tests check that nothing was called. The scripts named `scripts/live_*` check the parts that need a real model, VM, browser or screen, and are run by hand.
 
@@ -115,3 +115,7 @@ The privacy rules are tested as well: in local-only mode the HTTP clients are re
 | `CLAUDE.md`, `Context Handoff/` | Rules and running notes for the AI agents that help build this |
 
 A folder `knowledge/` with `.txt` or `.md` notes is optional. Every chat can use what is in it. On a hosted server, that includes visitors' chats.
+
+## License
+
+[MIT](LICENSE)

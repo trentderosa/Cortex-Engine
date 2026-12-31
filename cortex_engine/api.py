@@ -199,7 +199,7 @@ FREE_INPUTS_PER_HOUR = int(os.getenv("FREE_INPUTS_PER_HOUR", "30"))
 FREE_IMAGES_PER_HOUR = int(os.getenv("FREE_IMAGES_PER_HOUR", "1"))
 PASSWORD_RESET_TOKEN_TTL_MINUTES = int(os.getenv("PASSWORD_RESET_TOKEN_TTL_MINUTES", "30"))
 PASSWORD_RESET_DEV_MODE = (os.getenv("PASSWORD_RESET_DEV_MODE", "false").strip().lower() == "true")
-SESSION_TTL_DAYS = int(os.getenv("SESSION_TTL_DAYS", "180"))
+SESSION_TTL_DAYS = int(os.getenv("SESSION_TTL_DAYS", "30"))
 SESSION_SLIDING_RENEWAL = os.getenv("SESSION_SLIDING_RENEWAL", "true").strip().lower() == "true"
 SESSION_ABSOLUTE_MAX_DAYS = int(os.getenv("SESSION_ABSOLUTE_MAX_DAYS", "365"))
 CREATOR_EMAIL = (os.getenv("CREATOR_EMAIL") or "").strip().lower()
@@ -445,7 +445,8 @@ class ChatRequest(BaseModel):
     user_location_label: str | None = None
     model: str | None = None
     effort: str | None = Field(default=None, max_length=20)  # how much a local model thinks. None: its default
-    mac: bool = False  # Mac Control: this message may use the user's Mac. Only in Local Cortex, and only while it is switched on there
+    mac: bool = False  # Mac Control: this message may use the user's Mac. Only in Local Cortex, and only in the chat it is switched on in
+    mac_key: str = Field(default="", max_length=100)  # for the first message of a new chat: from the page that switched Mac Control on in it
     code: bool = True  # False in the Cortex mode of Local Cortex: an ordinary answer, also in a project with a folder. Means nothing on the hosted service
 
 
@@ -1179,17 +1180,24 @@ def _open_browser(chat_request: ChatRequest, request: Request, user: dict | None
 
 
 def _open_mac(chat_request: ChatRequest, request: Request, user: dict | None, workspace: dict | None, conversation_id: str) -> MacTurn | None:
-    """The user's Mac, if the page asks for it and Mac Control is on. Never in hosted mode, from another page, or in a Sources-Only answer."""
+    """The user's Mac, if the page asks for it and Mac Control is on in this chat. Never in hosted mode, from another page, or in a Sources-Only answer."""
     if not chat_request.mac or not LLM_SETTINGS.local_only or chat_request.sources_only or (workspace and workspace["sources_only"]):
         return None
     try:
-        if not mac_control.is_on(int(_mac_user(request)["id"])):
+        user_id = int(_mac_user(request)["id"])
+        if not (start := mac_control.start_for(user_id, conversation_id)):
             raise HTTPException(status_code=409, detail=MAC_OFF)
     except HTTPException:
         if chat_request.conversation_id is None:
             storage.delete_conversation(conversation_id)  # it was made for this message, which gets no answer
         raise
-    return MacTurn(mac_control)
+    return MacTurn(mac_control, start)
+
+
+def _mac_without_chat() -> None:
+    """After something was deleted: if the chat that Mac Control is on in is gone, it goes off."""
+    if (chat_id := mac_control.chat) and not storage.conversation_exists(chat_id):
+        mac_control.switch_off()
 
 
 def _ask_mac_agent(
@@ -1870,6 +1878,9 @@ def change_password(body: ChangePasswordRequest, request: Request, response: Res
     return {"status": "ok", "detail": "Password changed. Please log in again."}
 
 
+NO_RESET_EMAIL = "Password reset by email is not set up on this instance of Cortex Engine, so no email was sent. Please ask the person who runs it for help."
+
+
 @app.post("/auth/forgot_password")
 def forgot_password(body: ForgotPasswordRequest, request: Request) -> dict:
     if not auth_rate_limiter.allow(_client_key(request)):
@@ -1877,22 +1888,20 @@ def forgot_password(body: ForgotPasswordRequest, request: Request) -> dict:
     email_key = (body.email or "").strip().lower()
     if email_key and not auth_email_rate_limiter.allow(f"forgot:{email_key}"):
         raise HTTPException(status_code=429, detail="Too many attempts for this account/email.")
+    # Cortex Engine can't send email. Without the developer mode there is nothing to offer, whoever asks and whether or not the account exists.
     # The creator's password comes from CREATOR_PASSWORD only; a reset would be a way into the admin pages.
-    token = None if _is_creator_email(body.email) else storage.create_password_reset_token(
+    token = None if not PASSWORD_RESET_DEV_MODE or _is_creator_email(body.email) else storage.create_password_reset_token(
         email=body.email,
         ttl_minutes=PASSWORD_RESET_TOKEN_TTL_MINUTES,
     )
-    if PASSWORD_RESET_DEV_MODE and token:
+    if token:
         return {
             "status": "ok",
             "detail": "Password reset token generated (dev mode).",
             "reset_token": token,
             "expires_in_minutes": PASSWORD_RESET_TOKEN_TTL_MINUTES,
         }
-    return {
-        "status": "ok",
-        "detail": "If the account exists, a password reset instruction has been issued.",
-    }
+    raise HTTPException(status_code=501, detail=NO_RESET_EMAIL)
 
 
 @app.post("/auth/reset_password")
@@ -1909,7 +1918,7 @@ def reset_password_email(body: ResetPasswordByEmailRequest, request: Request) ->
     if not PASSWORD_RESET_DEV_MODE:
         raise HTTPException(
             status_code=403,
-            detail="Email-based direct password reset is disabled. Use forgot/reset token flow.",
+            detail="Setting a new password with only an email address is turned off on this instance.",
         )
     if _is_creator_email(body.email):
         raise HTTPException(status_code=403, detail="Change the creator password with CREATOR_PASSWORD.")
@@ -2175,6 +2184,7 @@ async def upload_file(
     file: UploadFile = File(...),
     conversation_id: str | None = Form(default=None),
     workspace_id: str | None = Form(default=None),
+    mac_key: str = Form(default="", max_length=100),
 ) -> UploadResponse:
     user = _current_user(request)
     if not upload_rate_limiter.allow(_client_key(request)):
@@ -2184,7 +2194,8 @@ async def upload_file(
 
     workspace: dict | None = None
     resolved_workspace_id = (workspace_id or "").strip() or None
-    if conversation_id is None:
+    new_chat = conversation_id is None
+    if new_chat:
         if resolved_workspace_id:
             workspace = _workspace_access_check(resolved_workspace_id, user)
         conversation_id = storage.create_conversation(
@@ -2224,6 +2235,8 @@ async def upload_file(
             filename=_safe_filename(file.filename),
             extracted_text=extracted,
         )
+    if new_chat and mac_key and user and LLM_SETTINGS.local_only:  # a file is sent before the first message
+        mac_control.begin(int(user["id"]), conversation_id, mac_key)
     return UploadResponse(
         conversation_id=conversation_id,
         file_id=file_id,
@@ -2352,6 +2365,7 @@ def stop_listening(body: StopListening) -> dict:
 
 class SwitchMacControl(BaseModel):
     on: bool
+    conversation_id: str | None = Field(default=None, max_length=100)  # the chat the user is in. None: a new one, without a message yet
 
 
 @app.get(MAC_CONTROL_URL)
@@ -2361,14 +2375,17 @@ def mac_control_status(user: dict = Depends(_mac_user)) -> dict:
 
 @app.post(MAC_CONTROL_URL)
 def switch_mac_control(body: SwitchMacControl, user: dict = Depends(_mac_user)) -> dict:
-    """Only the user's click on the switch gets here. Off ends what is going on at once. The page also sends off when it opens."""
+    """Only the user's click on the switch gets here. It is on for this user in this one chat. Off ends what is going on at once, in whichever
+    chat. The page also sends off when it opens and when the user goes to another chat."""
     if not body.on:
         mac_control.switch_off()
         return mac_control.status(int(user["id"]))
-    was_on = mac_control.is_on(int(user["id"]))
-    if problem := mac_control.switch_on(int(user["id"])):
+    if body.conversation_id is not None:
+        _conversation_access_check(body.conversation_id, user)
+    key = mac_control.key
+    if problem := mac_control.switch_on(int(user["id"]), body.conversation_id):
         raise HTTPException(status_code=409, detail=problem)
-    return {**mac_control.status(int(user["id"])), "key": "" if was_on else mac_control.key}  # told once, so that no other page can approve the cards
+    return {**mac_control.status(int(user["id"])), "key": "" if mac_control.key == key else mac_control.key}  # told once, so that no other page can approve the cards
 
 
 @app.get("/conversations/{conversation_id}", response_model=ConversationResponse)
@@ -2432,6 +2449,7 @@ def delete_conversation(conversation_id: str, request: Request) -> dict:
         _local_store().forget_conversation(conversation_id)
         _carried.pop(conversation_id, None)
         _browsed.pop(conversation_id, None)
+        _mac_without_chat()
     return {"deleted": True, "conversation_id": conversation_id}
 
 
@@ -2554,7 +2572,9 @@ def _learn_from_turn(
         logger.exception("chat_memory_failure")  # for example, the chat was deleted meanwhile
 
 
-def _resolve_chat_scope(user: dict | None, conversation_id: str | None, workspace_id: str | None) -> tuple[str, dict | None]:
+def _resolve_chat_scope(user: dict | None, conversation_id: str | None, workspace_id: str | None, mac_key: str = "") -> tuple[str, dict | None]:
+    if LLM_SETTINGS.local_only and user:
+        mac_control.leave(int(user["id"]), conversation_id)  # a message in another chat ends Mac Control, whatever the page thinks
     resolved_workspace: dict | None = None
     if conversation_id is None:
         resolved_workspace_id = (workspace_id or "").strip() or None
@@ -2564,6 +2584,8 @@ def _resolve_chat_scope(user: dict | None, conversation_id: str | None, workspac
             user_id=int(user["id"]) if user else None,
             workspace_id=resolved_workspace_id,
         )
+        if LLM_SETTINGS.local_only and user:
+            mac_control.begin(int(user["id"]), created_id, mac_key)  # also if this first message itself is not for the Mac
         return created_id, resolved_workspace
 
     _conversation_access_check(conversation_id, user)
@@ -2609,7 +2631,7 @@ def chat(chat_request: ChatRequest, request: Request) -> ChatResponse:
     if not sanitized_message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
-    conversation_id, workspace = _resolve_chat_scope(user, chat_request.conversation_id, chat_request.workspace_id)
+    conversation_id, workspace = _resolve_chat_scope(user, chat_request.conversation_id, chat_request.workspace_id, chat_request.mac_key)
 
     if user:
         plan = _effective_plan(user)
@@ -2788,7 +2810,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
     effort = _resolve_effort(chat_request.effort, active_model)
     if not sanitized_message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
-    conversation_id, workspace = _resolve_chat_scope(user, chat_request.conversation_id, chat_request.workspace_id)
+    conversation_id, workspace = _resolve_chat_scope(user, chat_request.conversation_id, chat_request.workspace_id, chat_request.mac_key)
     if user:
         plan = _effective_plan(user)
         limits = _plan_limits(plan)
@@ -3511,6 +3533,7 @@ def delete_workspace(workspace_id: str, request: Request) -> dict:
         return {"deleted": True, "workspace_id": workspace_id}
     with _running_lock:  # nothing begins in it until it is gone
         sandbox = _delete_project(workspace_id)
+    _mac_without_chat()
     if sandbox:
         _free_sandbox(sandbox)  # this may take a while, and nothing else has to wait for it
     return {"deleted": True, "workspace_id": workspace_id}
@@ -3786,9 +3809,9 @@ def approve_browser_action(action_id: int, body: ApproveBrowserAction, request: 
         _running_browser_actions.add(action_id)
     try:
         if action["kind"] == "mac":
-            if not mac_control.key or not secrets.compare_digest(body.mac_key.encode(), mac_control.key.encode()):
+            if not mac_control.has_key(body.mac_key):
                 raise NotDone("Mac Control was switched off or on again since then. Ask Cortex to do it again.")
-            result = do_approved(mac_control, int(user["id"]), action["details"])
+            result = do_approved(mac_control, int(user["id"]), action["conversation_id"], action["details"])
         else:
             desktop = _desktop(request)
             result = _approved_login(desktop, action, body, user) if action["kind"] == "login" else perform(desktop, action)
