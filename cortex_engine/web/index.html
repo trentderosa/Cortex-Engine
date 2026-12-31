@@ -1311,7 +1311,10 @@
     }
 
     function setConversationId(id, options = {}) {
-      if (!options.keepOpening) openingChat = null; // the user has gone somewhere else
+      if (!options.keepOpening) {
+        openingChat = null; // the user has gone somewhere else
+        chatMoves += 1;
+      }
       const normalized = String(id || "").trim();
       if (normalized !== conversationId) openChatProjectId = undefined;
       if (macOn && normalized !== (conversationId || "") && !options.keepOpening) leaveMac(); // it stays on for one chat, also one without a message yet
@@ -1362,11 +1365,12 @@
       document.getElementById("chatModeBtn").setAttribute("aria-pressed", String(!codeMode()));
     }
 
-    // Mac Control. The server decides whether it is on. It is off again whenever this page opens, and it can switch itself off (the mouse in the corner).
+    // Mac Control. The server decides whether it is on, and for which chat: this one only. It is off again whenever this page opens, and it can switch itself off (the mouse in the corner).
     const MAC_URL = "/api/local/mac-control";
     const COMPANION_KEY = "cortex_companion_turn";
     const isCompanion = new URLSearchParams(location.search).has("companion");
     let macOn = false, macKey = "", macTimer = null, macReset = false;
+    let chatMoves = 0; // counts how often the user has gone to another chat
 
     function renderMacControl() {
       const local = !!authRuntime?.local_only;
@@ -1386,8 +1390,10 @@
     }
 
     async function switchMacControl(on) {
-      const res = await apiFetch(MAC_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
+      const chat = conversationId, moves = chatMoves;
+      const res = await apiFetch(MAC_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(on ? { on, conversation_id: chat } : { on }) });
       const data = await res.json();
+      if (on && res.ok && (chat !== conversationId || moves !== chatMoves)) return leaveMac(); // the user is in another chat by now, where nobody switched it on
       if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
       macKey = data.key || (data.on ? macKey : ""); // told only once
       setMacOn(data.on);
@@ -1399,11 +1405,23 @@
       macKey = "";
     }
 
+    // It is off here, whatever is on elsewhere: another page may have switched it on for its own chat, and that must stay.
+    function dropMac(why) {
+      setMacOn(false);
+      macKey = "";
+      if (why) addMeta(why);
+    }
+
     async function checkMacControl() {
+      const chat = conversationId, sending = sendEl.disabled;
       try {
         const res = await apiFetch(MAC_URL);
         const data = await res.json();
-        if (!macOn || (res.ok && data.on)) return;
+        if (!macOn) return;
+        if (res.ok && data.on) { // while a message is on its way, a new chat may have its number only on one side
+          if (!sending && !sendEl.disabled && chat === conversationId && (data.conversation_id || null) !== chat) dropMac("Mac Control is on in another chat now, so it is off here.");
+          return;
+        }
         setMacOn(false);
         addMeta((res.ok && data.why) || "Mac Control is off.");
       } catch (_) { /* asked again soon */ }
@@ -2738,9 +2756,7 @@
       authPasswordEl.style.display = loggedIn ? "none" : "";
       continueAuthBtnEl.style.display = loggedIn ? "none" : "";
       registerAuthBtnEl.style.display = loggedIn ? "none" : "";
-      const directResetEnabled = !!authRuntime?.password_reset_dev_mode;
-      resetNewPasswordEl.style.display = !loggedIn && directResetEnabled ? "" : "none";
-      resetPasswordBtnEl.style.display = !loggedIn && directResetEnabled ? "" : "none";
+      renderPasswordReset();
       logoutBtnEl.style.display = loggedIn ? "" : "none";
       adminLinkEl.style.display = currentUser?.is_admin ? "" : "none"; // the server checks access itself
       // Billing exists only on the hosted service.
@@ -3106,9 +3122,7 @@
         document.getElementById("peopleSection").style.display = authRuntime.local_only ? "none" : ""; // Local Cortex has one user
         renderDesktop();
         renderWorkspaceIndicators();
-        const directResetEnabled = !!authRuntime.password_reset_dev_mode;
-        resetNewPasswordEl.style.display = directResetEnabled && !currentUser ? "" : "none";
-        resetPasswordBtnEl.style.display = directResetEnabled && !currentUser ? "" : "none";
+        renderPasswordReset();
       } catch (_) {
         authRuntime = null;
       }
@@ -3582,6 +3596,7 @@
     async function sendMessage(message, retryOnConversationError = true, withFiles = true, turn = newTurn()) {
       // The user may go to another chat meanwhile, so this uses the turn's own chat and project, never the open ones.
       const useChat = (id) => {
+        if (macOn && !turn.kept && id !== turn.conversationId && (!id || !turn.mac)) leaveMac(); // switched on for a chat that is gone, or while a message without it was on its way
         turn.conversationId = id;
         if (!turn.kept) setConversationId(id, { keepOpening: true });
         else if (id) rememberConversationId(id);
@@ -3603,6 +3618,7 @@
             formData.append("file", file);
             if (turn.conversationId) formData.append("conversation_id", turn.conversationId);
             if (turn.projectId) formData.append("workspace_id", turn.projectId);
+            if (turn.mac && !turn.conversationId) formData.append("mac_key", macKey); // this file makes the chat that it was switched on for
             const uploadRes = await apiFetch("/upload", { method: "POST", body: formData });
             const uploadData = await uploadRes.json();
             if (!uploadRes.ok) {
@@ -3634,6 +3650,7 @@
             sources_only: sourcesOnly,
             code: turn.code,
             mac: turn.mac,
+            mac_key: turn.mac && !turn.conversationId ? macKey : "", // the same, if there is no file
             user_timezone: browserTimeZone,
             user_utc_offset_minutes: browserUtcOffsetMinutes,
             user_location_label: userLocationLabel,
@@ -3643,6 +3660,7 @@
         });
         if (!res.ok) {
           const data = await res.json();
+          if (turn.mac && !turn.kept && res.status === 409 && String(data.detail).startsWith("Mac Control is off")) dropMac(); // the error says it
           if (retryOnConversationError && turn.conversationId && isConversationAccessError(res.status, data.detail)) {
             useChat(null);
             hideThinking();
@@ -4514,11 +4532,31 @@
       }
     }
 
-    async function submitPasswordReset() {
-      if (!authRuntime?.password_reset_dev_mode) {
-        addBubble("Error: Direct password reset is disabled in this environment. Use the normal login flow.", "bot", "error");
+    // A new password can only be set here in the developer mode. Everywhere else the button asks the server, which says what is possible.
+    function renderPasswordReset() {
+      const direct = !!authRuntime?.password_reset_dev_mode;
+      resetNewPasswordEl.style.display = direct && !currentUser ? "" : "none";
+      resetPasswordBtnEl.textContent = direct ? "Reset Password" : "Forgot password?";
+      resetPasswordBtnEl.style.display = authRuntime && !currentUser ? "" : "none";
+    }
+
+    async function forgotPassword() {
+      const email = authEmailEl.value.trim();
+      if (!email) {
+        authStatusEl.textContent = "Enter your email first.";
         return;
       }
+      try {
+        const res = await apiFetch("/auth/forgot_password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) });
+        const data = await res.json();
+        authStatusEl.textContent = typeof data.detail === "string" ? data.detail : "Password reset is not available here.";
+      } catch (_) {
+        authStatusEl.textContent = "Could not reach the server. Please try again.";
+      }
+    }
+
+    async function submitPasswordReset() {
+      if (!authRuntime?.password_reset_dev_mode) return forgotPassword();
       const email = authEmailEl.value.trim();
       const newPassword = resetNewPasswordEl.value;
       if (!email || !newPassword) {

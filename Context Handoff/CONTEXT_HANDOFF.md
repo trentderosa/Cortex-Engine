@@ -1242,6 +1242,16 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
   (`cortex_engine/core/storage.py`); start command is `python run_api.py`; deployment is
   `render.yaml` / `Dockerfile`.
 
+## 0.46 Security hardening (2026-12-30, branch `fix/security-hardening-and-repo-accuracy`)
+
+- **Mac Control is on for one user in one chat, on the server** (`core/mac_control.py`: `start_for`, `begin`, `leave`). Before, the server knew only the user, and the page had to switch it off when the chat changed. Now the page sends its `conversation_id` with the switch, and:
+  - messages, turns and cards of any other chat are refused (409). A message in another chat (`_resolve_chat_scope`, also without Mac Control) switches it off, as do switching it on elsewhere (a new key, the old work stops), deleting the chat or its project, and signing out.
+  - A chat has no id before its first message or file. The switch then waits for one, and only the request that creates the chat can name it (`begin`), and only with the `mac_key` that the page got when it was switched on. A chat that existed before never gets it.
+  - The page also checks what the server says every 1.5 s, and switches off if the user went to another chat while the switch was still on its way. A page that finds it on in another chat only shows it as off: it was switched on there by another page, and stays on there.
+- **Tokens:** `user_sessions.token` and `password_reset_tokens.token` hold SHA-256 hashes (`_hash_token`). At startup `_drop_plain_tokens` ends every row that is not a hash, so **everybody signs in once more after the deploy**. They are not converted, because a token in an old backup would then still work. The default of `SESSION_TTL_DAYS` is 30 (was 180). The cookie is not renewed, so a browser signs in again after 30 days at the latest.
+- **Forgot password:** there is no email backend, so `/auth/forgot_password` answers 501 with a plain sentence, the same for every address. `PASSWORD_RESET_DEV_MODE` still gives a token. The page has a button "Forgot password?" that shows the server's sentence. Whoever forgets the password on cortex-engine.com can't get in by themselves: real email delivery would be a new feature.
+- **Repository:** the README says that sandboxes get a copy filtered by path, not one "without secrets". `LICENSE` is MIT.
+
 ## Next priorities (current; supersedes section 7 items 1–2)
 
 0. ~~Confirm the Render deploy~~ done: cortex-engine.com runs `main` in hosted mode since PR #4, and `/admin` works.
@@ -1262,6 +1272,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
+- **2026-12-30 (bd)**: Mac Control bound to one user and chat on the server, hashed session tokens and 30-day sessions, an honest forgot-password answer, MIT license. Suite **4,210 passed**, on SQLite and on Postgres 16. See section 0.46.
 - **2026-12-30 (bc)**: Repository and package renamed to Cortex Engine, old files removed or moved, new README. Suite **4,176 passed**, on SQLite and on Postgres 16. See section 0.45.
 - **2026-12-30 (bb)**: Hosted answers are never replaced by templates, Mac Control's switch opens no dialogs and its looks are faster, and Live Voice listens in the app instead of the browser. PR #48. See section 0.44.
 - **2026-12-30 (ba)**: Live Voice (listen, send, read a short answer aloud, listen again) and the Companion window, in Local Cortex only. Suite **3,951 passed**, on SQLite and on Postgres 16. See section 0.43.

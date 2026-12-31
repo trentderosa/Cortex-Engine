@@ -1,6 +1,6 @@
 """Runs commands for the local agent in a small Linux VM of their own, through Apple's `container` tool. Never on this computer itself.
 
-A command gets a read-only copy of the project folder (made by Workspace.export, without secrets), no network, and limits on
+A command gets a read-only copy of the project folder (made by Workspace.export, without sensitive paths such as .env), no network, and limits on
 time, memory, CPU, processes and output. What it writes is gone when it ends. Packages are installed beforehand, by a
 separate step that may use the internet and sees only the names of the packages (see dependencies.py).
 """

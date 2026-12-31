@@ -37,7 +37,8 @@ Keep the app online 24/7 and keep live data (news/stocks) updated even when your
 - `CREATOR_EMAIL`: your creator/admin email for unlimited access. Never commit it; set it in `.env` or the Render dashboard, **together with `CREATOR_PASSWORD`**: with only the email set, whoever registered that address first gets creator access.
 - `CREATOR_PASSWORD`: at least 8 characters. The account is created or updated from it at startup, and changing it ends that account's sessions, so change the password here and not in the app. Required for deterministic creator login in production. If omitted, creator login depends on the existing stored password hash and cannot be auto-healed on deploy.
 - `CREATOR_BOOTSTRAP_SECRET`: optional legacy bootstrap secret. Recommended to keep set but unused for normal login.
-- `PASSWORD_RESET_DEV_MODE`: leave `false` in production. The browser should not expose direct email reset when this is off.
+- `SESSION_TTL_DAYS` (default `30`): a sign-in ends after this many days without use, and the browser's cookie this many days after the sign-in. `SESSION_ABSOLUTE_MAX_DAYS` (default `365`) ends it even if it is used all the time, `SESSION_SLIDING_RENEWAL` (default `true`) renews it on use. Only hashes of the tokens are stored.
+- `PASSWORD_RESET_DEV_MODE`: leave `false` in production. Cortex Engine can't send email, so without it `/auth/forgot_password` answers `501` and says so. With it, anyone who can reach the server can set a new password for any account except the creator's.
 - `STRIPE_SECRET_KEY`: Stripe secret API key (`sk_live_...` in production).
 - `STRIPE_WEBHOOK_SECRET`: webhook signing secret for `/billing/webhook`.
 - `STRIPE_PRICE_PRO5_ID`: Stripe Price ID for your $5 plan.
