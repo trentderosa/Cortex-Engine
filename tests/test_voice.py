@@ -410,7 +410,7 @@ def test_a_second_window_takes_over(room):
 
 
 @pytest.mark.parametrize("how", ["/auth/logout", "/auth/logout_all", "password"])
-def test_signing_out_anywhere_switches_the_microphone_off(local, mic, monkeypatch, how):  # noqa: F811
+def test_signing_out_anywhere_switches_the_microphone_off(local, mic, mac, monkeypatch, how):  # noqa: F811
     monkeypatch.setattr(api, "SIGNED_IN_SECONDS", 0.05)
     user = User(local)
     request = api.Request({"type": "http", "method": "POST", "path": LISTEN, "headers": [(k.lower().encode(), v.encode()) for k, v in user.headers.items()]})
