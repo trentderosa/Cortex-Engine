@@ -28,7 +28,7 @@ Keep the app online 24/7 and keep live data (news/stocks) updated even when your
 - `LIVE_UPDATE_INTERVAL_SECONDS`: refresh interval (default `300`).
 - `STOCK_SYMBOLS`: comma-separated stock list, e.g. `AAPL,MSFT,SPY`.
 - `NEWS_FEED_URLS`: optional comma-separated RSS feeds.
-- `WEB_SEARCH_PROVIDER`: `auto`/`multi` uses provider routing, `duckduckgo` forces legacy DDG-only mode, `disabled` turns web search off.
+- `WEB_SEARCH_PROVIDER`: `auto`/`multi` uses provider routing, `duckduckgo` forces legacy DDG-only mode, `disabled` turns web search off. With `LLM_PROVIDER=openai`, questions with Web search on are first looked up with OpenAI's `web_search` tool (about 1 cent per search plus tokens, at most 3 per question, billed to `OPENAI_API_KEY`). These providers are used if that fails.
 - `WEB_SEARCH_PROVIDER_PRIORITY`: comma-separated provider order, default `brave,tavily,ddg,wikipedia`.
 - `BRAVE_SEARCH_API_KEY`: optional primary live search provider.
 - `TAVILY_API_KEY`: optional primary live search provider.

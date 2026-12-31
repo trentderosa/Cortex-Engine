@@ -6,6 +6,7 @@ import requests
 from apscheduler.schedulers.blocking import BlockingScheduler
 
 from ..core.live_data_store import LiveDataStore
+from ..core.quotes import fetch_quote
 
 
 logger = logging.getLogger("trent_gpt_worker")
@@ -34,19 +35,20 @@ def _get_stock_symbols() -> list[str]:
 
 
 def fetch_stock_quotes(symbols: list[str]) -> list[dict]:
-    # Stooq public CSV endpoint; good for free snapshots.
-    symbol_param = ",".join(f"{symbol.lower()}.us" for symbol in symbols)
-    url = f"https://stooq.com/q/l/?s={symbol_param}&f=sd2t2ohlcv&h&e=csv"
-    response = requests.get(url, timeout=20)
-    response.raise_for_status()
-    lines = [line.strip() for line in response.text.splitlines() if line.strip()]
-    if len(lines) <= 1:
-        return []
-    headers = [h.strip().lower() for h in lines[0].split(",")]
-    rows: list[dict] = []
-    for line in lines[1:]:
-        values = [v.strip() for v in line.split(",")]
-        rows.append(dict(zip(headers, values)))
+    """The latest prices, which the chat uses if it can't get one itself."""
+    def get(url: str, **options):
+        response = requests.get(url, **options)
+        response.raise_for_status()
+        return response
+
+    rows = []
+    for symbol in symbols:
+        if quote := fetch_quote(symbol, get):
+            made = quote["time"]
+            rows.append({
+                "symbol": quote["symbol"], "close": quote["price"], "volume": quote["volume"] if quote["volume"] is not None else "N/A",
+                "date": f"{made:%Y-%m-%d}" if made else "N/A", "time": f"{made:%H:%M %Z}" if made else "N/A",
+            })
     return rows
 
 

@@ -90,7 +90,7 @@ def test_hosted_mode_still_fetches(monkeypatch):
         def raise_for_status(self):
             pass
 
-    monkeypatch.setattr(cs.requests, "get", lambda url, params=None, timeout=None: seen.append(url) or Resp())
+    monkeypatch.setattr(cs.requests, "get", lambda url, params=None, timeout=None, headers=None: seen.append(url) or Resp())
     _service(local_only=False)._http_get("https://example.com/feed")
     assert seen == ["https://example.com/feed"]
 
@@ -129,6 +129,6 @@ def test_hosted_mode_news_question_still_fetches(monkeypatch):
         def json(self):
             return {}
 
-    monkeypatch.setattr(cs.requests, "get", lambda url, params=None, timeout=None: seen.append(url) or Resp())
+    monkeypatch.setattr(cs.requests, "get", lambda url, params=None, timeout=None, headers=None: seen.append(url) or Resp())
     _service(local_only=False)._topic_news_context("latest news on the election today")
     assert seen, "hosted mode should still fetch live news"

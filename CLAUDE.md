@@ -75,7 +75,10 @@ turns on an external API or web search.
   Recordings and spoken texts stay in memory on this Mac, are never a file or a log line, and nothing falls back to another service. A voice never approves anything: cards need the user's click, and all rules of Mac Control stay. The Companion is the same page in a small window with the same title, so Mac Control treats it as Cortex Engine's own window.
   Stop, Esc, the switch and the mouse in the top left corner end it.
 - **Web search sends only the search query**, never project documents or memory, and only when
-  enabled.
+  enabled. On the hosted service (Trent, 2026-12-30) the search runs through OpenAI's own `web_search` tool, which is told the latest turns of the chat, so that
+  "who is that right now" means something. It is never given files, memory, project instructions, the profile or
+  the user's location (only the time zone), and in a chat of a project or with files only what the user wrote, not the earlier answers, which may quote them (`ChatService._search_with_model`). In other chats an earlier answer that repeats something personal goes along; search queries must not name it.
+  Local Cortex can't reach it (`LLMWrapper.can_search_web`).
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is
   unreachable in local-only mode (e.g. mock the HTTP client and assert zero calls).
 - Logs never contain message bodies, document contents, memory text, or secrets.
