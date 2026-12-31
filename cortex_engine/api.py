@@ -1254,6 +1254,15 @@ def _connectors(user: dict) -> Connectors:
     return Connectors(_local_store(), int(user["id"]), connector_hub, lambda: _open_keychain(CONNECTOR_SERVICE))
 
 
+def _connectors_go_on(conversation_id: str, messages: list[dict]) -> bool:
+    """Whether the turn before had the connectors. One that used none counts only right after one that did."""
+    answers = [m["id"] for m in messages if m["role"] == "assistant"][-2:]
+    if not answers or messages[-1]["id"] != answers[-1]:
+        return False
+    used = _web_answers(conversation_id, ("mcp_",))
+    return answers[-1] in used or (answers[0] in used and answers[-1] in _web_answers(conversation_id, (FROM_CHAT,)))
+
+
 def _open_connectors(chat_request: ChatRequest, request: Request, user: dict | None, workspace: dict | None, conversation_id: str, question: str) -> ConnectorTurn | None:
     """The user's connectors, if some are on and this message is for them. It connects to nothing yet.
 
@@ -1268,7 +1277,7 @@ def _open_connectors(chat_request: ChatRequest, request: Request, user: dict | N
         return None
     messages = storage.get_cited_messages(conversation_id)
     has_folder = bool(chat_request.code and workspace and _local_store().get_folder(str(workspace["id"])))
-    if not wants_connectors(question, rows, _browser_goes_on(conversation_id, messages, _web_answers(conversation_id, ("mcp_",))), has_folder, _SURELY_CODE.search, _browser_goes_on(conversation_id, messages, _web_answers(conversation_id, _WEB_TOOLS))):
+    if not wants_connectors(question, rows, _connectors_go_on(conversation_id, messages), has_folder, _SURELY_CODE.search, _browser_goes_on(conversation_id, messages, _web_answers(conversation_id, _WEB_TOOLS))):
         return None
     try:
         _check_local_request(request)
@@ -1293,7 +1302,7 @@ def _ask_connector_agent(
 
 
 def _mark_connector_turn(result: dict) -> dict:
-    if not result["steps"]:
+    if not any(step["tool"].startswith("mcp_") for step in result["steps"]):  # also after a call of a tool that doesn't exist, or a stop
         result["steps"].append({"tool": FROM_CHAT, "target": "this chat", "ok": True, "summary": "no connector was used"})
     return result
 
@@ -1318,7 +1327,7 @@ def _save_browser_work(user_id: int, conversation_id: str, result: dict, mac: bo
 
     def save(conn, message_id: int) -> None:
         _idle.pop(conversation_id, None)
-        if not [step for step in result["steps"] if step["tool"] != FROM_CHAT] and not mac:
+        if not result["steps"] and not mac:
             _idle[conversation_id] = message_id
             while len(_idle) > MAX_CARRIED_CHATS:
                 _idle.pop(next(iter(_idle)))
@@ -2633,7 +2642,7 @@ def _learn_from_turn(
                 answer=answer,
             )
         if with_title and len(storage.get_messages(conversation_id, limit=3)) == 2:  # asking the model for one takes time
-            title = _generate_title(question, answer, model=model)
+            title = _generate_title(question, "" if from_web else answer, model=model)  # other chats are told the titles
             if title:
                 storage.set_conversation_title(conversation_id, title)
     except Exception:

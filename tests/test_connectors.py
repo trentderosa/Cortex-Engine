@@ -493,6 +493,25 @@ def test_an_answer_from_the_chat_alone_does_not_reach_other_chats_either(local, 
     assert marked[3]["content"].startswith("[This answer reports")
 
 
+@pytest.mark.parametrize("replies", [([call("gmail_search", query="x")], "It said purple walrus."), ([call("mcp_nothing_x")], "It said purple walrus.")])
+def test_an_answer_after_a_tool_that_does_not_exist_is_marked_too(local, owner, server, monkeypatch, replies):  # noqa: F811
+    add(local, owner)
+    script(monkeypatch, [call("mcp_notes_find_notes", query="x")], "Found it.")
+    chat_id = chat(local, owner, message="Look in Notes")[-1][1]["conversation_id"]
+    script(monkeypatch, *replies)
+    chat(local, owner, message="What did it say again?", conversation_id=chat_id)
+    assert len(api._web_answers(chat_id)) == 2 and "walrus" not in api._build_user_history_context(owner.id)
+
+
+def test_the_title_is_made_from_the_question_only(local, owner, server, monkeypatch):  # noqa: F811
+    add(local, owner)
+    asked = []
+    monkeypatch.setattr(api, "_generate_title", lambda question, answer, model: asked.append((question, answer)) or "Notes")
+    script(monkeypatch, [call("mcp_notes_find_notes", query="x")], "It says purple walrus.")
+    chat(local, owner, message="Look in Notes")
+    assert asked == [("Look in Notes", "")]
+
+
 def test_a_chat_leaves_the_connectors_after_one_turn_without_them(local, owner, server, monkeypatch):  # noqa: F811
     add(local, owner)
     script(monkeypatch, [call("mcp_notes_find_notes", query="x")], "Found it.")

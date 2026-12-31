@@ -319,7 +319,7 @@ class Hub:
 def _without_secrets(text: str, launch: Launch) -> str:
     """Some servers repeat what they were sent, also the key."""
     for value in launch.secrets.values():
-        for part in {value, *value.split()}:
+        for part in (value, *value.split()):  # the whole first
             if len(part) >= 8:
                 text = text.replace(part, "[secret]")
     return text
