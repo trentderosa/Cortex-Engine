@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from gpt_project.core import local_workspace as lw
-from gpt_project.core.local_workspace import Workspace, WorkspaceError, resolve_root
+from cortex_engine.core import local_workspace as lw
+from cortex_engine.core.local_workspace import Workspace, WorkspaceError, resolve_root
 
 SECRET = "TOP-SECRET-VALUE"
 posix_only = pytest.mark.skipif(os.name == "nt", reason="needs symlinks and POSIX paths")

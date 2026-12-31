@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import httpx  # noqa: E402
 from live_merge_check import REPO, TestClient, app, check, on_github, out, own_base  # noqa: E402
 
-from gpt_project import api  # noqa: E402
+from cortex_engine import api  # noqa: E402
 
 TRY = """
 import calc

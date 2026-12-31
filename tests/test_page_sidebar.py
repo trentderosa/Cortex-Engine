@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from gpt_project import api
+from cortex_engine import api
 from tests.test_page_history import EMPTY, open_page, page, pytestmark, server  # noqa: F401
 from tests.test_page_local_agent import agent_page, folder, local_only  # noqa: F401
 

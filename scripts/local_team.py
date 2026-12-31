@@ -14,7 +14,7 @@ secret-looking files (.env, databases, keys, credentials) are refused, including
 Usage (Mac):
     ~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer \
         --task "Find every place this assumes OpenAI cloud" \
-        --files gpt_project/core/llm_wrapper.py
+        --files cortex_engine/core/llm_wrapper.py
 
     git diff | ~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer \
         --task "Review this change" --diff
@@ -95,8 +95,8 @@ def is_blocked_path(path: Path | PurePosixPath | str) -> bool:
 # ---------------------------------------------------------------------------------------------
 PROJECT_CONTEXT = """\
 You are a member of the Cortex Engine coding team. Cortex Engine is a local-first,
-privacy-first AI project workspace: FastAPI + SQLite backend (gpt_project/api.py,
-gpt_project/core/*), single-file vanilla-JS frontend (gpt_project/web/index.html), pytest tests
+privacy-first AI project workspace: FastAPI + SQLite backend (cortex_engine/api.py,
+cortex_engine/core/*), single-file vanilla-JS frontend (cortex_engine/web/index.html), pytest tests
 in tests/ (tests/conftest.py forces a temp DB and disables web search).
 
 Privacy rule (non-negotiable): local-only mode is the default. In local-only mode no prompt,
@@ -136,7 +136,7 @@ Prioritise, in order:
    requests / the OpenAI client to raise or record, then assert nothing was called), and that a
    local-model failure returns an error rather than falling back to a hosted API or web search.
 Use the fixtures in tests/conftest.py (`client`, `make_user`) where they fit. Tests must not
-touch the real gpt_project.db or the network.
+touch the real cortex.db or the network.
 Output: one ```python block per test file (with its path), then a short list of what each test
 proves and any production behaviour you assumed but could not confirm from the code shown.""",
     "reviewer": """\

@@ -7,9 +7,9 @@ from urllib.parse import unquote
 
 import pytest
 
-from gpt_project.core import desktop as dt
-from gpt_project.desktop import browser_rules as rules
-from gpt_project.desktop.browser_rules import Refused, check_click, check_link, check_name, check_url, is_sign_in
+from cortex_engine.core import desktop as dt
+from cortex_engine.desktop import browser_rules as rules
+from cortex_engine.desktop.browser_rules import Refused, check_click, check_link, check_name, check_url, is_sign_in
 
 
 @pytest.mark.parametrize("url", [

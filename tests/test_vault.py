@@ -4,10 +4,10 @@ from dataclasses import replace
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import vault as v
-from gpt_project.core.local_browser import BY_CARD, Browser, wants_browser
-from gpt_project.core.local_workspace import WorkspaceError
+from cortex_engine import api
+from cortex_engine.core import vault as v
+from cortex_engine.core.local_browser import BY_CARD, Browser, wants_browser
+from cortex_engine.core.local_workspace import WorkspaceError
 from tests.test_desktop import machine  # noqa: F401
 from tests.test_local_agent import User, call, chat, folder, local, owner, project, script  # noqa: F401
 from tests.test_local_browser import Vm, asked, desktop, page, turn  # noqa: F401
@@ -267,7 +267,7 @@ def test_the_agent_has_no_way_to_approve():
     The exception is what the user switched on in the Vault, and that is one method (test_auto_sign_in.py)."""
     import inspect
 
-    from gpt_project.core import local_agent, local_browser
+    from cortex_engine.core import local_agent, local_browser
 
     source = inspect.getsource(local_browser.Browser).replace(inspect.getsource(local_browser.Browser._sign_in_alone), "") + inspect.getsource(local_agent)
     assert not any(word in source for word in ('"act"', '"point"', '"draft", "host": details', '"fill"', "perform(", " fill_login(", ".secret(", "stop_auto", "auto_sign_in"))
@@ -289,7 +289,7 @@ def test_an_approved_draft_and_an_approved_click(desktop, machine, local, owner,
 
 @pytest.mark.parametrize("card_of", ["login", "click"])
 def test_no_answer_in_time_ends_the_card(desktop, machine, local, owner, monkeypatch, card_of):  # noqa: F811
-    from gpt_project.core.sandbox import SandboxError
+    from cortex_engine.core.sandbox import SandboxError
 
     if card_of == "login":
         _, card = sign_in_card(local, owner, monkeypatch, machine)

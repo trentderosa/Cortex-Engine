@@ -26,11 +26,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 
-from gpt_project import api  # noqa: E402
-from gpt_project.core import vault  # noqa: E402
-from gpt_project.core.local_browser import Browser  # noqa: E402
-from gpt_project.core.local_workspace import WorkspaceError  # noqa: E402
-from gpt_project.core.stop_signal import Stopped  # noqa: E402
+from cortex_engine import api  # noqa: E402
+from cortex_engine.core import vault  # noqa: E402
+from cortex_engine.core.local_browser import Browser  # noqa: E402
+from cortex_engine.core.local_workspace import WorkspaceError  # noqa: E402
+from cortex_engine.core.stop_signal import Stopped  # noqa: E402
 
 # A page inside the VM that sends its visitor to the Mac, and also has a picture from there.
 TRAP = r"""use IO::Socket; my $s = IO::Socket::INET->new(LocalAddr=>"127.0.0.1", LocalPort=>8099, Listen=>5, ReuseAddr=>1) or die;
@@ -470,7 +470,7 @@ def main() -> int:
 
 
 def api_tools() -> list[dict]:
-    from gpt_project.core.local_agent import BROWSER_TOOLS
+    from cortex_engine.core.local_agent import BROWSER_TOOLS
 
     return BROWSER_TOOLS
 

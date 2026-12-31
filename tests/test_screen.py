@@ -11,11 +11,11 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from gpt_project import api
-from gpt_project.core.llm_wrapper import LLMError, LLMUnsupported, LLMWrapper, OllamaBackend
-from gpt_project.core.local_browser import OLD, POINT, Browser, NotDone, Unclear, perform, wants_browser
-from gpt_project.core.local_workspace import WorkspaceError
-from gpt_project.core.stop_signal import Stopped, StopSignal
+from cortex_engine import api
+from cortex_engine.core.llm_wrapper import LLMError, LLMUnsupported, LLMWrapper, OllamaBackend
+from cortex_engine.core.local_browser import OLD, POINT, Browser, NotDone, Unclear, perform, wants_browser
+from cortex_engine.core.local_workspace import WorkspaceError
+from cortex_engine.core.stop_signal import Stopped, StopSignal
 from tests.test_browser_rules import chromium, did, driver, form, link  # noqa: F401
 from tests.test_desktop import machine  # noqa: F401
 from tests.test_llm_backend import _make_ollama_settings

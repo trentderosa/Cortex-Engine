@@ -24,7 +24,7 @@ import uvicorn  # noqa: E402
 from websockets.exceptions import WebSocketException  # noqa: E402
 from websockets.sync.client import connect  # noqa: E402
 
-from gpt_project import api  # noqa: E402
+from cortex_engine import api  # noqa: E402
 
 # A page inside the VM, only for the VM itself: it sets one cookie that lasts and one that would end with the browser, and logs what it gets back.
 SITE = r"""use IO::Socket; my $s = IO::Socket::INET->new(LocalAddr=>"127.0.0.1", LocalPort=>8099, Listen=>5, ReuseAddr=>1) or die;

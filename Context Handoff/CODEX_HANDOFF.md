@@ -17,11 +17,11 @@ Working branch: `feature/cortex-chat-upgrade`. Do not merge to `main` without Tr
 
 ## Architecture discovered
 
-FastAPI monolith (`gpt_project/api.py`), SQLite (`gpt_project/core/storage.py`), OpenAI SDK
-(`gpt_project/core/llm_wrapper.py`), multi-provider web search (Brave/Tavily/DDG/Wikipedia,
-`gpt_project/core/search_tool.py`), local BM25 retrieval (`gpt_project/core/retriever.py`),
-rule-based project memory (`gpt_project/core/workspace_memory.py`), Stripe billing, single
-monolithic vanilla-JS frontend (`gpt_project/web/index.html`, no build step). SSE streaming to
+FastAPI monolith (`cortex_engine/api.py`), SQLite (`cortex_engine/core/storage.py`), OpenAI SDK
+(`cortex_engine/core/llm_wrapper.py`), multi-provider web search (Brave/Tavily/DDG/Wikipedia,
+`cortex_engine/core/search_tool.py`), local BM25 retrieval (`cortex_engine/core/retriever.py`),
+rule-based project memory (`cortex_engine/core/workspace_memory.py`), Stripe billing, single
+monolithic vanilla-JS frontend (`cortex_engine/web/index.html`, no build step). SSE streaming to
 `/chat/stream` already works. Full detail in `CORTEX_PROGRESS.md`.
 
 **Critical constraint**: no automated tests exist yet and `pytest` is not installed. Test infra
@@ -43,7 +43,7 @@ must be added before other changes can be verified rather than just asserted.
 ## Remaining work (in priority order — see TodoWrite list in the live session for the same list)
 
 1. **Test infra**: add `pytest`, `httpx`/`starlette.testclient`-based fixtures using a temp
-   SQLite DB (never the real `gpt_project.db`), a fixture user/session helper. First tests:
+   SQLite DB (never the real `cortex.db`), a fixture user/session helper. First tests:
    account isolation (one user can't read another's conversations), conversation CRUD.
 2. **DB migrations (additive only)**: 
    - `messages`: add `citations_json`, `model`, `provider`, `token_usage_json`,
@@ -61,7 +61,7 @@ must be added before other changes can be verified rather than just asserted.
    `SYSTEM_PROMPT` in `chat_service.py` to cite naturally (e.g. `[Site Name]`) instead of pasting
    raw URLs, and to rely on the structured `sources` list rather than in-text URLs as the
    primary citation mechanism.
-4. **Context construction service**: new module (e.g. `gpt_project/core/context_builder.py`)
+4. **Context construction service**: new module (e.g. `cortex_engine/core/context_builder.py`)
    that assembles system prompt + project instructions + selected memories + summarized older
    history + verbatim recent messages, with a token budget and deterministic ordering, replacing
    the current ad-hoc string concatenation in `api.py`/`chat_service.py`. Log token estimates,

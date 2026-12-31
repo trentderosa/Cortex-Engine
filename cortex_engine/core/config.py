@@ -18,8 +18,8 @@ if os.getenv("CORTEX_SKIP_DOTENV", "").strip() != "1":
 
 
 BASE_DIR = Path(__file__).resolve().parents[2]
-KNOWLEDGE_DIR = BASE_DIR / "app.py" / "knowledge"
-WEB_DIR = BASE_DIR / "gpt_project" / "web"
+KNOWLEDGE_DIR = BASE_DIR / "knowledge"  # optional: .txt and .md notes that every chat can use
+WEB_DIR = BASE_DIR / "cortex_engine" / "web"
 
 TOP_K = 4
 CHUNK_SIZE = 700
@@ -180,11 +180,11 @@ def resolve_db_path(env: Mapping[str, str], local_only: bool) -> Path:
         return Path(configured).expanduser()
     # On Render, use the mounted persistent disk.
     if (env.get("RENDER") or "").strip().lower() == "true":
-        return Path("/var/data/gpt_project.db")
+        return Path("/var/data/cortex.db")
     if local_only:
         # Not in the repo folder: that may be synced to a cloud drive.
         return Path.home() / ".cortex-engine" / "cortex.db"
-    return BASE_DIR / "gpt_project.db"
+    return BASE_DIR / "cortex.db"
 
 
 DB_PATH = resolve_db_path(os.environ, LLM_SETTINGS.local_only)

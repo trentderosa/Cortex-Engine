@@ -1,7 +1,7 @@
 """What the app remembers about a person: right, only theirs, and gone once forgotten. On SQLite and on Postgres."""
 import pytest
 
-from gpt_project import api
+from cortex_engine import api
 from tests.test_project_memory import ask, new_project, new_user, prompts  # noqa: F401  (fixtures)
 
 FACT = "I love Quokka pancakes"

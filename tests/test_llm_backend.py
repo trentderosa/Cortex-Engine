@@ -12,12 +12,12 @@ import httpx
 import openai
 import pytest
 
-from gpt_project.core.config import (
+from cortex_engine.core.config import (
     LLMConfigError,
     LLMSettings,
     resolve_llm_settings,
 )
-from gpt_project.core.llm_wrapper import (
+from cortex_engine.core.llm_wrapper import (
     LLMError,
     LLMUnavailable,
     LLMTimeout,
@@ -1234,7 +1234,7 @@ def test_an_answer_without_an_image_is_a_clean_error(body):
 # --- context window warning: counts only ---------------------------------------------------
 def test_context_full_warning_logs_counts_not_content(caplog):
     body = {"message": {"content": "ok"}, "done": True, "prompt_eval_count": 32000}
-    with caplog.at_level("WARNING", logger="gpt_project.core.llm_wrapper"):
+    with caplog.at_level("WARNING", logger="cortex_engine.core.llm_wrapper"):
         _backend(_Recorder(chat=lambda r: httpx.Response(200, json=body))).chat(_MSGS)
     assert "ollama_context_nearly_full prompt_tokens=32000 num_ctx=32768" in caplog.text
     assert PROMPT not in caplog.text
@@ -1259,7 +1259,7 @@ def test_non_finite_numbers_rejected(key, val):
 
 
 # --- web search is forced off in local-only mode (privacy) ------------------------------------
-from gpt_project.core.config import resolve_web_search_settings  # noqa: E402
+from cortex_engine.core.config import resolve_web_search_settings  # noqa: E402
 
 _SEARCH_ENV = {
     "WEB_SEARCH_PROVIDER": "multi", "BRAVE_SEARCH_API_KEY": "brave-FAKE", "TAVILY_API_KEY": "tavily-FAKE",
@@ -1279,7 +1279,7 @@ def test_hosted_mode_keeps_web_search_settings():
 
 
 def test_app_under_test_has_search_disabled():
-    from gpt_project.core import config as cfg
+    from cortex_engine.core import config as cfg
     assert cfg.LLM_SETTINGS.local_only is True
     assert (cfg.WEB_SEARCH_PROVIDER, cfg.BRAVE_SEARCH_API_KEY, cfg.TAVILY_API_KEY, cfg.ALWAYS_WEB_SEARCH) == (
         "disabled", "", "", False
@@ -1293,7 +1293,7 @@ def _load_config_copy_recording_dotenv(monkeypatch):
 
     import dotenv
 
-    from gpt_project.core import config as cfg
+    from cortex_engine.core import config as cfg
 
     calls = []
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: calls.append(k) or True)
@@ -1315,8 +1315,8 @@ def test_dotenv_skipped_when_flag_set(monkeypatch):
 
 
 def test_real_config_module_untouched_by_dotenv_tests():
-    from gpt_project.core import config as cfg
-    from gpt_project.core import llm_wrapper as w
+    from cortex_engine.core import config as cfg
+    from cortex_engine.core import llm_wrapper as w
     assert w.LLMConfigError is cfg.LLMConfigError is LLMConfigError
 
 

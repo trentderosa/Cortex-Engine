@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from gpt_project import api
+from cortex_engine import api
 from tests.test_dictation import Stand_in
 from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401
 

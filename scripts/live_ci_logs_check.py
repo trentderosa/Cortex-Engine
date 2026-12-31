@@ -22,9 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import live_git_workflow_check as live  # noqa: E402
 from eval_local_agent import only_adds  # noqa: E402
 
-from gpt_project import api  # noqa: E402
-from gpt_project.core import local_github  # noqa: E402
-from gpt_project.core.sandbox import Sandbox  # noqa: E402
+from cortex_engine import api  # noqa: E402
+from cortex_engine.core import local_github  # noqa: E402
+from cortex_engine.core.sandbox import Sandbox  # noqa: E402
 
 PASSWORD = "hunter2-hunter2"  # not a real one. GitHub itself only takes out tokens of kinds it knows.
 FILES = {

@@ -14,12 +14,12 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gpt_project.core.dependencies import read_dependencies  # noqa: E402
-from gpt_project.core.local_commands import CommandRunner  # noqa: E402
-from gpt_project.core.local_git import GitError, GitRepo  # noqa: E402
-from gpt_project.core.local_merge import Merger  # noqa: E402
-from gpt_project.core.local_workspace import Workspace  # noqa: E402
-from gpt_project.core.sandbox import Sandbox  # noqa: E402
+from cortex_engine.core.dependencies import read_dependencies  # noqa: E402
+from cortex_engine.core.local_commands import CommandRunner  # noqa: E402
+from cortex_engine.core.local_git import GitError, GitRepo  # noqa: E402
+from cortex_engine.core.local_merge import Merger  # noqa: E402
+from cortex_engine.core.local_workspace import Workspace  # noqa: E402
+from cortex_engine.core.sandbox import Sandbox  # noqa: E402
 
 MAKE = "CFLAGS = -Wall -Wextra -g -fsanitize=address,undefined\n\ntest: test_add\n\t./test_add\n\ntest_add: test_add.c add.c\n\t$(CC) $(CFLAGS) -o $@ $^\n"
 C = {

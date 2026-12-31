@@ -6,8 +6,8 @@ web search tool), so they are checked separately from search-provider settings.
 import pytest
 import requests
 
-from gpt_project.core import chat_service as cs
-from gpt_project.core.search_tool import CompositeWebSearchTool, DisabledWebSearchTool
+from cortex_engine.core import chat_service as cs
+from cortex_engine.core.search_tool import CompositeWebSearchTool, DisabledWebSearchTool
 
 SECRET = "ACME-SECRET-MERGER"
 QUESTIONS = [

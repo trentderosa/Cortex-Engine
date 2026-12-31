@@ -11,7 +11,7 @@ from importlib.metadata import PackageNotFoundError, packages_distributions, ver
 
 from packaging.requirements import Requirement
 
-from gpt_project.core.config import BASE_DIR
+from cortex_engine.core.config import BASE_DIR
 
 # Imported inside try/except with a working fallback, so not required.
 OPTIONAL = {"ddgs"}
@@ -39,7 +39,7 @@ def _imported_modules(source: str) -> set[str]:
             names.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and not node.level:
             names.add(node.module.split(".")[0])
-    return names - set(sys.stdlib_module_names) - {"gpt_project"}
+    return names - set(sys.stdlib_module_names) - {"cortex_engine"}
 
 
 def _undeclared(modules: set[str], declared: set[str]) -> set[str]:
@@ -56,7 +56,7 @@ def _read(name: str) -> str:
 
 
 def test_every_runtime_import_is_declared():
-    files = [*(BASE_DIR / "gpt_project").rglob("*.py"), *BASE_DIR.glob("run_*.py"), BASE_DIR / "openai_assistant.py"]
+    files = [*(BASE_DIR / "cortex_engine").rglob("*.py"), *BASE_DIR.glob("run_*.py")]
     modules = set().union(*(_imported_modules(path.read_text(encoding="utf-8")) for path in files))
     assert {"fastapi", "httpx", "openai", "docx"} <= modules  # the scan really found our imports
     declared = _declared(_read("requirements.in"))

@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from gpt_project import api
-from gpt_project.core.llm_wrapper import LLMAuthError
-from gpt_project.core.storage import ChatStorage
+from cortex_engine import api
+from cortex_engine.core.llm_wrapper import LLMAuthError
+from cortex_engine.core.storage import ChatStorage
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 
 # In CI a missing Node.js must fail and not quietly skip these.

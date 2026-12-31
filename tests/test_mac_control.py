@@ -12,13 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import mac_control as mc
-from gpt_project.core import mac_cursor, mac_native
-from gpt_project.core.local_browser import NotDone, Unclear
-from gpt_project.core.local_workspace import WorkspaceError
-from gpt_project.core.mac_native import App, Element, Item, MacError, MacNative, Window
-from gpt_project.core.stop_signal import Stopped, StopSignal
+from cortex_engine import api
+from cortex_engine.core import mac_control as mc
+from cortex_engine.core import mac_cursor, mac_native
+from cortex_engine.core.local_browser import NotDone, Unclear
+from cortex_engine.core.local_workspace import WorkspaceError
+from cortex_engine.core.mac_native import App, Element, Item, MacError, MacNative, Window
+from cortex_engine.core.stop_signal import Stopped, StopSignal
 from tests.test_local_agent import User, call, chat, local, owner, script  # noqa: F401
 from tests.test_local_browser import turn
 from tests.test_page_history import open_page, page, server  # noqa: F401
@@ -1721,7 +1721,7 @@ def test_the_turn_has_only_the_macs_tools(control, monkeypatch):
 
 
 def test_no_other_agent_has_them():
-    from gpt_project.core.local_agent import _PARAMETERS
+    from cortex_engine.core.local_agent import _PARAMETERS
 
     assert not [name for name in _PARAMETERS if name.startswith("mac_")]
 

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from gpt_project.api import app  # noqa: E402
+from cortex_engine.api import app  # noqa: E402
 
 BUGGY = '''"""Small statistics helpers."""
 

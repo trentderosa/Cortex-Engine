@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from gpt_project.core.chat_service import ChatService
+from cortex_engine.core.chat_service import ChatService
 
 HOURS = "The New York Stock Exchange opens at 9:30 a.m. Eastern Time, Monday to Friday."
 RESULTS = [
@@ -141,7 +141,8 @@ def test_what_does_not_ask_for_a_quote(service, question):
 
 @pytest.mark.parametrize("question, live", [
     ("What's the weather in Boston?", True), ("weather", True), ("Will it rain tomorrow?", True), ("is it cold outside", True), ("How hot is it in Phoenix", True), ("temperature right now", True), ("Forecast for Denver", True), ("Do I need an umbrella, is rain coming tonight?", True),
-    ("Boston weather", True), ("weather boston", True), ("what is the Boston weather", True), ("New York weather tomorrow", True), ("Will it be rainy in Boston this weekend?", True), ("severe weather", False), ("weather balloons", False), ("What is a weather forecast", False),
+    ("Boston weather", True), ("weather boston", True), ("what is the Boston weather", True), ("New York weather tomorrow", True), ("Will it be rainy in Boston this weekend?", True), ("hourly forecast", True), ("10 day forecast", True), ("weather update", True), ("my weather", True), ("weather forecast", True), ("check the weather", True), ("Boston weather please", True), ("show me the 10-day weather forecast", True),
+    ("give me a 30 day forecast of cash flow", False), ("extended forecast model in my document", False), ("fix my weather app", False), ("add weather radar to the project", False), ("my weather dashboard code crashes", False), ("Can you check the weather station firmware?", False), ("summarize the hourly forecast section of the report", False), ("severe weather", False), ("weather balloons", False), ("What is a weather forecast", False),
     ("how does the weather affect flights", False), ("why does it rain", False), ("best hotel in Boston", False), ("What is a cold front?", False), ("I have a cold now", False), ("Which window is open today?", False), ("train to Boston today", False), ("history of weather balloons", False),
 ])  # fmt: skip
 def test_what_asks_for_the_weather_now(service, question, live):
@@ -174,13 +175,13 @@ def test_the_place_is_found_also_before_a_question_mark(service, question):
     assert service._extract_weather_location_from_question(question) == "Boston"
 
 
-@pytest.mark.parametrize("question, place", [("current Boston weather", "Boston"), ("Boston weather forecast", "Boston"), ("weather in the city of London", "the city of London"), ("10 day forecast for Salt Lake City", "Salt Lake City"), ("New York weather this weekend", "New York")])
+@pytest.mark.parametrize("question, place", [("current Boston weather", "Boston"), ("Boston weather please", "Boston"), ("Boston weather forecast", "Boston"), ("weather in the city of London", "the city of London"), ("10 day forecast for Salt Lake City", "Salt Lake City"), ("New York weather this weekend", "New York")])
 def test_only_the_place_is_looked_up(service, question, place):
     assert service._extract_weather_location_from_question(question) == place
 
 
 @pytest.mark.parametrize("question", [
-    "what is the current weather", "local weather", "today's weather", "today’s weather", "my weather", "weather forecast", "what is the weather forecast", "weather update", "weather radar", "weather please",
+    "what is the current weather", "local weather", "today's weather", "today’s weather", "my weather", "weather forecast", "what is the weather forecast", "weather update", "weather radar", "weather please", "weather in the morning",
     "hourly forecast", "10 day forecast", "10-day weather forecast", "what's the weather forecast for today", "what is the weather forecast for this weekend", "demand forecast", "how is your weather", "I love this weather", "weather", "weather tomorrow", "bad weather",
 ])  # fmt: skip
 def test_a_word_that_is_no_place_is_never_looked_up_as_one(service, question):

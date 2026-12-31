@@ -37,7 +37,7 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: DB_PATH
-        value: /var/data/gpt_project.db
+        value: /var/data/cortex.db
       - key: CREATOR_EMAIL
         sync: false
       - key: CREATOR_PASSWORD

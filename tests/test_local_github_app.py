@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core.local_agent import GITHUB_TOOLS
+from cortex_engine import api
+from cortex_engine.core.local_agent import GITHUB_TOOLS
 from tests.test_local_agent import EDIT, User, call, chat, decide, local, owner, script  # noqa: F401
 from tests.test_local_git import git
 from tests.test_local_ci_log import CHECKS, LOG

@@ -398,9 +398,9 @@ def main() -> int:
 
     from scripts.live_agent_commands_check import app  # noqa: F401  points the app at a throwaway database, so import it first
 
-    from gpt_project import api
-    from gpt_project.core import local_review
-    from gpt_project.core.stop_signal import StopSignal
+    from cortex_engine import api
+    from cortex_engine.core import local_review
+    from cortex_engine.core.stop_signal import StopSignal
 
     if missing := set(args.models) - set(api.llm.list_models()):
         parser.error(f"not installed: {', '.join(sorted(missing))}")

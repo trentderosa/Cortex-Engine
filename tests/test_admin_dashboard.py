@@ -5,9 +5,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core.config import WEB_DIR
-from gpt_project.core.storage import ChatStorage
+from cortex_engine import api
+from cortex_engine.core.config import WEB_DIR
+from cortex_engine.core.storage import ChatStorage
 
 CREATOR = "dashboard-creator@example.com"
 PASSWORD = "creator password 1"

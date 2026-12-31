@@ -10,11 +10,11 @@ import pytest
 import uvicorn
 from starlette.testclient import TestClient
 
-from gpt_project import api
-from gpt_project.core import local_actions, local_agent
-from gpt_project.core.local_actions import Autopilot
-from gpt_project.core.local_github import GitHub
-from gpt_project.core.local_workspace import WorkspaceError
+from cortex_engine import api
+from cortex_engine.core import local_actions, local_agent
+from cortex_engine.core.local_actions import Autopilot
+from cortex_engine.core.local_github import GitHub
+from cortex_engine.core.local_workspace import WorkspaceError
 from tests.test_local_agent import BUGGY, EDIT, User, call, chat, decide, local, owner, script, stop_url  # noqa: F401
 from tests.test_local_git import commit, git
 from tests.test_local_github import NAME, TOKEN, folder, github, head, pytestmark  # noqa: F401
@@ -415,7 +415,7 @@ def test_a_change_that_can_not_be_written_leaves_nothing_behind(free, local, own
     def full(*_):
         raise WorkspaceError("The disk is full.")
 
-    monkeypatch.setattr("gpt_project.core.local_workspace.Workspace.write", full)
+    monkeypatch.setattr("cortex_engine.core.local_workspace.Workspace.write", full)
     _, payload, _ = go(local, owner, monkeypatch, free, [FIX], "It failed.")
     assert payload["agent"]["steps"][0]["summary"] == "The disk is full." and payload["agent"]["changes"] == [] and (folder / "calc.py").read_text() == BUGGY
 

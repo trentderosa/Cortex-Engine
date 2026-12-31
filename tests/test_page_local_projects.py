@@ -4,8 +4,8 @@ import threading
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import local_commands as lc
+from cortex_engine import api
+from cortex_engine.core import local_commands as lc
 from tests.test_local_agent import EDIT, call
 from tests.test_local_github import folder as shop_folder  # noqa: F401
 from tests.test_local_github import github  # noqa: F401

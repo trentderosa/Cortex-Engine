@@ -23,9 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_agent_commands_check import TestClient, app, ask  # noqa: E402  (also points the app at a throwaway database)
 
-from gpt_project import api  # noqa: E402
-from gpt_project.core.local_agent import MAX_STEPS  # noqa: E402
-from gpt_project.core.sandbox import NAME, find_container_cli  # noqa: E402
+from cortex_engine import api  # noqa: E402
+from cortex_engine.core.local_agent import MAX_STEPS  # noqa: E402
+from cortex_engine.core.sandbox import NAME, find_container_cli  # noqa: E402
 
 FILES = {
     "README.md": "# Shop\n\nPrices, stock and orders for a small shop. Run the tests with `pytest -q`.\n",

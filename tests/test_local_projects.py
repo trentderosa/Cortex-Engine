@@ -5,8 +5,8 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from gpt_project import api
-from gpt_project.core.local_store import LocalStore
+from cortex_engine import api
+from cortex_engine.core.local_store import LocalStore
 from tests.test_local_agent import EDIT, User, call, chat, decide, folder, local, owner, project, script  # noqa: F401
 from tests.test_sandbox import set_up, tool  # noqa: F401
 

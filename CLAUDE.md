@@ -11,7 +11,7 @@ This file overrides Trent's global `~/.claude/CLAUDE.md` wherever they conflict.
 - **After every completed task or commit:** update it (current status, what changed, test
   results with real commands and output, next priorities, open questions). Keep it current, not
   append-only.
-- `CODEX_HANDOFF.md` and `CORTEX_PROGRESS.md` are historical records from the July 2026 session.
+- `Context Handoff/CODEX_HANDOFF.md` and `Context Handoff/CORTEX_PROGRESS.md` are historical records from the July 2026 session.
   Read them for background; do not keep them in sync. New history goes in the handoff's
   changelog section.
 
@@ -120,7 +120,7 @@ every claim against the code before acting on it.
 Rules for the team:
 - Give local workers small, self-contained briefs with explicit files, acceptance criteria, and
   the test command that proves completion. Broad refactors stay with Claude.
-- Local workers never read `.env`, secrets, or `gpt_project.db`, and never push or merge.
+- Local workers never read `.env`, secrets, or `cortex.db`, and never push or merge.
 - A task is done only when pytest passes (real output recorded) and Claude has approved the diff.
 
 ## 4. Git and branches
@@ -159,7 +159,7 @@ Rules for the team:
   ```
 - Tests: `~/.venvs/cortex-engine/bin/python -m pytest -q -p no:cacheprovider` (config in
   `pytest.ini`; `tests/conftest.py` forces a temp DB, a dummy API key, and disables web search and
-  live updates, so tests never touch `gpt_project.db` or the network). `-p no:cacheprovider`
+  live updates, so tests never touch `cortex.db` or the network). `-p no:cacheprovider`
   keeps `.pytest_cache` out of OneDrive.
 - CI (`.github/workflows/ci.yml`) runs the full suite on every PR into `main` and every push to `main`, once on SQLite and
   once with the app on Postgres 16. Both checks must be green before a merge.

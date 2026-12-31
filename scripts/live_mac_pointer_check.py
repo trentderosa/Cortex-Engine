@@ -45,10 +45,10 @@ def window() -> None:
 if sys.argv[1:] == ["window"]:
     window()
 
-from gpt_project.core import mac_control as mc  # noqa: E402
-from gpt_project.core.mac_cursor import Cursor  # noqa: E402
-from gpt_project.core.mac_native import Item, MacNative  # noqa: E402
-from gpt_project.core.stop_signal import StopSignal  # noqa: E402
+from cortex_engine.core import mac_control as mc  # noqa: E402
+from cortex_engine.core.mac_cursor import Cursor  # noqa: E402
+from cortex_engine.core.mac_native import Item, MacNative  # noqa: E402
+from cortex_engine.core.stop_signal import StopSignal  # noqa: E402
 
 failed = []
 

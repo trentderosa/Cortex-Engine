@@ -3,7 +3,7 @@ import textwrap
 
 import pytest
 
-from gpt_project.core.fake_tests import is_test, look
+from cortex_engine.core.fake_tests import is_test, look
 
 GOOD = "from calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n    assert add(0, 0) == 0\n"
 

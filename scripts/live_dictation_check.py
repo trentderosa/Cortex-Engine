@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import uvicorn  # noqa: E402
 import websockets  # noqa: E402
 
-from gpt_project import api  # noqa: E402
+from cortex_engine import api  # noqa: E402
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 SENTENCE = "Rename the function in the calculator module, write a pytest for negative numbers, and open a pull request."
@@ -120,7 +120,7 @@ def main() -> None:
     subprocess.run(["say", "-o", str(FOLDER / "a.aiff"), SENTENCE], check=True)
     spoken = FOLDER / "a.wav"
     subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@48000", str(FOLDER / "a.aiff"), str(spoken)], check=True)
-    alone = "import sys; from gpt_project.core.speech import Dictation; print(Dictation().transcribe(open(sys.argv[1], 'rb').read(), 'audio/wav'))"
+    alone = "import sys; from cortex_engine.core.speech import Dictation; print(Dictation().transcribe(open(sys.argv[1], 'rb').read(), 'audio/wav'))"
     done = subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", sys.executable, "-c", alone, str(spoken)], capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
     check("the model without any network", right(done.stdout), repr(done.stdout.strip() or done.stderr[-300:]))
     only_this_computer()

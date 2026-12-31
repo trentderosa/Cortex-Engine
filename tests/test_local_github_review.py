@@ -1,7 +1,7 @@
 """Ways in which something could reach GitHub unseen, or the user's work could get lost. All found in review (see test_local_github.py)."""
 import pytest
 
-from gpt_project.core.local_git import GitError
+from cortex_engine.core.local_git import GitError
 from tests.test_local_git import commit, git
 from tests.test_local_github import TOKEN, branch, folder, github, head, hub, perform, propose, pytestmark  # noqa: F401
 

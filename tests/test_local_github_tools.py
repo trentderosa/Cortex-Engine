@@ -4,9 +4,9 @@ from dataclasses import replace
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core.local_git import GitError
-from gpt_project.core.local_workspace import WorkspaceError
+from cortex_engine import api
+from cortex_engine.core.local_git import GitError
+from cortex_engine.core.local_workspace import WorkspaceError
 from tests.test_local_agent import call, chat, local, owner, script  # noqa: F401
 from tests.test_local_autonomy import free  # noqa: F401
 from tests.test_local_git import commit, git

@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import listening, voice
-from gpt_project.core.listening import BLOCK, RATE, Ear, Heard, ListenError, Listener, Session
-from gpt_project.core.mac_control import OWN_WINDOW, MacControl
-from gpt_project.core.voice import Speaker, VoiceError, plain
+from cortex_engine import api
+from cortex_engine.core import listening, voice
+from cortex_engine.core.listening import BLOCK, RATE, Ear, Heard, ListenError, Listener, Session
+from cortex_engine.core.mac_control import OWN_WINDOW, MacControl
+from cortex_engine.core.voice import Speaker, VoiceError, plain
 from tests.test_dictation import Stand_in
 from tests.test_local_agent import User
 from tests.test_local_projects import local  # noqa: F401

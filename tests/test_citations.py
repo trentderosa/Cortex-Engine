@@ -4,9 +4,9 @@ import sqlite3
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core.chat_service import ChatService
-from gpt_project.core.storage import ChatStorage
+from cortex_engine import api
+from cortex_engine.core.chat_service import ChatService
+from cortex_engine.core.storage import ChatStorage
 from tests.test_attachments import make_pdf
 
 PDF = make_pdf([["Opening page."], ["The launch budget is 88,400 dollars."]])

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from gpt_project.core.speech import MODEL_DIR, MODEL_FILES, MODEL_NAME, Dictation  # noqa: E402
+from cortex_engine.core.speech import MODEL_DIR, MODEL_FILES, MODEL_NAME, Dictation  # noqa: E402
 
 REPO = f"Systran/faster-whisper-{MODEL_NAME}"
 REVISION = "d1d751a5f8271d482d14ca55d9e2deeebbae577f"

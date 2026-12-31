@@ -7,12 +7,12 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from gpt_project import api
-from gpt_project.core import chat_service
-from gpt_project.core.attachments import Document, build_document_context
-from gpt_project.core.config import AttachmentLimits
-from gpt_project.core.documents import chunk_document
-from gpt_project.core.sources_only import (
+from cortex_engine import api
+from cortex_engine.core import chat_service
+from cortex_engine.core.attachments import Document, build_document_context
+from cortex_engine.core.config import AttachmentLimits
+from cortex_engine.core.documents import chunk_document
+from cortex_engine.core.sources_only import (
     CORRECTED_TITLE,
     LEFT_OUT,
     MAX_INSTRUCTIONS_CHARS,

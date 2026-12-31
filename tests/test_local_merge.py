@@ -8,17 +8,17 @@ from pathlib import Path
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import local_merge as lm
-from gpt_project.core import local_review as lr
-from gpt_project.core.local_agent import GITHUB_TOOLS
-from gpt_project.core.local_commands import CommandRunner
-from gpt_project.core.local_git import GitError
-from gpt_project.core.local_merge import Merger
-from gpt_project.core.local_store import LocalStore
-from gpt_project.core.local_workspace import Workspace, WorkspaceError
-from gpt_project.core.sandbox import IMAGES
-from gpt_project.core.stop_signal import Stopped, StopSignal
+from cortex_engine import api
+from cortex_engine.core import local_merge as lm
+from cortex_engine.core import local_review as lr
+from cortex_engine.core.local_agent import GITHUB_TOOLS
+from cortex_engine.core.local_commands import CommandRunner
+from cortex_engine.core.local_git import GitError
+from cortex_engine.core.local_merge import Merger
+from cortex_engine.core.local_store import LocalStore
+from cortex_engine.core.local_workspace import Workspace, WorkspaceError
+from cortex_engine.core.sandbox import IMAGES
+from cortex_engine.core.stop_signal import Stopped, StopSignal
 from tests.test_local_agent import BUGGY, EDIT, call, chat, local, owner, script  # noqa: F401
 from tests.test_local_autonomy import BRANCH, FIX, PR, TESTS, free, go, push, switch  # noqa: F401
 from tests.test_local_git import commit, git

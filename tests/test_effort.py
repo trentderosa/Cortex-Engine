@@ -5,9 +5,9 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from gpt_project import api
-from gpt_project.core.config import resolve_llm_settings
-from gpt_project.core.llm_wrapper import LLMBadRequest, LLMEmptyResponse, LLMWrapper, OllamaBackend, _read_efforts
+from cortex_engine import api
+from cortex_engine.core.config import resolve_llm_settings
+from cortex_engine.core.llm_wrapper import LLMBadRequest, LLMEmptyResponse, LLMWrapper, OllamaBackend, _read_efforts
 from tests.test_page_history import open_page, page, pytestmark as needs_node, server  # noqa: F401
 
 QWEN = {"thinking": {"values": [False, "off", "low", "high", "xhigh"], "default": "high"}}  # as Ollama 0.40.22 answers

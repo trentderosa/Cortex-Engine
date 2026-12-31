@@ -5,10 +5,10 @@ import shutil
 
 import pytest
 
-from gpt_project.core import local_github as lh
-from gpt_project.core.local_git import GitError, find_repo
-from gpt_project.core.local_github import GitHub, repo_name
-from gpt_project.core.local_workspace import Workspace, WorkspaceError
+from cortex_engine.core import local_github as lh
+from cortex_engine.core.local_git import GitError, find_repo
+from cortex_engine.core.local_github import GitHub, repo_name
+from cortex_engine.core.local_workspace import Workspace, WorkspaceError
 from tests.test_local_git import commit, git
 
 pytestmark = pytest.mark.skipif(not shutil.which("git") or os.name == "nt", reason="needs git and a POSIX shell")

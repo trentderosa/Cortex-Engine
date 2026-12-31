@@ -5,15 +5,15 @@ from dataclasses import replace
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import local_agent, local_workers
-from gpt_project.core import local_review as lr
-from gpt_project.core.llm_wrapper import LLMUnavailable
-from gpt_project.core.local_git import GitError
-from gpt_project.core.local_merge import Merger
-from gpt_project.core.local_store import LocalStore
-from gpt_project.core.local_workers import audit, level
-from gpt_project.core.stop_signal import StopSignal
+from cortex_engine import api
+from cortex_engine.core import local_agent, local_workers
+from cortex_engine.core import local_review as lr
+from cortex_engine.core.llm_wrapper import LLMUnavailable
+from cortex_engine.core.local_git import GitError
+from cortex_engine.core.local_merge import Merger
+from cortex_engine.core.local_store import LocalStore
+from cortex_engine.core.local_workers import audit, level
+from cortex_engine.core.stop_signal import StopSignal
 from tests.test_local_agent import BUGGY, Script, User, call, chat, local, owner, script, stop_url  # noqa: F401
 from tests.test_local_autonomy import BRANCH, FIX, FIXED, PR, TESTS, free, push, switch  # noqa: F401
 from tests.test_local_git import commit, git
