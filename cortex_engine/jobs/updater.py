@@ -44,10 +44,9 @@ def fetch_stock_quotes(symbols: list[str]) -> list[dict]:
     rows = []
     for symbol in symbols:
         if quote := fetch_quote(symbol, get):
-            made = quote["time"]
             rows.append({
                 "symbol": quote["symbol"], "close": quote["price"], "volume": quote["volume"] if quote["volume"] is not None else "N/A",
-                "date": f"{made:%Y-%m-%d}" if made else "N/A", "time": f"{made:%H:%M %Z}" if made else "N/A",
+                "date": quote["date"] or "N/A", "time": quote["time"] or "N/A", "source": quote["source"],
             })
     return rows
 
