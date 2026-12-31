@@ -99,7 +99,7 @@ Run the tests. They use a scripted model and a temporary database, and need neit
 
 ## Tests and CI
 
-GitHub Actions runs the whole suite twice on every pull request, once on SQLite and once on Postgres 16. Both have to pass before a merge. As of December 30, 2026, there are **4,313 tests**. On a Mac all of them pass on both databases. In CI, which runs on Linux, **4,300 pass** and 13 are skipped, because they need a Mac's file system or the optional local packages.
+GitHub Actions runs the whole suite twice on every pull request, once on SQLite and once on Postgres 16. Both have to pass before a merge. As of December 31, 2026, there are **4,321 tests**. On a Mac all of them pass on both databases. In CI, which runs on Linux, **4,308 pass** and 13 are skipped, because they need a Mac's file system or the optional local packages.
 
 The privacy rules are tested as well: in local-only mode the HTTP clients are replaced and the tests check that nothing was called. The scripts named `scripts/live_*` check the parts that need a real model, VM, browser or screen, and are run by hand.
 

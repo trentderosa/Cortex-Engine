@@ -211,6 +211,15 @@ def test_the_request_and_its_citations():
     assert body["store"] is False and body["tool_choice"] == "required" and body["max_tool_calls"] == 3 and body["reasoning"] == {"effort": "low"} and body["input"] == [{"role": "user", "content": BEST}]
 
 
+def test_pages_that_were_looked_at_stand_in_for_missing_citations():
+    call = {**SEARCHED, "action": {"type": "search", "queries": ["q"], "sources": [{"type": "api", "name": "oai-sports"}, {"type": "url", "url": "oai-finance"}, {"type": "url", "url": "https://www.espn.com/nfl?utm_source=openai"}]}}
+    backend, sent = openai_backend(response(call, message("Two teams are 13-2.")))
+    assert [(p["title"], p["url"]) for p in backend.search_web([], "", "gpt-6-luna", True, None)[1]] == [("www.espn.com", "https://www.espn.com/nfl")]
+    assert sent[0][1]["include"] == ["web_search_call.action.sources"]
+    backend, _ = openai_backend(response(call, message("Two.", ("https://nfl.com/a", "NFL"))))
+    assert [p["url"] for p in backend.search_web([], "", "gpt-6-luna", True, None)[1]] == ["https://nfl.com/a"], "real citations come alone"
+
+
 def test_without_a_search_and_with_a_wrong_time_zone():
     backend, sent = openai_backend(response(message("NO SEARCH")))
     assert backend.search_web([], "", "gpt-4o", False, "Not/There") == ("NO SEARCH", [], False)
@@ -284,17 +293,20 @@ def test_the_other_search_never_looks_for_pronouns_alone(ask):
 
 
 META = {"symbol": "AAPL", "currency": "USD", "regularMarketPrice": 339.98, "previousClose": 343.4, "regularMarketTime": 1798664401, "exchangeTimezoneName": "America/New_York", "regularMarketVolume": 5}
+CNBC = {"symbol": "AAPL", "code": 0, "last": "1,339.98", "change_pct": "-1.00%", "currencyCode": "USD", "last_time": "2026-12-30", "timeZone": "EST", "volume": "7"}
 
 
 class Reply:
-    def __init__(self, status=200, meta=META):
-        self.status, self.meta = status, meta
+    def __init__(self, status=200, meta=META, cnbc=None):
+        self.status, self.meta, self.cnbc = status, meta, cnbc
 
     def raise_for_status(self):
         if self.status != 200:
             raise requests.HTTPError(str(self.status))
 
     def json(self):
+        if self.cnbc:
+            return {"FormattedQuoteResult": {"FormattedQuote": [self.cnbc]}}
         return {"chart": {"result": [{"meta": self.meta}] if self.meta else None}}
 
 
@@ -303,6 +315,8 @@ def yahoo(asked, down=()):
     def get(url, params=None, timeout=None, headers=None):
         asked.append(url)
         named = (headers or {}).get("User-Agent", "python-requests/2")
+        if "cnbc" in url:
+            return Reply(200 if "cnbc" not in down else 503, cnbc={**CNBC, "symbol": params["symbols"]})
         return Reply(429 if named.startswith("python-requests") or [host for host in down if host in url] else 200)
 
     return get
@@ -311,7 +325,8 @@ def yahoo(asked, down=()):
 @pytest.mark.parametrize("down", [(), ("query1",)])
 def test_a_quote_has_a_real_price(ask, down):
     asked = []
-    _, _, model, _ = ask("What is AAPL trading at?", get=yahoo(asked, down))
+    answer, _, model, _ = ask("What is AAPL trading at?", get=yahoo(asked, down))
+    assert "Sources: [Yahoo Finance: AAPL](https://finance.yahoo.com/quote/AAPL)" in answer
     line = "AAPL: price=339.98, change=-1.00%, currency=USD, time of this price=2026-12-30 16:00 EST"
     assert line in model.asked[0] and line in model.searches[0][1] and model.searches[0][2]["required"] is False, "with the price known, the model need not search"
     assert [url.split("/")[2][:6] for url in asked] == (["query1", "query2"] if down else ["query1"]) and all(url.endswith("/chart/AAPL") for url in asked)
@@ -339,6 +354,27 @@ def test_and_another_stock(ask):
     assert [url.rsplit("/", 1)[1] for url in asked] == ["TSLA"]
 
 
+def test_cnbc_has_the_price_where_yahoo_refuses_the_server(ask):
+    asked = []
+    answer, _, model, _ = ask("What is AAPL trading at?", get=yahoo(asked, ("yahoo",)))
+    assert "AAPL: price=1339.98, change=-1.00%, currency=USD, time of this price=2026-12-30 [CNBC: AAPL](https://www.cnbc.com/quotes/AAPL)" in model.asked[0]
+    assert len(asked) == 3 and "cnbc.com" in asked[2] and "Sources: [CNBC: AAPL](https://www.cnbc.com/quotes/AAPL)" in answer
+
+
+@pytest.mark.parametrize("found, change, clock", [
+    ({"last": "5", "change_pct": "UNCH", "last_time": "2026-12-31T10:16:11.062-0500", "timeZone": "EST"}, 0.0, "10:16 EST"), ({"last": "5"}, None, ""), ({"code": 1, "symbol": "NOPE"}, None, None), ({"last": ""}, None, None),
+])  # fmt: skip
+def test_what_cnbc_can_answer(found, change, clock):
+    quote = quotes.fetch_quote("X", lambda url, **k: Reply(cnbc=found) if "cnbc" in url else Reply(429, meta=None))
+    assert quote is None if clock is None else (quote["price"], quote["change"], quote["time"]) == (5.0, change, clock)
+
+
+def test_an_index_has_its_name_at_cnbc():
+    asked = []
+    quotes.fetch_quote("^GSPC", lambda url, params, **k: asked.append(params.get("symbols")) or Reply(429, meta=None))
+    assert asked == [None, None, ".SPX"]
+
+
 def test_when_the_market_opens_needs_no_quote(ask):
     asked = []
     _, _, model, _ = ask("what time does the stock market open", get=yahoo(asked))
@@ -353,9 +389,9 @@ def test_no_price_is_no_quote(meta):
 def test_a_quote_with_little_known_and_an_index():
     asked = []
     found = quotes.fetch_quote("GSPC", lambda url, **k: asked.append(url) or Reply(meta={"regularMarketPrice": 7000, "exchangeTimezoneName": "No/Where", "regularMarketTime": 1}))
-    assert quotes.as_line(found) == "- GSPC: price=7000.0" and asked[0].endswith("/%5EGSPC")
+    assert quotes.as_line(found) == "- GSPC: price=7000.0 [Yahoo Finance: GSPC](https://finance.yahoo.com/quote/%5EGSPC)" and asked[0].endswith("/%5EGSPC")
 
 
 def test_the_updater_uses_the_same_quotes(monkeypatch):
     monkeypatch.setattr(updater.requests, "get", yahoo([]))
-    assert updater.fetch_stock_quotes(["AAPL"]) == [{"symbol": "AAPL", "close": 339.98, "volume": 5, "date": "2026-12-30", "time": "16:00 EST"}]
+    assert updater.fetch_stock_quotes(["AAPL"]) == [{"symbol": "AAPL", "close": 339.98, "volume": 5, "date": "2026-12-30", "time": "16:00 EST", "source": "Yahoo Finance"}]

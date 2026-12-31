@@ -625,25 +625,35 @@ class OpenAIBackend:
             # One attempt only: there is another search behind it, and the user is waiting.
             response = self._client.with_options(timeout=SEARCH_TIMEOUT, max_retries=0).responses.create(
                 model=model, instructions=instructions, input=turns, tools=[{"type": "web_search", "user_location": where}],
-                tool_choice="required" if required else "auto", max_tool_calls=MAX_SEARCHES, max_output_tokens=3000, store=False, **thinking,
+                tool_choice="required" if required else "auto", max_tool_calls=MAX_SEARCHES, max_output_tokens=3000, store=False,
+                include=["web_search_call.action.sources"], **thinking,
             )
         except self._openai.OpenAIError as exc:
             raise self._map(exc) from exc
         if response.status in ("failed", "cancelled"):
             raise LLMError()
-        searched, texts, pages = False, [], {}
+        searched, texts, pages, looked_at = False, [], {}, {}
+
+        def add(to: dict, link: str | None, title: str | None) -> None:
+            url = _TRACKING.sub("", link or "")
+            if re.fullmatch(r"https?://[^\s<>()\[\]]+(?:\([^\s<>()\[\]]*\)[^\s<>()\[\]]*)*", url):
+                title = " ".join(re.sub(r"[\[\]<>`*_\\]", " ", title or "").split())[:120]
+                to.setdefault(url, {"title": title or urlsplit(url).hostname or url, "url": url, "snippet": "", "provider": "openai"})
+
         for item in response.output or []:
-            searched = searched or item.type == "web_search_call"
+            if item.type == "web_search_call":
+                searched = True
+                for source in getattr(item.action, "sources", None) or []:
+                    add(looked_at, getattr(source, "url", None), None)
             for part in item.content if item.type == "message" else []:
                 if part.type != "output_text":
                     continue
                 texts.append(_TRACKING.sub("", part.text))
                 for note in part.annotations or []:
-                    url = _TRACKING.sub("", note.url) if note.type == "url_citation" else ""
-                    if re.fullmatch(r"https?://[^\s<>()\[\]]+(?:\([^\s<>()\[\]]*\)[^\s<>()\[\]]*)*", url):
-                        title = " ".join(re.sub(r"[\[\]<>`*_\\]", " ", note.title or "").split())[:120]
-                        pages.setdefault(url, {"title": title or urlsplit(url).hostname or url, "url": url, "snippet": "", "provider": "openai"})
-        return "\n".join(texts).strip(), list(pages.values())[:8], searched
+                    if note.type == "url_citation":
+                        add(pages, note.url, note.title)
+        # OpenAI's live feeds of scores and prices have no citations. Then the pages that the search looked at are what the user can check.
+        return "\n".join(texts).strip(), list((pages or looked_at).values())[:8], searched
 
     def analyze_image(self, image_data_url: str, instruction: str | None = None, model: str | None = None) -> str:
         model = model or self._settings.model

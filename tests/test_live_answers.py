@@ -91,7 +91,7 @@ def test_an_ordinary_question_keeps_the_models_answer(ask, way, question, answer
 @pytest.mark.parametrize("answer", ["Nvidia is up a little today.", "NVDA trades at $512.25, up 2.45% today."])
 def test_a_quote_is_context_and_the_model_answers(ask, way, answer):
     said, asked, looked = ask(way, "What is NVDA trading at?", answer)
-    assert said == answer and "NVDA: price=512.25, change=+2.45%" in asked[0] and [url for url in looked if "yahoo" in url] == ["https://query1.finance.yahoo.com/v8/finance/chart/NVDA"]
+    assert said == answer + "\n\nSources: [Yahoo Finance: NVDA](https://finance.yahoo.com/quote/NVDA)" and "NVDA: price=512.25, change=+2.45%" in asked[0] and [url for url in looked if "yahoo" in url] == ["https://query1.finance.yahoo.com/v8/finance/chart/NVDA"]
 
 
 @both
@@ -110,7 +110,7 @@ def test_the_weather_is_context_and_the_model_answers(ask, way):
 def test_a_refusal_is_answered_again_by_the_model_and_never_by_a_template(ask, way):
     refusal = "I don't have access to live data. As of my last update it was higher."
     said, asked, _ = ask(way, "How is the stock market doing today?", refusal, "Stocks are up today.")
-    assert said == "Stocks are up today." and len(asked) == 2
+    assert said.startswith("Stocks are up today.\n\nSources: [Yahoo Finance: SPY](") and len(asked) == 2
     said, asked, _ = ask(way, "How is the stock market doing today?", refusal, results=False, quotes=False)
     assert said == refusal, "even then the words are the model's"
 
