@@ -522,7 +522,7 @@ def _command(runner: CommandRunner | None, arguments: dict, proposed: list[Chang
 def _target(name: str, raw: object) -> str:
     given = raw if isinstance(raw, dict) else {}
     number = f"#{given['number']}" if given.get("number") and name in _GITHUB_NAMES else ""
-    return str(given.get("query") or given.get("path") or given.get("url") or given.get("direction") or number or ("." if name in ("list_files", "search_files", "git_diff") else ""))[:200]
+    return str(given.get("query") or given.get("path") or given.get("url") or given.get("app_name") or given.get("direction") or number or ("." if name in ("list_files", "search_files", "git_diff") else ""))[:200]
 
 
 def _begins(name: str, raw: object) -> dict:

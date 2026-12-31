@@ -1,7 +1,10 @@
 """A safe look at Mac Control on the real Mac. It never moves the mouse, presses a key, or saves or prints what is on the screen.
 
 Usage: ~/.venvs/cortex-engine/bin/python scripts/live_mac_check.py
+More, and only with these: --look 4 also asks the local model about the real screen that many times and prints only how many places it found (about 8 seconds each).
+--open Calculator also opens that app the way the agent does, and does nothing in it.
 """
+import argparse
 import base64
 import sys
 import tempfile
@@ -14,6 +17,10 @@ sys.path.insert(0, str(ROOT))
 from gpt_project.core.mac_control import MacControl, MacTurn, never, no_picture, png, risks, target  # noqa: E402
 from gpt_project.core.mac_native import API_DISABLED, MacNative  # noqa: E402
 
+asked = argparse.ArgumentParser()
+asked.add_argument("--look", type=int, default=0)
+asked.add_argument("--open", default="")
+asked = asked.parse_args()
 failed = []
 
 
@@ -79,5 +86,30 @@ if not problem:
         before = set(Path(tempfile.gettempdir()).glob("cortex-*"))
         check("a picture has the display's points", len(native.picture()) == 4 * width * height)
         check("the picture's file is gone", set(Path(tempfile.gettempdir()).glob("cortex-*")) <= before)
+
+if asked.look and not problem:
+    from gpt_project.core.config import OLLAMA_DEFAULT_MODEL, LLMSettings  # noqa: E402
+    from gpt_project.core.llm_wrapper import OllamaBackend  # noqa: E402
+
+    backend = OllamaBackend(LLMSettings(True, "ollama", OLLAMA_DEFAULT_MODEL, "http://127.0.0.1:11434", 65536, 120.0))
+    questions = ["", "What is on the screen? List every window, button, tab, link and icon with its text.", "Which app is in front, and what is in its window?", "Read all of the text on the screen."]
+    for number in range(asked.look):
+        turn = MacTurn(control)
+        requests, stream = [], backend._stream
+        backend._stream = lambda *a: (requests.append(1), stream(*a))[1]
+        turn.look_at = lambda picture, question: backend.look(picture, question, OLLAMA_DEFAULT_MODEL, turn.stop, 65536)
+        began = time.monotonic()
+        try:
+            text, summary = turn.mac_look(questions[number % len(questions)])
+            check(f"mac_look {number + 1}", "places found" in summary and not summary.startswith("0 "), f"{summary}, {len(requests)} request(s), {time.monotonic() - began:.1f} s")
+        except Exception as exc:
+            check(f"mac_look {number + 1}", False, f"{type(exc).__name__}: {exc}")
+        backend._stream = stream
+if asked.open and not problem:
+    turn = MacTurn(control)
+    began = time.monotonic()
+    text, summary = turn.mac_open_app(asked.open)
+    check(f"mac_open_app {asked.open}", summary == "in front" and not turn.actions, f"{summary}, {time.monotonic() - began:.1f} s")
+    check("it is really in front", turn.mac_frontmost_app()[1].casefold() == asked.open.casefold(), turn.label)
 print("\nPassed." if not failed else f"\nFailed: {failed}")
 sys.exit(bool(failed))
