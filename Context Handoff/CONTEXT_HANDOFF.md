@@ -1252,6 +1252,16 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 - **Forgot password:** there is no email backend, so `/auth/forgot_password` answers 501 with a plain sentence, the same for every address. `PASSWORD_RESET_DEV_MODE` still gives a token. The page has a button "Forgot password?" that shows the server's sentence. Whoever forgets the password on cortex-engine.com can't get in by themselves: real email delivery would be a new feature.
 - **Repository:** the README says that sandboxes get a copy filtered by path, not one "without secrets". `LICENSE` is MIT.
 
+## 0.47 Hosted web search and stock quotes (2026-12-30, branch `fix/hosted-web-search-and-stock-quotes`)
+
+- **Web search on cortex-engine.com** runs through OpenAI's Responses API with the built-in `web_search` tool (`OpenAIBackend.search_web`, `ChatService._search_with_model`). It is a step of its own: it gets the latest turns, the question, the time and a quote if there is one, and gives back a short report with links. The ordinary answer is then made from that report, together with files, memory and profile, which the search never sees. In a chat of a project or with files it only sees what the user wrote, because earlier answers may quote them. In other chats it sees both sides, so an earlier answer that repeats something personal goes along (to OpenAI, which made that answer), with the instruction to keep personal details out of search queries.
+  - The model decides whether to search only for general questions. Sports, finance, news, people in office, schedules and anything with "right now" must be searched. What needs no search gets an ordinary answer without a search.
+  - If the answer has none of the cited links, up to three go below it as "Sources: ...".
+  - If it fails, takes over 40 s or finds nothing, the old search (Brave, Tavily, DuckDuckGo, Wikipedia) steps in. OpenAI's search runs only with the Web search switch on, and never with `WEB_SEARCH_PROVIDER=disabled` or `LOCAL_ONLY=true`.
+- **Follow-ups in the old search:** `_with_topic` puts a question such as "who is that right now" behind the user's last question that had a topic, so pronouns are not searched alone. A question with more than two words of its own topic stays as it is, and so does one with no such earlier question in the last 12 messages.
+- **Quotes** (`core/quotes.py`): Yahoo answered 429 to the default name of `requests`, so the app names itself. The second Yahoo host is the backup. Stooq (404) is gone, also from the updater.
+- Seen, not changed: `ALWAYS_WEB_SEARCH` is on by default, so the old search also runs when the user has switched Web search off.
+
 ## Next priorities (current; supersedes section 7 items 1–2)
 
 0. ~~Confirm the Render deploy~~ done: cortex-engine.com runs `main` in hosted mode since PR #4, and `/admin` works.
@@ -1272,6 +1282,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
+- **2026-12-30 (be)**: Hosted web search through OpenAI's web_search tool, follow-ups with their topic in the old search, and stock quotes that work again. Suite **4,299 passed**, on SQLite and on Postgres 16. See section 0.47.
 - **2026-12-30 (bd)**: Mac Control bound to one user and chat on the server, hashed session tokens and 30-day sessions, an honest forgot-password answer, MIT license. Suite **4,210 passed**, on SQLite and on Postgres 16. See section 0.46.
 - **2026-12-30 (bc)**: Repository and package renamed to Cortex Engine, old files removed or moved, new README. Suite **4,176 passed**, on SQLite and on Postgres 16. See section 0.45.
 - **2026-12-30 (bb)**: Hosted answers are never replaced by templates, Mac Control's switch opens no dialogs and its looks are faster, and Live Voice listens in the app instead of the browser. PR #48. See section 0.44.

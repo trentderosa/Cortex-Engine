@@ -14,6 +14,8 @@ import re
 import socket
 import time
 from typing import Generator, Iterator, Protocol
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import logging
 
@@ -530,6 +532,11 @@ IMAGE_MODEL = "gpt-image-2.6-flare"
 IMAGE_TIMEOUT = 150.0  # seconds. OpenAI says a complex image can take 2 minutes
 
 
+SEARCH_TIMEOUT = 40.0  # seconds for a whole web search of the model
+MAX_SEARCHES = 3  # searches and pages in one of them. Each search costs about a cent
+_TRACKING = re.compile(r"\?utm_source=(?:openai|chatgpt\.com)(?=$|[\s)#])|(?<=\?)utm_source=(?:openai|chatgpt\.com)&|&utm_source=(?:openai|chatgpt\.com)(?![\w.])")
+
+
 def _openai_options(model: str, temperature: float, max_tokens: int) -> dict:
     """The request options this model accepts. Reasoning models reject `max_tokens`, and `temperature` while they reason."""
     options: dict = {"max_completion_tokens": max_tokens}
@@ -605,6 +612,38 @@ class OpenAIBackend:
                     yield chunk.choices[0].delta.content
         except self._openai.OpenAIError as exc:
             raise self._map(exc) from exc
+
+    def search_web(self, turns: list[dict], instructions: str, model: str, required: bool, user_timezone: str | None) -> tuple[str, list[dict], bool]:
+        """OpenAI's own web search. (the text with its links, the pages it cites, whether it searched at all)"""
+        where: dict = {"type": "approximate"}  # without it, OpenAI assumes the United States
+        try:
+            where["timezone"] = ZoneInfo(user_timezone or "").key
+        except (ValueError, OSError, ZoneInfoNotFoundError):
+            pass
+        thinking = {"reasoning": {"effort": "low"}} if model == "gpt-6-luna" else {}
+        try:
+            # One attempt only: there is another search behind it, and the user is waiting.
+            response = self._client.with_options(timeout=SEARCH_TIMEOUT, max_retries=0).responses.create(
+                model=model, instructions=instructions, input=turns, tools=[{"type": "web_search", "user_location": where}],
+                tool_choice="required" if required else "auto", max_tool_calls=MAX_SEARCHES, max_output_tokens=3000, store=False, **thinking,
+            )
+        except self._openai.OpenAIError as exc:
+            raise self._map(exc) from exc
+        if response.status in ("failed", "cancelled"):
+            raise LLMError()
+        searched, texts, pages = False, [], {}
+        for item in response.output or []:
+            searched = searched or item.type == "web_search_call"
+            for part in item.content if item.type == "message" else []:
+                if part.type != "output_text":
+                    continue
+                texts.append(_TRACKING.sub("", part.text))
+                for note in part.annotations or []:
+                    url = _TRACKING.sub("", note.url) if note.type == "url_citation" else ""
+                    if re.fullmatch(r"https?://[^\s<>()\[\]]+(?:\([^\s<>()\[\]]*\)[^\s<>()\[\]]*)*", url):
+                        title = " ".join(re.sub(r"[\[\]<>`*_\\]", " ", note.title or "").split())[:120]
+                        pages.setdefault(url, {"title": title or urlsplit(url).hostname or url, "url": url, "snippet": "", "provider": "openai"})
+        return "\n".join(texts).strip(), list(pages.values())[:8], searched
 
     def analyze_image(self, image_data_url: str, instruction: str | None = None, model: str | None = None) -> str:
         model = model or self._settings.model
@@ -712,6 +751,16 @@ class LLMWrapper:
         if not self.settings.local_only or not isinstance(self._backend, OllamaBackend):
             raise LLMUnsupported("The screen of the desktop is only shown to a local model.")
         return self._backend.look(picture, question, model or self.model, stop, num_ctx, short)
+
+    @property
+    def can_search_web(self) -> bool:
+        """Only the hosted app with OpenAI. Local Cortex never searches with a hosted model."""
+        return not self.settings.local_only and isinstance(self._backend, OpenAIBackend)
+
+    def search_web(self, turns: list[dict], instructions: str, model: str | None = None, required: bool = False, user_timezone: str | None = None) -> tuple[str, list[dict], bool]:
+        if not self.can_search_web:
+            raise LLMUnsupported("This web search works only in the hosted app.")
+        return self._backend.search_web(turns, instructions, model or self.model, required, user_timezone)
 
     def analyze_image(self, image_data_url: str, instruction: str | None = None) -> str:
         return self._backend.analyze_image(image_data_url, instruction, self.model)
