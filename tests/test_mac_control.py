@@ -1005,18 +1005,54 @@ def test_an_element_that_is_not_the_same_any_more(control, mac, names, change, w
 
 
 @pytest.mark.parametrize("app, item, asks", [
-    (NOTES, Item("button", "Send", (40, 50, 80, 70)), True), (CHROME, Item("link", "Delete account", (40, 50, 80, 70)), True), (TERMINAL, SAVE, True), (NOTES, SAVE, False), (App(41, "ChatGPT", "com.openai.codex"), SAVE, True),
+    (NOTES, Item("button", "Send", (40, 50, 80, 70)), True), (CHROME, Item("link", "Delete account", (40, 50, 80, 70)), True), (TERMINAL, SAVE, True), (App(41, "ChatGPT", "com.openai.codex"), SAVE, True),
 ])  # fmt: skip
-def test_elements_keep_the_rules_for_cards(control, mac, app, item, asks):
+@pytest.mark.parametrize("told", [True, False])
+def test_elements_keep_the_rules_for_cards(control, mac, app, item, asks, told):
     """Also when macOS doesn't tell what lies at the place."""
     shows(mac, app)
-    mac.listed, mac.element = [item], Element()
+    mac.listed, mac.element = [item], Element(app) if told else Element()
     hand = fresh(control)
     hand.mac_click_element(1)
     assert bool(hand.actions) is asks and bool(mac.done) is not asks
+    assert not asks or hand.actions[0]["details"]["label"] == item.label
     if asks:
         mc.do_approved(control, 1, hand.actions[0]["details"])
         assert ("down", 60, 60, 1, "left") in mac.done
+
+
+@pytest.mark.parametrize("app, element, item", [
+    (App(50, "Finder", "com.apple.finder"), Element(App(50, "Finder", "com.apple.finder")), Item("cell", "report.pdf", (40, 50, 80, 70))), (NOTES, Element(), SAVE), (NOTES, Element(None, ("Save",)), SAVE),
+])  # fmt: skip
+@pytest.mark.parametrize("double", [False, True])
+def test_a_known_name_never_takes_a_card_away(control, mac, app, element, item, double):
+    """Where mac_click needs a card, because macOS tells nothing about the place, mac_click_element needs one too."""
+    shows(mac, app)
+    mac.listed, mac.element = [item], element
+    by_place, by_number = fresh(control), fresh(control)
+    (by_place.mac_double_click if double else by_place.mac_click)(60, 60)
+    by_number.mac_click_element(1, double_click=double)
+    assert mac.done == [] and by_place.actions[0]["details"]["why"] == by_number.actions[0]["details"]["why"]
+
+
+def test_a_dialog_during_an_element_click_stops_it(control, mac):
+    mac.listed = [SAVE]
+    hand = fresh(control)
+    mac.on = lambda did: mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
+    with pytest.raises(WorkspaceError):
+        hand.mac_click_element(1)
+    assert [d[0] for d in mac.done] == ["move"] and waits(hand, "SecurityAgent")
+
+
+def test_a_dialog_during_an_approved_click_stops_it(control, mac):
+    """Also when the card was made because macOS told nothing about the place."""
+    mac.listed, mac.element = [SAVE], Element()
+    hand = fresh(control)
+    hand.mac_click_element(1)
+    mac.on = lambda did: mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
+    with pytest.raises((WorkspaceError, MacError)):
+        mc.do_approved(control, 1, hand.actions[0]["details"])
+    assert [d[0] for d in mac.done] == ["move"]
 
 
 def test_an_item_of_an_open_menu_that_deletes_is_left_to_the_user(control, mac):
@@ -1476,6 +1512,15 @@ def test_whether_an_element_is_still_there(tree):
         button.values = before
 
 
+def test_a_row_that_shows_something_else_by_now(tree):
+    """The name of a row is the text in it, and a list uses its rows again."""
+    text = Tree("AXStaticText", at(10, 100, Value="Shopping list"))
+    (item,) = tree(Tree("AXWindow", {}, [Tree("AXRow", at(0, 100, 300, 20), [Tree("AXCell", {"AXSize": None}, [text])])]))
+    assert item.label == "Shopping list" and MacNative().still_there(item)
+    text.values["AXValue"] = "Bank statement"
+    assert not MacNative().still_there(item)
+
+
 @pytest.mark.parametrize("errors, works", [([0], True), ([-25211, 0], True), ([-25211, -25211], False), ([], True)])
 def test_macos_says_trusted_and_still_refuses(quartz, monkeypatch, errors, works):
     monkeypatch.setattr(MacNative, "windows", lambda self: [Window(App(pid, "x", ""), "", WHOLE, 0) for pid in range(len(errors))])
@@ -1837,6 +1882,33 @@ def test_it_stays_on_for_one_chat(web, app_mac):
     web.run("startNewChat()")
     web.run(off)
     assert web.run("macOn") is False and not app_mac._on_for
+    web.run("switchMacControl(true)")
+    assert web.run("conversationId") is None
+    web.run("(setConversationId('c'), 1)")
+    web.run(off)
+    assert web.run("macOn") is False and not app_mac._on_for, "a chat without a message is one too"
+
+
+@needs_node
+def test_deleting_the_chat_switches_it_off(web, app_mac, monkeypatch):
+    web.send("hello")
+    web.run("switchMacControl(true)")
+    web.run("deleteConversation(conversationId)")
+    web.run("new Promise(r => setTimeout(r, 100))")
+    assert "Conversation deleted" in web.chat and web.run("macOn") is False and not app_mac._on_for
+
+
+@needs_node
+def test_a_dialog_shows_the_button_to_go_on(web, app_mac, mac, monkeypatch):
+    script(monkeypatch, [call("mac_look")], "never")
+    web.run("switchMacControl(true)")
+    mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
+    web.send("Look at the screen")
+    assert "SecurityAgent" in web.chat and web.run("chatEl.querySelectorAll('.mac-continue').length") == 1
+    mac.shown.pop(0)
+    script(monkeypatch, "All is well.")
+    web.send("again")
+    assert web.run("chatEl.querySelectorAll('.mac-continue').length") == 1, "only after a dialog"
 
 
 @needs_node

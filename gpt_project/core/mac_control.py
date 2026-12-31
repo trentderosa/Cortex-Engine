@@ -555,11 +555,12 @@ class MacTurn:
         # Pages in a browser often don't tell macOS what their buttons are, so what the model read there counts too. It can only add a card.
         seen = item.label if item and _ACTS.search(item.label) else next((label for x, y, label in self._items for at in _places(request) if abs(x - at[0]) <= 30 and abs(y - at[1]) <= 20 and _ACTS.search(label)), "")
         known = _with_item(found, item)
-        why = risks(request, known) or (request["how"] in ("click", "double", "drag") and seen and f"This can send, change or delete something: {_line(seen, 60)}")
+        # First without the element's name, exactly as for mac_click: the name can only add a card, and never take one away.
+        why = risks(request, found) or risks(request, known) or (request["how"] in ("click", "double", "drag") and seen and f"This can send, change or delete something: {_line(seen, 60)}")
         if why and _closes_by_itself(known):
             raise WorkspaceError(f"{why} It would close before the user could approve it, so it is not done. Ask the user to do this step.")
         if why:
-            return self._ask(request, found, why)
+            return self._ask(request, found, why, item.label if item else "")
         try:
             self._try(lambda: act(Hands(self.control, self.stop, self.start), request, found))
         except WorkspaceError:
@@ -572,8 +573,8 @@ class MacTurn:
             return "The key was pressed, but macOS often ignores this one here. Use mac_open_app to open an app or switch to it.", "done"
         return "Done. Call mac_look to see the screen now, before you use another place.", "done"
 
-    def _ask(self, request: dict, found: dict, why: str) -> tuple[str, str]:
-        details = {"host": "", "how": request["how"], "app": _line(found["name"], 80), "label": _line(found["label"], 120), "to": _line(found["to"], 120), "why": why, **{key: request[key] for key in ("x", "y", "x2", "y2", "text", "key", "direction") if key in request}}
+    def _ask(self, request: dict, found: dict, why: str, name: str = "") -> tuple[str, str]:
+        details = {"host": "", "how": request["how"], "app": _line(found["name"], 80), "label": _line(found["label"] or name, 120), "to": _line(found["to"], 120), "why": why, **{key: request[key] for key in ("x", "y", "x2", "y2", "text", "key", "direction") if key in request}}
         part = None
         picture = ""
         if not no_picture(self.native):
@@ -703,7 +704,7 @@ def no_picture(native: MacNative) -> str | None:
             return f"{_line(app.name, 60)} is open on the screen, so no picture is made. It has to be closed or hidden first."
     if dialog := next((app for app in [front.app, *(window.app for window in windows)] if _is(app, _DIALOGS, _DIALOG_NAMES)), None):
         title = next((_line(w.title, 80) for w in windows if w.app == dialog and w.title.strip()), "")
-        return f"macOS shows a dialog about a password or a permission ({_line(dialog.name, 40) or 'system'}{': ' + title if title else ''}), so no picture is made."
+        return f"macOS shows a dialog of its own ({_line(dialog.name, 40) or 'system'}{': ' + title if title else ''}), which can be about a password or a permission, so no picture is made."
     return None
 
 
@@ -875,7 +876,7 @@ def act(hands: Hands, request: dict, found: dict) -> None:
 
     def still() -> None:
         now = target(native, request)
-        if [app and app.pid for app in now["apps"]] != [app and app.pid for app in found["apps"]] or never(request, now) or (risks(request, now) and not risks(request, found)) or (now["secure"] and not found["secure"]):
+        if [app and app.pid for app in now["apps"]] != [app and app.pid for app in found["apps"]] or never(request, now) or (risks(request, now) and not risks(request, found)) or any(now[what] and not found[what] for what in ("secure", "dialog")):
             raise WorkspaceError("Something else came up on the screen, so it was not done, or not to the end. Call mac_look.")
 
     if how in ("click", "double", "right"):

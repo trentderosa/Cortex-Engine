@@ -1291,7 +1291,7 @@
       if (!options.keepOpening) openingChat = null; // the user has gone somewhere else
       const normalized = String(id || "").trim();
       if (normalized !== conversationId) openChatProjectId = undefined;
-      if (macOn && conversationId && normalized !== conversationId && !options.keepOpening) leaveMac(); // it stays on for one chat
+      if (macOn && normalized !== (conversationId || "") && !options.keepOpening) leaveMac(); // it stays on for one chat, also one without a message yet
       conversationId = normalized || null;
       if (!conversationId) {
         localStorage.removeItem(KEY);
@@ -3810,6 +3810,7 @@
         if (liveTurn?.conversationId === convId) forgetTurn();
         if (openingChat?.id === convId) openingChat = null; // it was still loading, and must not come back
         if (conversationId === convId) {
+          if (macOn) leaveMac();
           setConversationId(null, { keepOpening: true });
           clearChat();
           addMeta("Conversation deleted. Start a new one.");

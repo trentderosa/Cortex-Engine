@@ -370,7 +370,26 @@ class MacNative:
         names = [" ".join(text.split())[:120] for text in values[2:] if isinstance(text, str) and text.strip()]
         # The box of the item is only what could be seen, so it lies within the whole one.
         inside = box[0] - 3 <= item.box[0] and box[1] - 3 <= item.box[1] and item.box[2] <= box[2] + 3 and item.box[3] <= box[3] + 3
-        return inside and box[0] <= x < box[2] and box[1] <= y < box[3] and (not names or item.label == names[0])
+        if not (inside and box[0] <= x < box[2] and box[1] <= y < box[3]):
+            return False
+        return item.label == names[0] if names else not item.label or item.label in self._texts(item.ref)
+
+    def _texts(self, element: object, most: int = 80) -> set[str]:
+        """The texts inside a button or a row without a name of its own. A list can show something else in the same row by now."""
+        import ApplicationServices as ax
+
+        found, waiting = set(), deque([element])
+        for _ in range(most):
+            if not waiting:
+                break
+            one = waiting.popleft()
+            error, values = ax.AXUIElementCopyMultipleAttributeValues(one, ("AXRole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXChildren"), 0, None)
+            if error or values is None:
+                continue
+            texts = [self._ask(one, "AXValue")] if values[0] == "AXStaticText" else values[1:4]
+            found.update(" ".join(text.split())[:120] for text in texts if isinstance(text, str) and text.strip())
+            waiting.extend(self._list(values[4]))
+        return found
 
     def bring_to_front(self, pid: int) -> None:
         import ApplicationServices as ax

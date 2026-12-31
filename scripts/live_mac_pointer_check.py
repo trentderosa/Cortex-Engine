@@ -119,6 +119,19 @@ try:
         check("it is not on a picture", not overlay() and abs(pink(shown) - pink(pixels)) < 200, f"{pink(shown)} pink dots, before {pink(pixels)}")
         cursor.point("drag", *named["One"].center, *named["Two"].center)
         check("the way of a drag is shown", overlay())
+        places = [(x, y) for x in range(60, width, 160) for y in range(80, height, 120)]
+        cursor.hide()
+        before = {place: under for place in places if (under := native.at(*place)).app}
+        same = 0
+        for place in list(before)[:8]:
+            cursor.point("click", *place)
+            now = native.at(*place)
+            same += bool(overlay()) and (now.app, now.role) == (before[place].app, before[place].role)
+        if before:
+            check("below the pointer macOS finds what was there before, not the pointer", same == min(8, len(before)), f"{same} of {min(8, len(before))} places")
+        else:
+            print("NOT CHECKED what macOS finds below the pointer: no app on the screen tells it.")
+        cursor.point("drag", *named["One"].center, *named["Two"].center)
         process = cursor._process
         time.sleep(0.3)
         began = time.monotonic()
