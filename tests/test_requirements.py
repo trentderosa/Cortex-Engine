@@ -17,7 +17,7 @@ from gpt_project.core.config import BASE_DIR
 OPTIONAL = {"ddgs"}
 # Never imported by our code, but needed: by FastAPI at startup for Form/File routes, and by uvicorn for the screen of the desktop.
 # requirements-local.txt: imported only when they are used, and never installed on Render. By the one file that may import them.
-LOCAL_BY_FILE = {"speech.py": {"faster_whisper", "av", "numpy"}, "mac_native.py": {"Quartz", "ApplicationServices", "AppKit"}, "mac_cursor.py": {"AppKit", "Foundation", "objc"}}
+LOCAL_BY_FILE = {"speech.py": {"faster_whisper", "av", "numpy"}, "mac_native.py": {"Quartz", "ApplicationServices", "AppKit"}, "mac_cursor.py": {"AppKit", "Foundation", "objc"}, "listening.py": {"sounddevice"}}
 LOCAL = set().union(*LOCAL_BY_FILE.values())
 IMPLICIT = {"python-multipart", "websockets"}
 

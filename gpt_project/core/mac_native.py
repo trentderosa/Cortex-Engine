@@ -100,7 +100,10 @@ class MacNative:
 
     # -- may it work here ----------------------------------------------------------------------
     def problem(self, ask: bool = False) -> str | None:
-        """Why Mac Control can't work now, in plain words, or None. ask: let macOS show its own question for what is missing."""
+        """Why Mac Control can't work now, in plain words, or None.
+
+        ask: let macOS show its own question for what is missing. Only for the setup script: those dialogs and System Settings come to the front, over what the user is doing.
+        """
         if sys.platform != "darwin":
             return "Mac Control only works when Cortex Engine runs on a Mac."
         try:
@@ -125,7 +128,7 @@ class MacNative:
             return None
         return (
             f"macOS has not allowed this yet: {' and '.join(missing)}. Switch it on there for the app that you start Cortex Engine from, for example Terminal, "
-            "then quit that app, start Cortex Engine again, and switch Mac Control on."
+            f"then quit that app, start Cortex Engine again, and switch Mac Control on. If it is not in the list there, run this once in Terminal, and macOS asks for it: {SETUP}"
         )
 
     def _answers(self) -> bool:
@@ -179,6 +182,22 @@ class MacNative:
         q.CGContextDrawImage(canvas, q.CGRectMake(0, 0, width, height), image)
         q.CGContextFlush(canvas)
         return bytes(pixels)
+
+    def smaller(self, pixels: bytes, size: tuple[int, int], to: tuple[int, int]) -> bytes:
+        """The same picture with fewer pixels, smoothly, so that small text can still be read."""
+        import Quartz as q
+
+        space = q.CGColorSpaceCreateDeviceRGB()
+        source = q.CGBitmapContextCreate(bytearray(pixels), *size, 8, 4 * size[0], space, q.kCGImageAlphaNoneSkipLast)
+        made = bytearray(4 * to[0] * to[1])
+        canvas = q.CGBitmapContextCreate(made, *to, 8, 4 * to[0], space, q.kCGImageAlphaNoneSkipLast)
+        image = q.CGBitmapContextCreateImage(source) if source else None
+        if canvas is None or image is None:
+            raise MacError("The screen could not be read.")
+        q.CGContextSetInterpolationQuality(canvas, q.kCGInterpolationHigh)
+        q.CGContextDrawImage(canvas, q.CGRectMake(0, 0, *to), image)
+        q.CGContextFlush(canvas)
+        return bytes(made)
 
     def secure_input(self) -> bool:
         """Whether some app protects what is typed now, which password fields do."""

@@ -1,6 +1,7 @@
-"""Live Voice on the real Mac: macOS speaks (quietly to a file and once aloud), it can be stopped, and Whisper understands what was spoken. The microphone is not used.
+"""Live Voice on the real Mac: macOS speaks (quietly to a file and once aloud), it can be stopped, and Whisper understands what was spoken.
 
-Usage: ~/.venvs/cortex-engine/bin/python scripts/live_voice_check.py
+Usage: ~/.venvs/cortex-engine/bin/python scripts/live_voice_check.py [--mic]
+--mic: also listens with the real microphone for up to 20 seconds. Say one sentence, best with another app in front. It prints that sentence and nothing else that it hears.
 """
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from gpt_project.core.listening import Listener, Session  # noqa: E402
 from gpt_project.core.speech import Dictation  # noqa: E402
 from gpt_project.core.voice import SAY, Speaker, plain  # noqa: E402
 
@@ -37,6 +39,19 @@ speaker.stop(2)
 thread.join(5)
 check("it can be stopped at once", done and done[0][0] is False and process.poll() is not None and done[0][1] - stopped < 0.5, f"{(done[0][1] - stopped) * 1000:.0f} ms")
 check("a stop that arrives first counts", speaker.speak("You must not hear this.", 2) is False)
+
+if "--mic" in sys.argv:
+    ears, session, levels, said = Listener(Dictation().transcribe, speaker.stop, lambda: False), Session(), [], None
+    print("Speak now: one sentence.", flush=True)
+    threading.Timer(20, session.end).start()
+    for event in ears.listen(session):
+        levels.append(event.get("level", 0))
+        if text := event.get("text"):
+            said = text
+            session.end()
+        elif "hint" in event or event.get("ended"):
+            print(event)
+    check("the microphone hears a sentence", said, f"{said!r}, loudest {max(levels):.3f}")
 
 dictation = Dictation()
 if problem := dictation.problem():

@@ -141,6 +141,9 @@ _SCREEN_PROMPT = (
     "items: up to 25 things on the screen that matter for the question and could be clicked, each with label (its text, or what it looks like) and the point in its middle: "
     "x from 0 (left edge) to 1000 (right edge), y from 0 (top edge) to 1000 (bottom edge)."
 )
+_SCREEN_SHORT = (  # for Mac Control, where most of what can be clicked is known without the model. Each word less makes it faster
+    " Be brief: answer in at most 50 words, unless the question asks for a text on the screen. items: only the 12 most important things, each label at most 6 words."
+)
 _SCREEN_ITEM = {"type": "object", "properties": {"label": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}}, "required": ["label", "x", "y"]}
 _SCREEN_TOKENS = 4096  # a busy screen needs more than 1500, and a JSON object that is cut off can't be read
 _SCREEN_AGAIN = (
@@ -461,17 +464,19 @@ class OllamaBackend:
         self._ensure_model(model, timeout=10)
         return model in self._seeing
 
-    def look(self, picture: str, question: str, model: str, stop: StopSignal, num_ctx: int) -> dict:
+    def look(self, picture: str, question: str, model: str, stop: StopSignal, num_ctx: int, short: bool = False) -> dict:
         """What is on a picture of a screen: {answer, items: [{label, x, y}]}, x and y from 0 to 1000. With plain set there is only a description, without places.
 
         A request of its own, with nothing of the chat, so that a page's words on the picture reach the agent only as this answer.
+        It never thinks first, whatever the chat's effort is. short: fewer places and words, which is what takes the time.
         num_ctx: the agent's own, because Ollama would load the model again for another one. stop closes the connection.
         """
         if not self.can_see(model):
             able = [name for name in self.list_models() if name in self._seeing]
             raise LLMUnsupported(f"The model '{model}' can't see pictures. " + (f"These can: {', '.join(able)}. The user can choose one of them in the model menu." if able else f"The user can install one that can, such as {OLLAMA_DEFAULT_MODEL}."))
         parts = []
-        for prompt in (_SCREEN_PROMPT, _SCREEN_PROMPT + _SCREEN_AGAIN):
+        ask = _SCREEN_PROMPT.replace("up to 25 things", "up to 12 things") + _SCREEN_SHORT if short else _SCREEN_PROMPT
+        for prompt in (ask, _SCREEN_PROMPT + _SCREEN_AGAIN):
             payload = self._payload([{"role": "system", "content": prompt}, {"role": "user", "content": question, "images": [picture]}], 0, min(_SCREEN_TOKENS, num_ctx // 2), model, stream=True)
             payload["format"], payload["options"]["num_ctx"] = _SCREEN_ANSWER, num_ctx
             text = "".join(str((obj.get("message") or {}).get("content") or "") for obj in self._stream(payload, model, stop))
@@ -702,11 +707,11 @@ class LLMWrapper:
             raise LLMUnsupported("The local agent works only with a local model.")
         yield from self._backend.chat_tools(messages, tools, max_tokens, model or self.model, stop, effort, num_ctx)
 
-    def look(self, picture: str, question: str, model: str | None, stop: StopSignal, num_ctx: int) -> dict:
+    def look(self, picture: str, question: str, model: str | None, stop: StopSignal, num_ctx: int, short: bool = False) -> dict:
         """Local-only, like chat_tools: a picture of the user's desktop never goes to a hosted model."""
         if not self.settings.local_only or not isinstance(self._backend, OllamaBackend):
             raise LLMUnsupported("The screen of the desktop is only shown to a local model.")
-        return self._backend.look(picture, question, model or self.model, stop, num_ctx)
+        return self._backend.look(picture, question, model or self.model, stop, num_ctx, short)
 
     def analyze_image(self, image_data_url: str, instruction: str | None = None) -> str:
         return self._backend.analyze_image(image_data_url, instruction, self.model)

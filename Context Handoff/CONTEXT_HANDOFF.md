@@ -1178,6 +1178,19 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 - **Limits:** it hears everybody in the room, and videos too, and sends what it understands. Headphones help. In an answer without the agent's tools, Stop only keeps it from being read aloud. English only, like Dictate.
 - **Checked on this Mac:** the real page in a separate Chrome with a recorded question: Listening, Transcribing (1.0 s), Working with `qwen4:35b-a3b` (7.4 s), Speaking, Listening. `scripts/live_voice_check.py` (new): `say` stops within 45 ms, and Whisper understands a WAV. **Not checked:** a real microphone in a real room, how well speaking over the answer works with loudspeakers, and Live Voice together with real Mac Control clicks.
 
+## 0.44 Answers without templates, and a faster, quieter Mac Control and Live Voice (2026-12-30, branch `fix/hosted-answers-and-mac-voice-polish`)
+
+- **Answers (`chat_service.py`):** "what time does the stock market open" got a list of search titles instead of the model's answer, because every market answer without a price was replaced. That template is gone. Quotes, weather, news and search results are only context for the model. If an answer looks like a refusal or out of date, the model answers once more, never a text of ours.
+- **Live lookups** happen only when the user asks for a quote (`_needs_market_context`) or for the weather at a place or time (`_needs_weather_context`). Topics are found as whole words: before, a hotel was "hot" and a window had "wind".
+- **Also found:** "9:30 a.m." became "9:30 a. M." and `os.path` became "os. path" in saved answers, and "weather in Boston today?" lost its place because of the question mark.
+- **Mac Control's switch** only checks the permissions. Before, it let macOS ask for missing ones, and those dialogs and System Settings came to the front. That is the only thing in the switch that can take the focus. It could not be reproduced on 2026-12-30, because the permissions were allowed by then.
+- **Live Voice listens in the app** (`core/listening.py`, `sounddevice`, only in `requirements-local.txt`), because Chrome slows down a page behind other windows. `POST /api/local/listen` keeps the microphone on for as long as its answer is read and gives text, never sound; `/mode` says whether the page listens, speaks or works. Closing the page, Stop, the switch and the corner end it. The page holds a Web Lock so that Chrome does not put it to sleep.
+  The browser's echo cancellation is gone with it, so with loudspeakers an answer is more often heard as speech; what sounds like the answer is not sent, and headphones help.
+- **Signing out** in any window, or a new password, ends listening (the open request checks every 2 seconds that its user is still signed in). The Stop button only ends the answer or the work and listens again, as before; "Turn off", Esc, the switch and the corner turn the microphone off.
+- **Setup:** run `scripts/setup_dictation.py` again (one small new package). At the first start macOS asks once for the microphone, for the app that Cortex Engine is started from.
+- **`mac_look`** sends a picture of at most 1280 pixels and asks for 12 instead of 25 places. On this Mac: 1.6 s instead of 3.2 s (median of 3 each, same screen). With `target="Play"`, and if accessibility knows exactly one element of that name, there is no picture at all: 0.04 s. Then only that element can be clicked, because nobody has read the rest on a picture.
+- **Not checked:** Live Voice with a real voice (the microphone opened and gave the sound of the room; the Mac was muted, so it could not hear itself). Run `scripts/live_voice_check.py --mic` and say a sentence with Spotify in front.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not

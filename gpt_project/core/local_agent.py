@@ -859,7 +859,7 @@ def run_agent(
 
         def look_at(picture: str, question: str) -> dict:
             try:
-                return llm.look(picture, question, model, signal, context)
+                return llm.look(picture, question, model, signal, context, **({"short": True} if getattr(browser, "short_looks", False) else {}))
             except LLMError as exc:
                 signal.check()  # stopping closes the connection
                 raise WorkspaceError(exc.user_message) from exc

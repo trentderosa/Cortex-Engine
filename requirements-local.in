@@ -8,3 +8,6 @@ faster-whisper>=1.2.1
 pyobjc-framework-ApplicationServices>=13.1 ; sys_platform == "darwin"
 pyobjc-framework-Cocoa>=13.1 ; sys_platform == "darwin"
 pyobjc-framework-Quartz>=13.1 ; sys_platform == "darwin"
+
+# Live Voice, which listens through this Mac's microphone while other apps are in front
+sounddevice>=0.5 ; sys_platform == "darwin"
