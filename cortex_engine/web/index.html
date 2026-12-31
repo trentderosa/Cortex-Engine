@@ -1932,7 +1932,7 @@
     }
 
     const STEP_LABELS = {
-      list_files: "Listed", read_file: "Read", search_files: "Searched for", propose_file_edit: "Proposed an edit to", propose_new_file: "Proposed a new file", run_command: "Command",
+      connector_chat: "Answered from", list_files: "Listed", read_file: "Read", search_files: "Searched for", propose_file_edit: "Proposed an edit to", propose_new_file: "Proposed a new file", run_command: "Command",
       git_status: "Checked git", git_diff: "Looked at the changes in",
       git_create_branch: "Asked to create the branch", git_commit_and_push: "Asked to commit and push to",
       gh_open_pr: "Asked to open a pull request for", gh_pr_checks: "Checked the pull request", gh_pr_check_logs: "Read why a check failed",
@@ -2190,17 +2190,14 @@
       add("change-head", waiting ? "Do this with a connector?" : "Connector");
       add("command-line", showHidden(`${details.connector}: ${details.tool}`));
       const list = add("connector-arguments", "", "dl");
-      const names = Object.keys(details.arguments);
-      for (const name of names) {
-        const value = details.arguments[name];
-        const plain = Array.isArray(value) && value.every(item => typeof item === "string");
-        for (const [tag, text] of [["dt", name], ["dd", typeof value === "string" ? value : plain ? value.join("\n") : JSON.stringify(value, null, 2)]]) {
+      for (const { name, text } of details.arguments) {
+        for (const [tag, shown] of [["dt", name], ["dd", text]]) {
           const part = document.createElement(tag);
-          part.textContent = showHidden(text);
+          part.textContent = showHidden(shown);
           list.appendChild(part);
         }
       }
-      if (!names.length) add("change-reason", "Without any details.");
+      if (!details.arguments.length) add("change-reason", "Without any details.");
       if (waiting) add("change-reason", details.destructive ? "This can delete or overwrite something. It is done exactly as shown." : "It is done exactly as shown.");
       const actions = add("change-actions", "");
       const state = document.createElement("span");

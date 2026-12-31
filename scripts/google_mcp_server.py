@@ -120,7 +120,7 @@ def gmail_read_thread(thread_id: str) -> str:
 
 def _addresses(given: list[str], what: str) -> list[str]:
     for address in given:
-        if not _ADDRESS.fullmatch(address):  # only the address itself, so that a name can't hide another one
+        if not _ADDRESS.fullmatch(address) or "=?" in address:  # only the address itself, so that a name can't hide another one
             raise GoogleError(f"{what}: give plain addresses such as anna@example.com, one for each person.")
     return given
 
@@ -128,8 +128,8 @@ def _addresses(given: list[str], what: str) -> list[str]:
 def _mail(to: list[str], subject: str, body: str, cc: list[str] | None, bcc: list[str] | None, thread_id: str, gmail) -> dict:
     if not to:
         raise GoogleError("to: at least one address is needed.")
-    if not subject.isprintable() or len(subject) > 500:
-        raise GoogleError("The subject must be one line with at most 500 characters.")
+    if not subject.isprintable() or len(subject) > 500 or "=?" in subject:  # that is how mail encodes text, so the card would show something else
+        raise GoogleError("The subject must be one line of plain text with at most 500 characters.")
     mail = EmailMessage()
     for name, addresses in (("To", to), ("Cc", cc or []), ("Bcc", bcc or [])):
         if addresses:
@@ -209,11 +209,16 @@ def calendar_create_event(title: str, start: str, end: str, location: str = "", 
     return f"The event was created: [event {made.get('id', '')}] {_when(made)}: {made.get('summary', '')}"
 
 
+def _letters(text: str) -> str:
+    """Without spaces and invisible characters, which do not all survive on the way through the chat."""
+    return "".join(char for char in text if char.isprintable() and not char.isspace())
+
+
 def calendar_delete_event(event_id: str, title: str, start: str) -> str:
     """Delete an event from the user's Google Calendar. All three exactly as calendar_list_events shows them, so that the user sees which event it is. Its guests are told by Google."""
     events = service("calendar", "v3").events()
     event = ask(events.get(calendarId="primary", eventId=_id(event_id, "an event")))
-    if event.get("summary", "(no title)") != title or _when(event) != start:
+    if _letters(event.get("summary", "(no title)")) != _letters(title) or _when(event) != start:
         raise GoogleError("The event with this id has another title or start than was given, so nothing was deleted. List the events again.")
     ask(events.delete(calendarId="primary", eventId=event_id, sendUpdates="all"))
     return "The event was deleted."

@@ -92,7 +92,7 @@ from .core import google_account
 from .core.mac_control import BY_CARD as MAC_BY_CARD
 from .core.mac_control import OFF as MAC_OFF
 from .core.mac_control import MAC_STEPS, Busy, MacControl, MacTurn, do_approved, mac_messages
-from .core.mcp_client import BUILT_IN, ConnectorError, Connectors, ConnectorTurn, ConnectorUnclear, Hub, connector_messages, wants_connectors
+from .core.mcp_client import BUILT_IN, ConnectorError, Connectors, ConnectorTurn, ConnectorUnclear, Hub, connector_messages, shown_arguments, wants_connectors
 from .core.mcp_client import BY_CARD as CONNECTOR_BY_CARD
 from .core.mcp_client import SERVICE as CONNECTOR_SERVICE
 from .core.speech import FORMATS, MAX_BYTES, MAX_SECONDS, BadAudio, Dictation, SpeechError, TooLong
@@ -887,9 +887,9 @@ def _build_user_history_context(
         cid = convo["conversation_id"]
         if cid == exclude_conversation_id:
             continue
-        msgs = storage.get_cited_messages(cid)[-6:]
-        if LLM_SETTINGS.local_only and (looked := _web_answers(cid)):  # what mails, websites or the screen said stays in its chat
-            msgs = [m for m in msgs if m["id"] not in looked]
+        msgs = storage.get_cited_messages(cid)[:6]
+        if LLM_SETTINGS.local_only and (looked := _web_answers(cid)):  # what mails, websites or the screen said stays in its chat, also when a later answer repeats it
+            msgs = [m for m in msgs if m["role"] == "user" or m["id"] < min(looked)]
         if not msgs:
             continue
         date = (convo.get("last_message_at") or convo.get("created_at") or "")[:10]
@@ -1136,7 +1136,10 @@ def _ask_local_agent(
 _WEB_TOOLS = ("browser_", "vault_", "screen_")
 
 
-def _web_answers(conversation_id: str, tools: tuple[str, ...] = (*_WEB_TOOLS, "mac_", "mcp_")) -> set[int]:
+FROM_CHAT = "connector_chat"  # the step of a turn with connectors that used none: it may still repeat what they said before
+
+
+def _web_answers(conversation_id: str, tools: tuple[str, ...] = (*_WEB_TOOLS, "mac_", "mcp_", FROM_CHAT)) -> set[int]:
     """The answers in a chat that were made with the browser, with what was on the Mac's screen, or with connectors."""
     return {number for number, steps in _local_store().get_steps(conversation_id).items() if any(step["tool"].startswith(tools) for step in steps)}
 
@@ -1265,7 +1268,7 @@ def _open_connectors(chat_request: ChatRequest, request: Request, user: dict | N
         return None
     messages = storage.get_cited_messages(conversation_id)
     has_folder = bool(chat_request.code and workspace and _local_store().get_folder(str(workspace["id"])))
-    if not wants_connectors(question, rows, _browser_goes_on(conversation_id, messages, _web_answers(conversation_id, ("mcp_",))), has_folder, _SURELY_CODE.search):
+    if not wants_connectors(question, rows, _browser_goes_on(conversation_id, messages, _web_answers(conversation_id, ("mcp_",))), has_folder, _SURELY_CODE.search, _browser_goes_on(conversation_id, messages, _web_answers(conversation_id, _WEB_TOOLS))):
         return None
     try:
         _check_local_request(request)
@@ -1285,7 +1288,14 @@ def _ask_connector_agent(
     except Stopped:
         pass  # run_agent ends the turn as usual
     messages = connector_messages(question, chat_service._trim_history(history), _users_now(chat_request), MAX_STEPS, turn.problems, _local_store().list_browser_actions(conversation_id))
-    yield from run_agent(llm, None, messages, model, signal=signal, effort=effort, browser=turn)
+    for kind, data in run_agent(llm, None, messages, model, signal=signal, effort=effort, browser=turn):
+        yield kind, _mark_connector_turn(data) if kind == "done" else data
+
+
+def _mark_connector_turn(result: dict) -> dict:
+    if not result["steps"]:
+        result["steps"].append({"tool": FROM_CHAT, "target": "this chat", "ok": True, "summary": "no connector was used"})
+    return result
 
 
 def _command_runner(folder: Workspace, workspace_id: str, conversation_id: str) -> CommandRunner | None:
@@ -1308,7 +1318,7 @@ def _save_browser_work(user_id: int, conversation_id: str, result: dict, mac: bo
 
     def save(conn, message_id: int) -> None:
         _idle.pop(conversation_id, None)
-        if not result["steps"] and not mac:
+        if not [step for step in result["steps"] if step["tool"] != FROM_CHAT] and not mac:
             _idle[conversation_id] = message_id
             while len(_idle) > MAX_CARRIED_CHATS:
                 _idle.pop(next(iter(_idle)))
@@ -1422,7 +1432,7 @@ def _agent_work(conversation_id: str) -> dict[int, dict]:
 def _public_browser_action(action: dict) -> dict:
     details = action["details"]
     if action["kind"] == "mcp":
-        shown = {key: details[key] for key in ("connector", "tool", "arguments", "destructive")}
+        shown = {**{key: details[key] for key in ("connector", "tool", "destructive")}, "arguments": shown_arguments(details["arguments"])}
         return {**{key: action[key] for key in ("id", "conversation_id", "kind", "status", "result")}, "details": shown}
     shown = {"host": details["host"]}
     if action["kind"] == "mac":

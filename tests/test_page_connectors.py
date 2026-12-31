@@ -92,7 +92,7 @@ def test_a_built_in_one_with_one_click(panel):
 
 
 def card(page, arguments, destructive=False):  # noqa: F811
-    action = {"id": 5, "conversation_id": "c1", "kind": "mcp", "status": "pending", "result": None, "details": {"connector": "Google Workspace", "tool": "gmail_send_email", "arguments": arguments, "destructive": destructive}}
+    action = {"id": 5, "conversation_id": "c1", "kind": "mcp", "status": "pending", "result": None, "details": {"connector": "Google Workspace", "tool": "gmail_send_email", "arguments": mc.shown_arguments(arguments), "destructive": destructive}}
     page.run("(globalThis.sent = [], globalThis.went = [], apiFetch = async (path, o = {}) => (sent.push([path, o.body || '']), new Response(JSON.stringify(globalThis.reply), { status: globalThis.code || 200 })), continueAfter = async (d, m) => went.push(m), 1)")
     page.run(f"(globalThis.place = document.createElement('div'), place.appendChild(renderConnectorCard({json.dumps(action)})), 1)")
     return action
@@ -100,9 +100,9 @@ def card(page, arguments, destructive=False):  # noqa: F811
 
 def test_the_card_shows_everything_that_is_sent(page):  # noqa: F811
     long = "Dear Anna,\n" + "x" * 5000 + " the end"
-    card(page, {"to": ["anna@example.com", "bo@example.com"], "subject": "Lunch\u202egnp", "body": long, "extra": {"deep": [1]}})
+    card(page, {"to": ["anna@example.com", "bo@example.com"], "subject": "Lunch\u202egnp", "body": long, "extra": {"deep": [1]}, "number": 9007199254740993})
     shown = page.run("place.textContent")
-    for part in ("Google Workspace", "gmail_send_email", "anna@example.com\nbo@example.com", long, '"deep"'):
+    for part in ("Google Workspace", "gmail_send_email", '["anna@example.com", "bo@example.com"]', long, '"deep"', "9007199254740993"):
         assert part in shown
     assert "\u202e" not in shown, "hidden characters are made visible"
     card(page, {}, destructive=True)

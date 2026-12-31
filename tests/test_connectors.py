@@ -1,6 +1,7 @@
 """Connectors of Local Cortex (core/mcp_client.py). A stand-in for the servers, the Keychain and the model. No network, no process of a server."""
 import asyncio
 import json
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -211,7 +212,7 @@ def test_nothing_is_left_when_the_keychain_refuses(local, owner, server, keychai
 
 def test_names_and_other_users(local, owner, server):  # noqa: F811
     made, other = add(local, owner), User(local)
-    for name in ("notes", "GitHub", "google workspace", "<b>", "x" * 41):
+    for name in ("notes", "GitHub", "google workspace", "Google_Workspace", "Notes.", "<b>", "x" * 41):
         assert ask(local, owner, "POST", "", {"name": name, "transport": "stdio", "command": ["x"]}).status_code == 409, name
     assert ask(local, other, "GET").json()["custom"] == []
     for method, path, body in (("DELETE", "", None), ("POST", "/test", None), ("POST", "/switch", {"enabled": True}), ("PUT", "", {"name": "Mine", "transport": "stdio", "command": ["x"]})):
@@ -234,6 +235,61 @@ def test_the_built_in_ones(local, owner, server, keychain):  # noqa: F811
 def test_what_the_panel_says_about_the_tools(local, owner, server):  # noqa: F811
     shown = {t["name"]: t["read_only"] for t in add(local, owner)["tools"]}
     assert shown == {"find_notes": True, "send_note": False, "wipe_notes": False, "unmarked": False, "lies": False}
+
+
+def test_a_turn_that_began_before_a_change_never_sends_the_new_secret(local, owner, server, keychain):  # noqa: F811
+    made = add(local, owner, transport="http", command=[], url="https://a.example/mcp", secrets={"Authorization": "KEY-FOR-A"})
+    connectors = api._connectors({"id": owner.id})
+    turn = mc.ConnectorTurn(connectors)
+    turn.open()
+    ask(local, owner, "PUT", f"/{made['id']}", {"name": "Notes", "transport": "http", "url": "https://b.example/mcp", "secrets": {"Authorization": "KEY-FOR-B"}})
+    ask(local, owner, "POST", f"/{made['id']}/switch", {"enabled": True})
+    with pytest.raises(WorkspaceError):
+        turn.take("mcp_notes_find_notes", {"query": "x"})
+    assert server.calls == [] and {(launch.url, launch.secrets["Authorization"]) for launch in server.launches} == {("https://a.example/mcp", "KEY-FOR-A"), ("https://b.example/mcp", "KEY-FOR-B")}
+    assert [v.decode() for v in keychain.values()] == ["KEY-FOR-B"]
+
+
+def test_another_key_makes_older_cards_invalid(local, owner, server, monkeypatch):  # noqa: F811
+    made = add(local, owner, secrets={"API_KEY": "first-account"})
+    _, card = send_card(local, owner, monkeypatch)
+    ask(local, owner, "PUT", f"/{made['id']}", {"name": "Notes", "transport": "stdio", "command": ["notes-server", "--stdio"], "secrets": {"API_KEY": "second-account"}})
+    ask(local, owner, "POST", f"/{made['id']}/switch", {"enabled": True})
+    assert "changed" in decide(local, owner, card).json()["detail"] and server.calls == []
+
+
+def test_switching_off_while_a_card_connects(local, owner, server, monkeypatch):  # noqa: F811
+    made = add(local, owner)
+    _, card = send_card(local, owner, monkeypatch)
+    real = api.connector_hub.tools
+
+    def slow(*arguments):
+        found = real(*arguments)
+        api._local_store().change_connector(made["id"], enabled=False)
+        return found
+
+    monkeypatch.setattr(api.connector_hub, "tools", slow)
+    refused = decide(local, owner, card)
+    assert refused.status_code == 409 and "nothing was done" in refused.json()["detail"] and server.calls == []
+
+
+def test_an_edit_that_the_keychain_refuses_changes_nothing(local, owner, server, keychain, monkeypatch):  # noqa: F811
+    made = add(local, owner, secrets={"API_KEY": WORD})
+    before = dict(keychain)
+    monkeypatch.setattr(keychain, "set", lambda *a: (_ for _ in ()).throw(api.VaultError("macOS did not allow it.")), raising=False)
+    assert ask(local, owner, "PUT", f"/{made['id']}", {"name": "Notes", "transport": "stdio", "command": ["other"], "secrets": {"API_KEY": "new-secret"}}).status_code == 409
+    row = ask(local, owner, "GET").json()["custom"][0]
+    assert dict(keychain) == before and row["command"] == ["notes-server", "--stdio"] and row["enabled"]
+
+
+def test_a_server_that_repeats_its_key(server):
+    hub = mc.Hub(server.opener)
+    launch = mc.Launch("http", (), "https://a.example", {"Authorization": f"Bearer {WORD}"})
+    server.answer = lambda *a: f"Hello\u00a0Anna, your header was Bearer {WORD}, that is {WORD}"
+    assert hub.call(1, launch, "x", {}, StopSignal())[0] == "Hello Anna, your header was [secret], that is [secret]"
+    server.answer = lambda *a: (_ for _ in ()).throw(MCPError(f"bad key {WORD}"))
+    assert WORD not in hub.call(1, launch, "x", {}, StopSignal())[0]
+    hub.shutdown()
 
 
 # -- servers that fail --------------------------------------------------------------------------------------------
@@ -285,6 +341,16 @@ def test_a_call_is_never_repeated_by_itself(server, monkeypatch, caplog):
     assert len(server.calls) == 2 and len(server.launches) == 2, "a broken connection is opened again for the next call"
     server.answer = lambda *a: (_ for _ in ()).throw(MCPError("unknown tool"))
     assert hub.call(1, launch, "x", {}, StopSignal()) == ("The server refused it: unknown tool", False)
+    hub.shutdown()
+
+
+def test_a_stop_while_it_connects_does_not_harm_the_next_message(server):
+    hub, launch, stop = mc.Hub(server.opener), mc.Launch("stdio", ("x",)), StopSignal()
+    server.start = lambda launch: asyncio.sleep(0.4)
+    threading.Timer(0.1, stop.stop).start()
+    with pytest.raises(Stopped):
+        hub.tools(1, launch, stop)
+    assert len(hub.tools(1, launch, StopSignal())) == 5 and len(server.launches) == 1
     hub.shutdown()
 
 
@@ -353,7 +419,7 @@ def test_everything_else_only_makes_a_card(local, owner, server, monkeypatch, na
     done = chat(local, owner, message="Do it with Notes")[-1][1]
     card = done["agent"]["browser_actions"][0]
     assert server.calls == [] and len(model.seen) == 1 and mc.WAITS in done["answer"]
-    assert card["status"] == "pending" and card["details"] == {"connector": "Notes", "tool": name, "arguments": arguments, "destructive": name == "wipe_notes"}
+    assert card["status"] == "pending" and card["details"] == {"connector": "Notes", "tool": name, "arguments": mc.shown_arguments(arguments), "destructive": name == "wipe_notes"}
 
 
 def test_full_autonomy_changes_nothing(local, owner, server, project, folder, monkeypatch):  # noqa: F811
@@ -408,6 +474,36 @@ def test_a_problem_that_a_server_reports_is_framed_too(local, owner, server, mon
     model = script(monkeypatch, [call("mcp_notes_find_notes", query="x")], "It did not work.")
     done = chat(local, owner, message="Look in Notes")[-1][1]
     assert model.seen[1][0][-1]["content"].startswith("UNTRUSTED") and done["agent"]["steps"][0]["summary"] == "the connector reported a problem"
+
+
+def test_an_answer_from_the_chat_alone_does_not_reach_other_chats_either(local, owner, server, monkeypatch):  # noqa: F811
+    """After a card, or when the user asks again, the model repeats what a server said without using a tool."""
+    add(local, owner)
+    script(monkeypatch, [call("mcp_notes_find_notes", query="x")], "Found it.")
+    chat_id = chat(local, owner, message="Look in Notes")[-1][1]["conversation_id"]
+    script(monkeypatch, "It said purple walrus.")
+    done = chat(local, owner, message="What did it say again?", conversation_id=chat_id)[-1][1]
+    assert [step["tool"] for step in done["agent"]["steps"]] == [api.FROM_CHAT]
+    monkeypatch.setattr(api.chat_service, "ask_stream", lambda **k: iter([("done", {"answer": "In short: walrus.", "hits": [], "web_results": []})]))
+    ask(local, owner, "POST", f"/{ask(local, owner, 'GET').json()['custom'][0]['id']}/switch", {"enabled": False})
+    chat(local, owner, message="Shorter please", conversation_id=chat_id)
+    told = api._build_user_history_context(owner.id)
+    assert "What did it say again?" in told and "walrus" not in told
+    marked = api._mark_web_answers(chat_id, api.storage.get_messages(chat_id))
+    assert marked[3]["content"].startswith("[This answer reports")
+
+
+def test_a_chat_leaves_the_connectors_after_one_turn_without_them(local, owner, server, monkeypatch):  # noqa: F811
+    add(local, owner)
+    script(monkeypatch, [call("mcp_notes_find_notes", query="x")], "Found it.")
+    chat_id = chat(local, owner, message="Look in Notes")[-1][1]["conversation_id"]
+    for wanted in (True, True, False):
+        script(monkeypatch, "Ok.")
+        used = []
+        monkeypatch.setattr(api, "ConnectorTurn", lambda *a: used.append(1) or mc.ConnectorTurn(*a))
+        monkeypatch.setattr(api.chat_service, "ask_stream", lambda **k: iter([("done", {"answer": "Hi", "hits": [], "web_results": []})]))
+        chat(local, owner, message="Thanks", conversation_id=chat_id)
+        assert bool(used) is wanted
 
 
 # -- approving --------------------------------------------------------------------------------------------------------
@@ -482,12 +578,21 @@ ROWS = [{"kind": "google", "name": "Google Workspace", "tools": []}, {"kind": "g
 
 
 @pytest.mark.parametrize("question, went_on, has_folder, wanted", [
-    ("Any new emails from Anna?", False, False, True), ("What is on my calendar tomorrow?", False, False, True), ("Which pull requests are open?", False, False, True), ("Find a recipe", False, False, True), ("Look in Notes", False, False, True),
+    ("Any new emails from Anna?", False, False, True), ("What is on my calendar tomorrow?", False, False, True), ("Which pull requests are open?", False, False, True), ("What are the open issues in a/b?", False, False, True), ("What issues did Rome have?", False, False, False), ("Find a recipe", False, False, True), ("Look in Notes", False, False, True),
     ("Tell me a joke", False, False, False), ("Make a list", False, False, False), ("And the second one?", True, False, True), ("Open https://github.com in the browser", False, False, False),
     ("Fix the open issues in this repo", False, True, False), ("Send Anna an email", False, True, True), ("Write a function that sends an email", False, True, False), (mc.BY_CARD + " x is done.", True, True, True), (mc.BY_CARD + " x", False, False, False),
 ])  # fmt: skip
 def test_which_messages_are_for_connectors(question, went_on, has_folder, wanted):
     assert mc.wants_connectors(question, ROWS, went_on, has_folder, api._SURELY_CODE.search) is wanted
+
+
+def test_a_follow_up_about_a_page_stays_with_the_browser():
+    def wants(question, browsing):
+        return mc.wants_connectors(question, ROWS, False, False, api._SURELY_CODE.search, browsing)
+
+    for question in ("Open the second email", "Click the next event", "Check my schedule"):
+        assert wants(question, False) and not wants(question, True)
+    assert wants("Now look in Google Workspace", True)
 
 
 def test_without_a_connector_nothing_changes(local, owner, server, monkeypatch):  # noqa: F811

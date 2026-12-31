@@ -181,7 +181,8 @@ _TABLES = (
         url TEXT NOT NULL,
         secret_names TEXT NOT NULL DEFAULT '[]',
         tools TEXT NOT NULL DEFAULT '[]',
-        enabled INTEGER NOT NULL DEFAULT 0
+        enabled INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 0 -- counts the changes; part of the names of its secrets
     )
     """,
     """
@@ -324,8 +325,8 @@ class LocalStore:
             ).fetchall()[0]["id"]
 
     def change_connector(self, number: int, **changes) -> None:
-        """changes: any of name, transport, command, url, secret_names, tools, enabled."""
-        columns = ("name", "transport", "command", "url", "secret_names", "tools", "enabled")
+        """changes: any of name, transport, command, url, secret_names, tools, enabled, revision."""
+        columns = ("name", "transport", "command", "url", "secret_names", "tools", "enabled", "revision")
         values = {key: json.dumps(value) if isinstance(value, list) else int(value) if key == "enabled" else value for key, value in changes.items() if key in columns}
         with self.db.connect() as conn:
             conn.execute(f"UPDATE local_connectors SET {', '.join(f'{key} = ?' for key in values)} WHERE id = ?", (*values.values(), number))

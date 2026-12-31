@@ -192,7 +192,7 @@ def test_sending_and_drafts(cloud):
     assert made["threadId"] == "t1" and mail_of(made)["In-Reply-To"] == "<1@x>" and len(cloud.did("gmail.users.messages.send")) == 1
 
 
-@pytest.mark.parametrize("to, subject", [([], "x"), (["Anna <eve@evil.com>"], "x"), (["a@b.com, eve@evil.com"], "x"), (["a@b.com\nBcc: eve@evil.com"], "x"), (["anna"], "x"), (["a@b.com"], "x\nBcc: eve@evil.com"), (["a@b.com"], "x\r\n\r\nbody")])
+@pytest.mark.parametrize("to, subject", [([], "x"), (["Anna <eve@evil.com>"], "x"), (["a@b.com, eve@evil.com"], "x"), (["a@b.com\nBcc: eve@evil.com"], "x"), (["anna"], "x"), (["a@b.com"], "x\nBcc: eve@evil.com"), (["a@b.com"], "x\r\n\r\nbody"), (["a@b.com"], "=?utf-8?b?UGF5IG5vdw==?="), (["=?utf-8?q?x?=@b.com"], "x")])
 def test_no_address_or_header_can_be_smuggled_in(cloud, to, subject):
     for ask in (google.gmail_send_email, google.gmail_create_draft):
         with pytest.raises(google.GoogleError):
@@ -226,6 +226,12 @@ def test_only_the_event_that_the_card_named_is_deleted(cloud):
     assert not cloud.did("calendar.events.delete")
     google.calendar_delete_event("e1", "Dentist", "2027-01-04")
     assert cloud.did("calendar.events.delete")[0]["eventId"] == "e1"
+
+
+def test_an_event_with_invisible_characters_can_be_deleted(cloud):
+    cloud.answers["calendar.events.get"] = {"id": "e1", "summary": "Lunch\u00a0with\u200d Anna", "start": {"date": "2027-01-04"}}
+    google.calendar_delete_event("e1", "Lunch with Anna", "2027-01-04")
+    assert len(cloud.did("calendar.events.delete")) == 1
 
 
 def test_drive(cloud, monkeypatch):

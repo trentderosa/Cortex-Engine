@@ -224,10 +224,11 @@ class Hub:
                 link = self._links[number] = _Link(launch)
                 link.task = asyncio.run_coroutine_threadsafe(link.run(self.opener), loop)
             link.used = time.monotonic()
-        with stop.on_stop(link.ready.set):
-            answered = link.ready.wait(CONNECT_SECONDS)
+        until = time.monotonic() + CONNECT_SECONDS
+        while not link.ready.wait(0.05) and time.monotonic() < until:  # others may wait for the same one, so a stop here only ends this wait
+            stop.check()
         stop.check()
-        if not answered or not link.client:
+        if not link.client:
             self.close(number, link)
             raise link.problem or ConnectorError("The server did not answer in time.")
         return link
@@ -298,19 +299,30 @@ class Hub:
             stop.check()
             raise ConnectorError("The server stopped.") from None
 
-    def call(self, number: int, launch: Launch, tool: str, arguments: dict, stop: StopSignal) -> tuple[str, bool]:
-        """(what it said, whether it worked). Raises ConnectorError if it was never sent, and ConnectorUnclear if it was and there is no answer."""
+    def call(self, number: int, launch: Launch, tool: str, arguments: dict, stop: StopSignal, still: Callable[[], None] = lambda: None) -> tuple[str, bool]:
+        """(what it said, whether it worked). Raises ConnectorError if it was never sent, and ConnectorUnclear if it was and there is no answer.
+        still: asked right before it is sent, because connecting can take a while. It raises if this may not be done any more."""
         link = self._link(number, launch, stop)
+        still()
         try:
             result = self._wait(number, link, lambda client: client.call_tool(tool, arguments), CALL_SECONDS, stop)
         except (TimeoutError, FutureTimeout):
             raise ConnectorUnclear(f"The server did not answer within {CALL_SECONDS:.0f} seconds.") from None
         except (Exception, FutureCancelled) as exc:
             if type(exc).__name__ == "MCPError":
-                return f"The server refused it: {_line(exc, 300)}", False
+                return _without_secrets(f"The server refused it: {_line(exc, 300)}", launch), False
             logger.warning("connector_call_failed error=%s", type(exc).__name__)  # not what it says
             raise ConnectorUnclear("The server stopped or the connection broke before it answered.") from None
-        return _text_of(result), not getattr(result, "is_error", False)
+        return _without_secrets(_text_of(result), launch), not getattr(result, "is_error", False)
+
+
+def _without_secrets(text: str, launch: Launch) -> str:
+    """Some servers repeat what they were sent, also the key."""
+    for value in launch.secrets.values():
+        for part in {value, *value.split()}:
+            if len(part) >= 8:
+                text = text.replace(part, "[secret]")
+    return text
 
 
 def _text_of(result: object) -> str:
@@ -323,7 +335,7 @@ def _text_of(result: object) -> str:
             parts.append(f"[{_line(getattr(block, 'type', 'something'), 30)} left out]")
     if not parts and (data := getattr(result, "structured_content", None)) is not None:
         parts.append(json.dumps(data, ensure_ascii=False, default=str))
-    text = _clean("\n".join(parts), MAX_RESULT_CHARS + 1)
+    text = _clean(re.sub("[\u00a0\u2007\u202f]", " ", "\n".join(parts)), MAX_RESULT_CHARS + 1)
     return text if len(text) <= MAX_RESULT_CHARS else text[:MAX_RESULT_CHARS] + "\n[The rest was left out because it is too long.]"
 
 
@@ -378,13 +390,17 @@ def _schema(raw: object, defs: dict, depth: int = 0) -> dict:
     return kept
 
 
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
 def _read_tool(raw: object, connector: dict) -> Tool | None:
     own, notes = getattr(raw, "name", None), getattr(raw, "annotations", None)
     if not isinstance(own, str) or not re.fullmatch(r"[\w./:-]{1,128}", own):
         return None
     given = getattr(raw, "input_schema", None) or {}
     read_only, destructive = getattr(notes, "read_only_hint", None) is True, getattr(notes, "destructive_hint", None)
-    name = re.sub(r"[^a-z0-9]+", "_", f"mcp_{connector['name']}_".lower()) + re.sub(r"\W+", "_", own)
+    name = f"mcp_{_slug(connector['name'])}_" + re.sub(r"\W+", "_", own)
     return Tool(
         name[:64], own, connector, _line(getattr(raw, "description", None), 400), _schema(given, given.get("$defs") or {} if isinstance(given, dict) else {}),
         read_only and destructive is not True, destructive is True, _fingerprint([own, getattr(raw, "description", None), given, read_only, destructive]),
@@ -449,8 +465,9 @@ class Connectors:
                 return row
         raise ConnectorError("This connector does not exist any more.")
 
-    def _account(self, number: int, name: str) -> str:
-        return f"{self.store.owner()[0]}:{self.user_id}:{number}:{name}"
+    def _account(self, number: int, revision: int, name: str) -> str:
+        """With the revision, so that a turn that began before a change can't send the new secret to the old server."""
+        return f"{self.store.owner()[0]}:{self.user_id}:{number}:{revision}:{name}"
 
     def save(self, name: str, transport: str, command: list[str], url: str, given: dict[str, str | None], number: int | None = None) -> dict:
         """A new connector, or a changed one. given: its secrets by name, and None for one that stays as it is. It is off afterwards, until the user has tested it or switches it on."""
@@ -463,9 +480,10 @@ class Connectors:
         if transport not in TRANSPORTS:
             raise ConnectorError("Choose how the server is reached.")
         command, url = (check_command(command), "") if transport == "stdio" else ([], check_url(url))
-        names = {built_in.casefold() for built_in, _ in BUILT_IN.values()} | {row["name"].casefold() for row in self.rows() if row["id"] != number}
-        if name.casefold() in names:
-            raise ConnectorError("There is a connector with this name already.")
+        # As in the names of their tools, which must not be mixed up.
+        names = {_slug(built_in) for built_in, _ in BUILT_IN.values()} | {_slug(row["name"]) for row in self.rows() if row["id"] != number}
+        if _slug(name) in names:
+            raise ConnectorError("There is a connector with this name already, or one that is too similar.")
         if not old and len(self.rows()) >= MAX_CONNECTORS:
             raise ConnectorError(f"There can be at most {MAX_CONNECTORS} connectors.")
         kept = [secret for secret, value in given.items() if value is None]
@@ -474,28 +492,31 @@ class Connectors:
         if kept and (not old or moved or set(kept) - set(old["secret_names"])):
             raise ConnectorError("Enter the secrets again, because they were saved for another server." if moved else f"Enter a value for {_line(', '.join(kept), 100)}.")
         new = check_secrets(transport, {secret: value for secret, value in given.items() if value is not None})
-        gone = set(old["secret_names"]) - set(given) if old else set()
-        keychain = self.open_keychain() if new or gone else None
-        if old:
-            self.store.change_connector(number, enabled=False, tools=[])  # first, so that it is never used half changed
-            self.hub.close(number)
-        else:
+        keychain = self.open_keychain() if given or (old and old["secret_names"]) else None
+        values = {secret: value.encode() for secret, value in new.items()}
+        for secret in kept:
+            values[secret] = keychain.get(self._account(number, old["revision"], secret))
+            if values[secret] is None:
+                raise ConnectorError(f"The secret {secret} is not in the Keychain any more. Enter it again.")
+        revision = old["revision"] + 1 if old else 0
+        if not old:
             number = self.store.add_connector(self.user_id, "custom", name, transport, command, url)
         try:
-            for secret, value in new.items():
-                keychain.set(self._account(number, secret), value.encode())
+            for secret, value in values.items():
+                keychain.set(self._account(number, revision, secret), value)
         except BaseException:
+            for secret in values:
+                try:
+                    keychain.delete(self._account(number, revision, secret))
+                except Exception:
+                    pass  # the reason why it could not be saved counts
             if not old:
-                for secret in new:
-                    try:
-                        keychain.delete(self._account(number, secret))
-                    except Exception:
-                        pass  # the reason why it could not be saved counts
                 self.store.delete_connector(number)
-            raise
-        for secret in gone:
-            keychain.delete(self._account(number, secret))
-        self.store.change_connector(number, name=name, transport=transport, command=command, url=url, secret_names=sorted(given))
+            raise  # an old one is as it was
+        self.store.change_connector(number, name=name, transport=transport, command=command, url=url, secret_names=sorted(given), revision=revision, enabled=False, tools=[])
+        self.hub.close(number)
+        for secret in old["secret_names"] if old else ():
+            keychain.delete(self._account(number, old["revision"], secret))
         return self.own(number)
 
     def built_in(self, kind: str, enabled: bool) -> dict:
@@ -526,7 +547,7 @@ class Connectors:
         if row["secret_names"]:
             keychain = self.open_keychain()
             for secret in row["secret_names"]:
-                keychain.delete(self._account(number, secret))  # first, so that none is left without its connector
+                keychain.delete(self._account(number, row["revision"], secret))  # first, so that none is left without its connector
         self.store.delete_connector(number)
 
     def launch(self, row: dict) -> Launch:
@@ -534,7 +555,7 @@ class Connectors:
             return Launch("stdio", (sys.executable, str(BASE_DIR / BUILT_IN[row["kind"]][1])))
         found = {}
         for name in row["secret_names"]:
-            value = self.open_keychain().get(self._account(row["id"], name))
+            value = self.open_keychain().get(self._account(row["id"], row["revision"], name))
             if value is None:
                 raise ConnectorError(f"The secret {name} is not in the Keychain any more. Edit the connector and enter it again.")
             found[name] = value.decode()
@@ -546,24 +567,30 @@ class Connectors:
     @staticmethod
     def same(row: dict) -> str:
         """Changes when the connector is changed, so that an older card is not done on another server."""
-        return _fingerprint([row["kind"], row["name"], row["transport"], row["command"], row["url"], row["secret_names"]])
+        return _fingerprint([row["kind"], row["name"], row["transport"], row["command"], row["url"], row["secret_names"], row["revision"]])
 
     def read(self, tool: Tool, arguments: dict, stop: StopSignal) -> tuple[str, bool]:
         if not tool.read_only:
             raise ConnectorError("This needs the approval of the user.")
-        if not self.own(tool.connector["id"])["enabled"]:
-            raise ConnectorError("This connector was switched off.")
-        return self.hub.call(tool.connector["id"], self.launch(tool.connector), tool.own_name, arguments, stop)
+        return self.hub.call(tool.connector["id"], self.launch(tool.connector), tool.own_name, arguments, stop, lambda: self._still(tool.connector))
+
+    def _still(self, row: dict) -> None:
+        now = self.own(row["id"])
+        if not now["enabled"] or self.same(now) != self.same(row):
+            raise ConnectorError(f"The connector {row['name']} was switched off or changed, so nothing was done.")
 
     def perform(self, details: dict) -> dict:
         """Exactly what the card showed. Only the route behind the user's click calls this. Raises ConnectorError if nothing was done: the card stays."""
         row = self.own(details["connector_id"])
         if not row["enabled"]:
             raise ConnectorError(f"The connector {row['name']} is off. Switch it on first.")
-        tool = next((tool for tool in self.discover(row, StopSignal()) if tool.own_name == details["tool"]), None) if self.same(row) == details["same"] else None
+        tool = None
+        if self.same(row) == details["same"]:
+            launch = self.launch(row)  # the same for looking and for doing
+            tool = next((tool for tool in read_tools(self.hub.tools(row["id"], launch, StopSignal()), row) if tool.own_name == details["tool"]), None)
         if not tool or tool.fingerprint != details["fingerprint"]:
             raise ConnectorError("The connector or this tool has changed since the card was made, so nothing was done. Ask Cortex to do it again.")
-        said, worked = self.hub.call(row["id"], self.launch(row), tool.own_name, details["arguments"], StopSignal())
+        said, worked = self.hub.call(row["id"], launch, tool.own_name, details["arguments"], StopSignal(), lambda: self._still(row))
         if not worked:  # it may have done a part of it, so it is not simply tried again
             raise ConnectorUnclear(f"{row['name']} reported a problem: {_line(said, 400)}")
         return {"summary": f"{tool.own_name} on {row['name']} is done.", "output": said[:4000], "go_on": True}
@@ -682,7 +709,7 @@ _TOPICS = {
     "google": re.compile(
         r"\b(?:e-?mails?|g-?mail|inbox|(?:un)?read (?:messages?|mails?)|calendars?|(?:my|the) (?:schedule|agenda|meetings?|appointments?|events?)|(?:next|any|upcoming|today'?s|tomorrow'?s) (?:meetings?|appointments?|events?)"
         r"|(?:schedule|book|cancel|move) (?:a|an|the|my) (?:meeting|call|appointment|event)|google (?:drive|docs?|sheets?|slides|workspace|calendar)|(?:my|the|on|in) drive|free (?:today|tomorrow|this|next|on))\b", re.IGNORECASE),
-    "github": re.compile(r"\b(?:github|gh|pull requests?|prs?|issues?|repos?(?:itory|itories)?)\b", re.IGNORECASE),
+    "github": re.compile(r"\b(?:github|gh|pull requests?|prs?|(?:open|new|closed|my|the|an?) issues?(?= (?:in|on|of|for|from) \S)|issue #?\d+|repos?(?:itory|itories)?)\b", re.IGNORECASE),
 }  # fmt: skip
 _COMMON = set(
     "get list search read create delete update find add remove set send fetch show query run make new all item items data info status tool tools by id name names the and for with from file files text page pages value values "
@@ -691,8 +718,13 @@ _COMMON = set(
 _WEB = re.compile(r"https?://|\b(?:browser|website|web ?page|desktop)\b", re.IGNORECASE)
 
 
-def wants_connectors(question: str, rows: Iterable[dict], went_on: bool, has_folder: bool, surely_code: Callable[[str], object]) -> bool:
-    """Whether this message is for the connectors that are on. went_on: the turn before it used them. has_folder: without them, the coding agent answers."""
+def shown_arguments(arguments: dict) -> list[dict]:
+    """For the card, as text: the page itself would round large numbers. Everything but a plain text is shown as JSON, so that two values never look the same."""
+    return [{"name": name, "text": value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)} for name, value in arguments.items()]
+
+
+def wants_connectors(question: str, rows: Iterable[dict], went_on: bool, has_folder: bool, surely_code: Callable[[str], object], browsing: bool = False) -> bool:
+    """Whether this message is for the connectors that are on. went_on: the turn before it used them. browsing: it used the desktop's browser, so what doesn't name a connector is about the page there. has_folder: without them, the coding agent answers."""
     rows = list(rows)
     if not rows:
         return False
@@ -703,7 +735,7 @@ def wants_connectors(question: str, rows: Iterable[dict], went_on: bool, has_fol
     named = any(re.search(rf"(?<!\w){re.escape(row['name'])}(?!\w)", said, re.IGNORECASE) for row in rows)
     if named and not has_folder:
         return True
-    if _WEB.search(question):
+    if _WEB.search(question) or (browsing and not named):
         return False
     topics = {row["kind"] for row in rows if row["kind"] in _TOPICS and _TOPICS[row["kind"]].search(question)}
     if has_folder:  # the project has its own tools for its repository
