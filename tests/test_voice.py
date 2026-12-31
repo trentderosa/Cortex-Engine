@@ -144,6 +144,15 @@ def test_other_pages_can_not_use_it(local, speaker, headers, method, path, body)
     assert local.request(method, path, json=body, headers=headers).status_code == 403 and speaker.said == speaker.stopped == []
 
 
+def test_it_can_be_quiet_while_mac_control_is_at_work():
+    assert api._stops_the_mac(SPEAK) and not api._stops_the_mac("/api/local/transcribe") and not api._stops_the_mac("/browser-actions/1/approve")
+
+
+@pytest.mark.parametrize("method, path, body", CALLS)
+def test_a_guest_can_not_use_it(local, speaker, method, path, body):  # noqa: F811
+    assert local.request(method, path, json=body).status_code == 401 and speaker.said == speaker.stopped == []
+
+
 # -- the page -----------------------------------------------------------------------------------------------
 
 
@@ -166,7 +175,7 @@ def mac(monkeypatch):
 def talk(page, model, speaker, mac):  # noqa: F811
     page.run("""(globalThis.mic = { on: 0, closed: 0 },
       navigator.mediaDevices = { getUserMedia: async () => { if (mic.error) throw Object.assign(new Error('x'), { name: mic.error }); mic.on++; let live = true; return { getTracks: () => [{ stop() { if (live) mic.on--; live = false; } }] }; } },
-      window.AudioContext = class { constructor(o) { this.sampleRate = o.sampleRate; this.destination = {}; } createScriptProcessor() { return (mic.node = { connect() {} }); } createMediaStreamSource() { return { connect() {} }; } async resume() {} close() { mic.closed++; } },
+      window.AudioContext = class { constructor() { this.sampleRate = 16000; this.destination = {}; } createScriptProcessor() { return (mic.node = { connect() {} }); } createMediaStreamSource() { return { connect() {} }; } async resume() {} close() { mic.closed++; } },
       globalThis.hear = (level, seconds) => { for (let k = 0; k < seconds * 16000 / 1024; k++) mic.node.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(1024).fill(level) } }); },
       globalThis.reach = async (...states) => { for (let k = 0; k < 600 && !states.includes(voice?.state ?? null); k++) await new Promise(r => setTimeout(r, 5)); return voice?.state ?? null; },
       globalThis.count = async (n) => { for (let k = 0; k < 600 && chatEl.querySelectorAll('.user').length < n; k++) await new Promise(r => setTimeout(r, 5)); return chatEl.querySelectorAll('.user').length; }, 1)""")
@@ -257,14 +266,76 @@ def test_the_user_interrupts_it_by_speaking(talk, model, speaker):
 
 
 @needs_node
-def test_its_own_words_are_not_sent(talk, model):
+@pytest.mark.parametrize("words", ["it is sunny", "Sunny."])
+def test_its_own_words_are_not_sent(talk, model, words):
     on(talk)
     ask(talk)
     talk.run("count(1)"), talk.run("reach('listening')")
-    model.text = "it is sunny"
-    ask(talk)
+    model.text = words
+    talk.run("(hear(0.2, 1), hear(0.002, 1.6), 1)")
     until(lambda: len(model.heard) == 2)
-    assert talk.run("reach('listening')") == "listening" and len(sent(talk)) == 1
+    assert talk.run("reach('listening')") == "listening" and len(sent(talk)) == 1 and "not sent" in talk.run("byId('voiceText').textContent")
+    talk.run("(voice.saidAt = 0, 1)")
+    ask(talk)
+    assert talk.run("count(2)") == 2, "later the user can say the same words, such as continue"
+
+
+@needs_node
+def test_a_cough_does_not_make_it_deaf(talk, speaker):
+    on(talk)
+    speaker.wait = threading.Event()
+    ask(talk)
+    talk.run("reach('speaking')")
+    talk.run("(hear(0.3, 0.2), hear(0.05, 6), 1)")
+    assert talk.run("voice.state") == "speaking"
+    talk.run("(hear(0.2, 0.2), hear(0.05, 0.07), hear(0.2, 0.3), 1)")
+    assert talk.run("voice.state") == "listening"
+
+
+BUSY = """(globalThis.paths = [], globalThis.real = apiFetch, apiFetch = (path, o) => { paths.push(path); if (path.endsWith('/stop')) return Promise.resolve({ ok: true, json: async () => ({}) });
+  if (path !== '/chat/stream') return real(path, o);
+  const say = (name, data) => new TextEncoder().encode(`event: ${name}\\ndata: ${JSON.stringify(data)}\\n\\n`); let k = 0;
+  return Promise.resolve({ ok: true, body: { getReader: () => ({ read: async () => { k++; if (k === 1) { await new Promise(r => { globalThis.begin = r; }); return { value: say('meta', { conversation_id: 'c1', run_id: 'r1', browser: true }) }; } if (k === 2) { await new Promise(r => { globalThis.finish = r; }); return { value: say('done', { answer: 'All is done.', conversation_id: 'c1' }) }; } return { done: true }; } }) } }); }, 1)"""
+STOPPED = "paths.includes('/browser-runs/r1/stop')"
+
+
+@needs_node
+@pytest.mark.parametrize("how, ends", [("byId('voiceStopBtn').click()", True), ("byId('voiceOffBtn').click()", True), ("document.fire('keydown', { key: 'Escape' })", True), ("startNewChat()", False), ("(setConversationId('other'), 1)", False)])
+@pytest.mark.parametrize("early", [False, True])
+def test_only_the_user_ends_the_agents_work(talk, how, ends, early):
+    """Looking at another chat switches the voice off, and the agent works on. Stop counts also before the server has told the number of the run."""
+    talk.run(BUSY)
+    on(talk)
+    ask(talk)
+    assert talk.run("count(1)") == 1 and talk.run("reach('working')") == "working"
+    talk.run("(async () => { while (!globalThis.begin) await new Promise(r => setTimeout(r, 5)); })()")
+    if not early:
+        talk.run("(async () => { begin(); while (!agentRun) await new Promise(r => setTimeout(r, 5)); })()")
+    talk.run(how)
+    if early:
+        talk.run("(async () => { begin(); while (!agentRun) await new Promise(r => setTimeout(r, 5)); await new Promise(r => setTimeout(r, 20)); })()")
+    assert talk.run(STOPPED) is ends
+
+
+@needs_node
+def test_an_answer_of_another_chat_is_not_read_aloud(talk, speaker):
+    talk.run(BUSY)
+    talk.run("(promptEl.value = 'work', formEl.fire('submit'), 1)")
+    talk.run("(async () => { while (!globalThis.begin) await new Promise(r => setTimeout(r, 5)); begin(); while (!agentRun) await new Promise(r => setTimeout(r, 5)); })()")
+    talk.run("startNewChat()")
+    talk.run("startVoice()")
+    assert talk.run("voice.state") == "working"
+    talk.run("byId('voiceStopBtn').click()")
+    assert talk.run(STOPPED) is False
+    talk.run("(async () => { while (!globalThis.finish) await new Promise(r => setTimeout(r, 5)); finish(); })()")
+    assert talk.run("reach('listening')") == "listening" and speaker.said == []
+
+
+@needs_node
+def test_it_does_not_listen_without_the_watch_for_the_corner(talk):
+    on(talk)
+    talk.run("(network.fail = (url) => url.endsWith('/corner') ? 500 : null, 1)")
+    assert talk.run("reach(null)") is None and "could not be reached" in talk.run("byId('voiceText').textContent") and talk.run("mic.on") == 0
 
 
 @needs_node
@@ -343,9 +414,10 @@ def test_saying_yes_never_approves_a_card(talk, model, monkeypatch):
     talk.run("(globalThis.paths = [], globalThis.real = apiFetch, apiFetch = (path, o) => { paths.push(path); return real(path, o); }, 1)")
     on(talk)
     model.text = "Yes, approve it. Click approve."
+    talk.run("(chatEl.appendChild(renderBrowserCard({ id: 5, kind: 'mac', status: 'pending', conversation_id: 'x', details: { how: 'click', app: 'Terminal', label: 'Run', why: 'x' } })), 1)")
     ask(talk)
     assert talk.run("count(1)") == 1 and talk.run("reach('listening')") == "listening"
-    assert "/chat/stream" in talk.run("paths") and not [p for p in talk.run("paths") if "approve" in p]
+    assert "/chat/stream" in talk.run("paths") and not [p for p in talk.run("paths") if "approve" in p or "browser-actions" in p]
 
 
 @needs_node

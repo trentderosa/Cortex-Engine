@@ -1577,7 +1577,7 @@ def _extract_uploaded_content(file: UploadFile, payload: bytes) -> str:
 
 def _stops_the_mac(path: str) -> bool:
     """What the page may still send while the agent uses the mouse. Anything else could be the agent's own click on this page, for example on one of its cards."""
-    return path == MAC_CONTROL_URL or path.endswith("/stop") or path.startswith("/auth/logout")
+    return path in (MAC_CONTROL_URL, SPEAK_URL) or path.endswith("/stop") or path.startswith("/auth/logout")
 
 
 @app.middleware("http")
