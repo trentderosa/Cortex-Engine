@@ -2329,7 +2329,7 @@ def listen(request: Request) -> StreamingResponse:
     def events() -> Generator[str, None, None]:
         checked = time.monotonic()
         for event in listener.listen(session):
-            if time.monotonic() - checked >= SIGNED_IN_SECONDS:  # signed out in another window, or a new password
+            if "ended" not in event and time.monotonic() - checked >= SIGNED_IN_SECONDS:  # signed out in another window, or a new password
                 checked = time.monotonic()
                 if not storage.get_user_by_token(_token_from_request(request) or "", max_age_days=SESSION_ABSOLUTE_MAX_DAYS):  # does not renew the session
                     session.end("You are signed out, so Live Voice was switched off.")

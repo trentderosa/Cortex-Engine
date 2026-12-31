@@ -409,9 +409,10 @@ def test_a_second_window_takes_over(room):
     assert room.mic.on == 0 and news(others, "ended") == {"ended": "", "by_user": False}
 
 
-@pytest.mark.parametrize("how", ["/auth/logout", "/auth/logout_all", "password"])
-def test_signing_out_anywhere_switches_the_microphone_off(local, mic, mac, monkeypatch, how):  # noqa: F811
-    monkeypatch.setattr(api, "SIGNED_IN_SECONDS", 0.05)
+# 0 seconds: also the last event comes when a check is due. Only the check notices a new password.
+@pytest.mark.parametrize("how, seconds", [("/auth/logout", 0), ("/auth/logout", 60), ("/auth/logout_all", 0), ("/auth/logout_all", 60), ("password", 0), ("password", 0.05)])
+def test_signing_out_anywhere_switches_the_microphone_off(local, mic, mac, monkeypatch, how, seconds):  # noqa: F811
+    monkeypatch.setattr(api, "SIGNED_IN_SECONDS", seconds)
     user = User(local)
     request = api.Request({"type": "http", "method": "POST", "path": LISTEN, "headers": [(k.lower().encode(), v.encode()) for k, v in user.headers.items()]})
     stream = api.listen(request)
