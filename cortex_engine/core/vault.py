@@ -38,9 +38,11 @@ class Keychain:
 
     MISSING = -25300
 
-    def __init__(self):
+    def __init__(self, service: str = SERVICE):
+        """service: under which name its entries are, for example those of the Vault."""
         if sys.platform != "darwin":
-            raise VaultError("The Vault needs the macOS Keychain.")
+            raise VaultError("This needs the macOS Keychain.")
+        self.service = service
         self.api = _frameworks()
 
     def _dictionary(self, account: str, **more) -> c_void_p:
@@ -53,7 +55,7 @@ class Keychain:
         def constant(name: str) -> c_void_p:
             return c_void_p.in_dll(cf if name.startswith("kCF") else sec, name)
 
-        rows = [("kSecClass", constant("kSecClassGenericPassword")), ("kSecAttrService", text(SERVICE)), ("kSecAttrAccount", text(account))]
+        rows = [("kSecClass", constant("kSecClassGenericPassword")), ("kSecAttrService", text(self.service)), ("kSecAttrAccount", text(account))]
         for name, value in more.items():
             if isinstance(value, bytes):
                 made.append(c_void_p(cf.CFDataCreate(None, value, len(value))))

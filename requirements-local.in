@@ -11,3 +11,11 @@ pyobjc-framework-Quartz>=13.1 ; sys_platform == "darwin"
 
 # Live Voice, which listens through this Mac's microphone while other apps are in front
 sounddevice>=0.5 ; sys_platform == "darwin"
+
+# Connectors: the MCP client and the built-in servers
+mcp>=2.4
+
+# The built-in Google Workspace connector
+google-api-python-client>=2.100
+google-auth-httplib2>=0.2
+google-auth-oauthlib>=1.2

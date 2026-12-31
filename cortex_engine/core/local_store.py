@@ -169,6 +169,21 @@ _TABLES = (
         result TEXT
     )
     """,
+    # Connectors (mcp_client.py). secret_names: only the names; the secrets are in the macOS Keychain. tools: what it had when it was last tested, for the panel.
+    """
+    CREATE TABLE IF NOT EXISTS local_connectors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        kind TEXT NOT NULL, -- google, github or custom
+        name TEXT NOT NULL,
+        transport TEXT NOT NULL,
+        command TEXT NOT NULL,
+        url TEXT NOT NULL,
+        secret_names TEXT NOT NULL DEFAULT '[]',
+        tools TEXT NOT NULL DEFAULT '[]',
+        enabled INTEGER NOT NULL DEFAULT 0
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS local_agent_steps (
         message_id INTEGER PRIMARY KEY,
@@ -295,6 +310,29 @@ class LocalStore:
                 "UPDATE local_browser_actions SET status = ?, result = ? WHERE id = ? AND status = 'pending'",
                 (status, json.dumps(result) if result else None, action_id),
             )
+
+    def list_connectors(self, user_id: int) -> list[dict]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT * FROM local_connectors WHERE user_id = ? ORDER BY id", (user_id,)).fetchall()
+        return [{**dict(row), **{key: json.loads(row[key]) for key in ("command", "secret_names", "tools")}, "enabled": row["enabled"] == 1} for row in rows]
+
+    def add_connector(self, user_id: int, kind: str, name: str, transport: str, command: list[str], url: str) -> int:
+        """It is off."""
+        with self.db.connect() as conn:
+            return conn.execute(
+                "INSERT INTO local_connectors (user_id, kind, name, transport, command, url) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", (user_id, kind, name, transport, json.dumps(command), url)
+            ).fetchall()[0]["id"]
+
+    def change_connector(self, number: int, **changes) -> None:
+        """changes: any of name, transport, command, url, secret_names, tools, enabled."""
+        columns = ("name", "transport", "command", "url", "secret_names", "tools", "enabled")
+        values = {key: json.dumps(value) if isinstance(value, list) else int(value) if key == "enabled" else value for key, value in changes.items() if key in columns}
+        with self.db.connect() as conn:
+            conn.execute(f"UPDATE local_connectors SET {', '.join(f'{key} = ?' for key in values)} WHERE id = ?", (*values.values(), number))
+
+    def delete_connector(self, number: int) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM local_connectors WHERE id = ?", (number,))
 
     def list_logins(self, user_id: int) -> list[dict]:
         with self.db.connect() as conn:

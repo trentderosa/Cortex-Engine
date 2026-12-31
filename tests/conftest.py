@@ -224,5 +224,6 @@ class FakeKeychain(dict):
 def keychain(monkeypatch):
     """No test ever reaches the real Keychain, on a Mac or in CI."""
     made = FakeKeychain()
-    monkeypatch.setattr(api, "_open_keychain", lambda: made)
+    monkeypatch.setattr(api, "_open_keychain", lambda *service: made)
+    monkeypatch.setattr(api.google_account, "open_keychain", FakeKeychain)
     return made

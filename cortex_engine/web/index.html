@@ -763,6 +763,15 @@
     .vault-pane li small { display: block; color: var(--muted); }
     .vault-pane li label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
     .vault-pane .login-fields { margin: 0 0 10px; max-width: none; }
+    .vault-pane h3 { margin: 16px 0 6px; font-size: 14px; }
+    .vault-pane details { flex: 1 1 100%; font-size: 13px; }
+    .vault-pane details li { padding: 6px 0; font-size: 13px; }
+    .vault-pane textarea, .vault-pane select { width: 100%; box-sizing: border-box; font: inherit; }
+    .tool-badge { padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; white-space: nowrap; }
+    .tool-badge.asks { font-weight: 600; }
+    .connector-arguments { margin: 0; }
+    .connector-arguments dt { margin-top: 6px; font-size: 12px; color: var(--muted); }
+    .connector-arguments dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
     .vault-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 
     /* The Linux desktop, above the chat. */
@@ -997,6 +1006,7 @@
           <button id="voiceBtn" class="sidebar-toggle" type="button" style="display:none;" aria-pressed="false" title="Talk with Cortex without the keyboard: it sends what you say and reads a short answer aloud. All on this computer.">Live Voice: off</button>
           <button id="companionBtn" class="sidebar-toggle" type="button" style="display:none;" title="This chat in a small window, to keep beside your other apps">Companion</button>
           <button id="openVaultBtn" class="sidebar-toggle" type="button" style="display:none;" aria-haspopup="dialog">Vault</button>
+          <button id="openConnectorsBtn" class="sidebar-toggle" type="button" style="display:none;" aria-haspopup="dialog" title="Let Cortex use your mail, calendar, files and other services">Connectors</button>
           <button id="toggleDesktopBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="desktopPane" aria-expanded="false">Desktop</button>
           <button id="toggleProjectPanelBtn" class="sidebar-toggle" type="button" style="display:none;" aria-controls="projectPanel">Project</button>
           <button id="toggleSidebarBtn" class="sidebar-toggle" type="button">Hide Sidebar</button>
@@ -1020,6 +1030,30 @@
             <button id="vaultCloseBtn" class="section-toggle-btn" type="button">Close</button>
           </div>
           <div id="vaultStatus" class="project-instructions-status" role="status" style="overflow-wrap:anywhere;"></div>
+        </form>
+      </dialog>
+      <dialog id="connectorsPane" class="vault-pane" aria-labelledby="connectorsTitle">
+        <h2 id="connectorsTitle">Connectors</h2>
+        <p>Services that Cortex can use in your chats while they are switched on. It looks things up by itself with tools marked <strong>Read-only</strong>. Everything marked <strong>Asks you first</strong> waits on a card until you click it, also with Full Autonomy.</p>
+        <p id="googleSetup" style="display:none;overflow-wrap:anywhere;"></p>
+        <ul id="connectorList"></ul>
+        <h3 id="connectorFormTitle">Add another server</h3>
+        <p>Add only servers that you trust. A server on this Mac runs with your rights, and each server decides itself which of its tools it calls read-only.</p>
+        <form id="connectorForm" autocomplete="off">
+          <div class="login-fields">
+            <label>Name<input id="connectorName" type="text" maxlength="40" autocomplete="off" placeholder="Notes" required></label>
+            <label>Where it runs<select id="connectorTransport"><option value="stdio">On this Mac (a program)</option><option value="http">At an address (Streamable HTTP)</option><option value="sse">At an address (SSE, older servers)</option></select></label>
+            <label id="connectorCommandField">Program, then each argument on its own line<textarea id="connectorCommand" rows="3" maxlength="8000" spellcheck="false" autocapitalize="none" placeholder="npx"></textarea></label>
+            <label id="connectorUrlField" style="display:none;">Address<input id="connectorUrl" type="text" maxlength="1000" spellcheck="false" autocapitalize="none" placeholder="https://example.com/mcp"></label>
+          </div>
+          <div id="connectorSecrets"></div>
+          <div class="vault-buttons">
+            <button id="connectorSecretBtn" class="section-toggle-btn" type="button">Add a secret</button>
+            <button id="connectorSaveBtn" class="section-toggle-btn" type="submit">Save</button>
+            <button id="connectorCancelBtn" class="section-toggle-btn" type="button" style="display:none;">Cancel editing</button>
+            <button id="connectorCloseBtn" class="section-toggle-btn" type="button">Close</button>
+          </div>
+          <div id="connectorStatus" class="project-instructions-status" role="status" style="overflow-wrap:anywhere;"></div>
         </form>
       </dialog>
       <section id="desktopPane" class="desktop-pane" aria-label="Linux desktop">
@@ -1954,7 +1988,7 @@
         return row;
       }
       const target = step.target === "." ? "the project folder" : step.target;
-      row.textContent = showHidden(step.tool === "stop" ? step.summary : `${(step.auto && AUTO_STEP_LABELS[step.tool]) || STEP_LABELS[step.tool] || step.tool} ${target} \u2014 ${step.summary}`);
+      row.textContent = showHidden(step.tool === "stop" ? step.summary : `${(step.auto && AUTO_STEP_LABELS[step.tool]) || STEP_LABELS[step.tool] || (step.tool.startsWith("mcp_") ? "Connector:" : step.tool)} ${target} \u2014 ${step.summary}`);
       return row;
     }
 
@@ -1997,7 +2031,7 @@
             detail = null;
             const target = news.target === "." ? "the project folder" : news.target;
             row = part("li", "step-view", list);
-            part("span", "running", row, showHidden(`${RUNNING_LABELS[news.begins] || news.begins} ${target}`.trim() + "..."));
+            part("span", "running", row, showHidden(`${RUNNING_LABELS[news.begins] || (news.begins.startsWith("mcp_") ? "Using a connector:" : news.begins)} ${target}`.trim() + "..."));
           }
           if (news.note && row) (note ||= part("div", "step-note", row)).textContent = showHidden(news.note);
           if (news.output && row) {
@@ -2121,7 +2155,7 @@
       for (const change of agent.changes) bubble.insertBefore(renderChangeCard(change), actions);
       for (const command of agent.commands) bubble.insertBefore(renderCommandCard(command), actions);
       for (const action of agent.git_actions || []) bubble.insertBefore(renderGitCard(action), actions);
-      for (const action of agent.browser_actions || []) bubble.insertBefore(renderBrowserCard(action), actions);
+      for (const action of agent.browser_actions || []) bubble.insertBefore(action.kind === "mcp" ? renderConnectorCard(action) : renderBrowserCard(action), actions);
     }
 
     function labelled(text, control, className = "") {
@@ -2138,6 +2172,68 @@
       input.type = type;
       for (const [name, value] of Object.entries(more)) input.setAttribute(name, value);
       return input;
+    }
+
+    // What the agent asks to do with a connector: everything that would be sent, in full.
+    function renderConnectorCard(action) {
+      const { details } = action;
+      const waiting = action.status === "pending";
+      const card = document.createElement("div");
+      card.className = "change-card browser-card";
+      const add = (className, text, tag = "div") => {
+        const part = document.createElement(tag);
+        part.className = className;
+        part.textContent = text;
+        card.appendChild(part);
+        return part;
+      };
+      add("change-head", waiting ? "Do this with a connector?" : "Connector");
+      add("command-line", showHidden(`${details.connector}: ${details.tool}`));
+      const list = add("connector-arguments", "", "dl");
+      const names = Object.keys(details.arguments);
+      for (const name of names) {
+        const value = details.arguments[name];
+        const plain = Array.isArray(value) && value.every(item => typeof item === "string");
+        for (const [tag, text] of [["dt", name], ["dd", typeof value === "string" ? value : plain ? value.join("\n") : JSON.stringify(value, null, 2)]]) {
+          const part = document.createElement(tag);
+          part.textContent = showHidden(text);
+          list.appendChild(part);
+        }
+      }
+      if (!names.length) add("change-reason", "Without any details.");
+      if (waiting) add("change-reason", details.destructive ? "This can delete or overwrite something. It is done exactly as shown." : "It is done exactly as shown.");
+      const actions = add("change-actions", "");
+      const state = document.createElement("span");
+      state.textContent = action.status === "rejected" ? "Rejected. Nothing was done." : action.result ? showHidden((action.status === "done" ? "\u2713 " : "") + action.result.summary) : "";
+      const problem = document.createElement("span");
+      problem.className = "change-problem";
+      problem.setAttribute("role", "alert");
+      const buttons = (waiting ? [["approve", "Approve"], ["reject", "Reject"]] : []).map(([decision, label]) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = decision;
+        button.textContent = label;
+        button.addEventListener("click", async () => {
+          buttons.forEach(b => (b.disabled = true));
+          problem.textContent = "";
+          state.textContent = decision === "approve" ? "Working..." : "";
+          try {
+            const data = await connectorRequest(`/cards/${action.id}/${decision}`, "POST", { conversation_id: action.conversation_id });
+            if (card.parentNode) {
+              card.parentNode.insertBefore(renderConnectorCard(data), card);
+              card.remove();
+            }
+            if (data.status === "done") await continueAfter(data, `Approved. With a connector: ${data.result.summary}\nContinue if there is more to do.`);
+          } catch (err) {
+            state.textContent = "";
+            problem.textContent = showHidden(err.message);
+            buttons.forEach(b => (b.disabled = false));
+          }
+        });
+        return button;
+      });
+      actions.append(state, ...buttons, problem);
+      return card;
     }
 
     // What the agent asks to do in the desktop's browser. There is no "always allow" here, and Full Autonomy changes nothing about it.
@@ -2932,6 +3028,178 @@
     vaultPaneEl.addEventListener("close", closeVault);
     document.getElementById("vaultForm").addEventListener("submit", (event) => { event.preventDefault(); return saveLogin(); });
 
+    // The Connectors of Local Cortex. A saved secret never comes back to the page.
+    const connectorsPaneEl = document.getElementById("connectorsPane");
+    const connectorEl = (name) => document.getElementById(`connector${name}`);
+    let connectorEditing = null;
+    let connectorSecretRows = []; // { name, value, row, saved }
+
+    async function connectorRequest(path, method, body) {
+      const res = await apiFetch(`/api/local/connectors${path}`, { method, ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please check what you entered and try again.");
+      return data;
+    }
+
+    function addConnectorSecret(saved = "") {
+      const row = document.createElement("div");
+      row.className = "login-fields";
+      const name = inputOf("text", { maxlength: "64", spellcheck: "false", autocapitalize: "none", autocomplete: "off", placeholder: "API_KEY" });
+      const value = inputOf("password", { maxlength: "8000", autocomplete: "new-password", placeholder: saved ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022 (stays as it is)" : "" });
+      name.value = saved;
+      name.disabled = !!saved;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "section-toggle-btn";
+      remove.textContent = "Remove this secret";
+      const entry = { name, value, saved };
+      remove.addEventListener("click", () => { connectorSecretRows = connectorSecretRows.filter(other => other !== entry); row.remove(); });
+      row.append(labelled("Name (environment variable, or header such as Authorization)", name), labelled("Value (kept in this Mac's Keychain)", value), remove);
+      connectorSecretRows.push(entry);
+      connectorEl("Secrets").appendChild(row);
+    }
+
+    function showConnectorFields() {
+      const program = connectorEl("Transport").value === "stdio";
+      connectorEl("CommandField").style.display = program ? "" : "none";
+      connectorEl("UrlField").style.display = program ? "none" : "";
+    }
+
+    function editConnector(connector) {
+      connectorEditing = connector;
+      connectorEl("Name").value = connector?.name || "";
+      connectorEl("Transport").value = connector?.transport || "stdio";
+      connectorEl("Command").value = (connector?.command || []).join("\n");
+      connectorEl("Url").value = connector?.url || "";
+      connectorSecretRows = [];
+      connectorEl("Secrets").replaceChildren();
+      for (const name of connector?.secret_names || []) addConnectorSecret(name);
+      connectorEl("FormTitle").textContent = connector ? "Change this server" : "Add another server";
+      connectorEl("SaveBtn").textContent = connector ? "Save changes" : "Save";
+      connectorEl("CancelBtn").style.display = connector ? "" : "none";
+      showConnectorFields();
+    }
+
+    // One action of the panel at a time. It says what goes on, because a server can take a while to start.
+    async function changeConnector(note, act) {
+      const status = connectorEl("Status");
+      const controls = connectorEl("List").querySelectorAll("button, input");
+      controls.forEach(control => (control.disabled = true));
+      status.textContent = note;
+      try {
+        await showConnectors(await act());
+      } catch (err) {
+        await showConnectors(err.message);
+      }
+    }
+
+    function renderConnector(connector) {
+      const row = document.createElement("li");
+      const about = document.createElement("div");
+      const name = document.createElement("span");
+      name.textContent = showHidden(connector.name);
+      const more = document.createElement("small");
+      more.textContent = showHidden(connector.kind === "google" ? "Gmail, Calendar and Drive" : connector.kind === "github" ? "With the account of the gh command on this Mac" : connector.transport === "stdio" ? connector.command.join(" ") : connector.url);
+      about.append(name, more);
+      const on = inputOf("checkbox", { "aria-label": `Use ${connector.name}` });
+      on.checked = connector.enabled;
+      on.addEventListener("change", () => changeConnector(on.checked ? `Connecting to ${connector.name}...` : "Switching it off...", async () => {
+        const wanted = on.checked;
+        await connectorRequest(connector.kind === "custom" ? `/${connector.id}/switch` : `/built-in/${connector.kind}/switch`, "POST", { enabled: wanted });
+        return `${connector.name} is ${wanted ? "on" : "off"}.`;
+      }));
+      row.append(about, labelled("On", on, "check"));
+      const button = (text, act) => {
+        const made = document.createElement("button");
+        made.type = "button";
+        made.className = "section-toggle-btn";
+        made.textContent = text;
+        made.setAttribute("aria-label", `${text} ${connector.name}`);
+        made.addEventListener("click", act);
+        row.appendChild(made);
+      };
+      if (connector.id) button("Test", () => changeConnector(`Connecting to ${connector.name}...`, async () => `${connector.name} works: ${(await connectorRequest(`/${connector.id}/test`, "POST")).tools.length} tools.`));
+      if (connector.kind === "custom") {
+        button("Edit", () => { editConnector(connector); connectorEl("Name").focus(); });
+        button("Delete", () => {
+          if (!confirm(`Delete the connector ${connector.name}? Its secrets are removed from the Keychain.`)) return;
+          return changeConnector("Deleting...", async () => {
+            await connectorRequest(`/${connector.id}`, "DELETE");
+            if (connectorEditing?.id === connector.id) editConnector(null);
+            return "Deleted.";
+          });
+        });
+      }
+      if (connector.tools.length) {
+        const box = document.createElement("details");
+        const title = document.createElement("summary");
+        title.textContent = `Tools (${connector.tools.length})`;
+        const tools = document.createElement("ul");
+        for (const tool of connector.tools) {
+          const line = document.createElement("li");
+          const what = document.createElement("div");
+          const toolName = document.createElement("span");
+          toolName.textContent = showHidden(tool.name);
+          const text = document.createElement("small");
+          text.textContent = showHidden(tool.description);
+          what.append(toolName, text);
+          const badge = document.createElement("span");
+          badge.className = `tool-badge${tool.read_only ? "" : " asks"}`;
+          badge.textContent = tool.read_only ? "Read-only" : "Asks you first";
+          line.append(what, badge);
+          tools.appendChild(line);
+        }
+        box.append(title, tools);
+        row.appendChild(box);
+      }
+      return row;
+    }
+
+    async function showConnectors(status = "") {
+      try {
+        const found = await connectorRequest("", "GET");
+        const setup = document.getElementById("googleSetup");
+        setup.textContent = found.google_setup || "";
+        setup.style.display = found.google_setup ? "" : "none";
+        connectorEl("List").replaceChildren(...[...found.built_in, ...found.custom].map(renderConnector));
+        connectorEl("Status").textContent = showHidden(status);
+      } catch (err) {
+        connectorEl("List").replaceChildren();
+        connectorEl("Status").textContent = showHidden(err.message);
+      }
+    }
+
+    function closeConnectors() {
+      editConnector(null);
+      connectorEl("List").replaceChildren();
+      if (connectorsPaneEl.open) connectorsPaneEl.close();
+    }
+
+    async function saveConnector() {
+      const transport = connectorEl("Transport").value;
+      const secrets = {};
+      for (const { name, value, saved } of connectorSecretRows) if (name.value.trim()) secrets[name.value.trim()] = value.value || (saved ? null : "");
+      const body = { name: connectorEl("Name").value, transport, secrets, command: transport === "stdio" ? connectorEl("Command").value.split("\n").map(line => line.trim()).filter(Boolean) : [], url: transport === "stdio" ? "" : connectorEl("Url").value };
+      const button = connectorEl("SaveBtn");
+      button.disabled = true;
+      try {
+        const saved = await connectorRequest(connectorEditing ? `/${connectorEditing.id}` : "", connectorEditing ? "PUT" : "POST", body);
+        editConnector(null);
+        await showConnectors(`${saved.name} is saved and off. Switch it on to use it.`);
+      } catch (err) {
+        connectorEl("Status").textContent = showHidden(err.message);
+      }
+      button.disabled = false;
+    }
+
+    document.getElementById("openConnectorsBtn").addEventListener("click", () => { editConnector(null); connectorsPaneEl.showModal(); return showConnectors(); });
+    connectorEl("CloseBtn").addEventListener("click", closeConnectors);
+    connectorEl("CancelBtn").addEventListener("click", () => editConnector(null));
+    connectorEl("SecretBtn").addEventListener("click", () => addConnectorSecret());
+    connectorEl("Transport").addEventListener("change", showConnectorFields);
+    connectorsPaneEl.addEventListener("close", closeConnectors);
+    connectorEl("Form").addEventListener("submit", (event) => { event.preventDefault(); return saveConnector(); });
+
     // The Linux desktop of Local Cortex. The screen is drawn by noVNC, which is only loaded when it is needed.
     const DESKTOP_STATES = { stopped: "Stopped", starting: "Starting", running: "Running", error: "Error" };
     const DESKTOP_HINT = "A small Linux computer with its own browser, apart from your files. Logins and downloads stay on this Mac until you reset it.";
@@ -2950,6 +3218,8 @@
       button.style.display = available ? "" : "none";
       document.getElementById("openVaultBtn").style.display = available ? "" : "none";
       if (!available && vaultPaneEl.open) closeVault();
+      document.getElementById("openConnectorsBtn").style.display = available ? "" : "none";
+      if (!available && connectorsPaneEl.open) closeConnectors();
       if (!available && desktopOpen) return setDesktopOpen(false);
       button.setAttribute("aria-expanded", String(desktopOpen));
       appEl.classList.toggle("desktop-open", desktopOpen);

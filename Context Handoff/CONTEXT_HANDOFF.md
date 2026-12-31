@@ -1262,6 +1262,18 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 - **Quotes** (`core/quotes.py`): Yahoo answered 429 to the default name of `requests`, so the app names itself. Yahoo still refuses Render's servers (seen live on 2026-12-31: `/live/stocks` stayed empty), so CNBC's quote service is behind it (PR 52). `/live/stocks` shows in `source` which one answered. Stooq (404) is gone, also from the updater.
 - Seen, not changed: `ALWAYS_WEB_SEARCH` is on by default, so the old search also runs when the user has switched Web search off.
 
+## 0.48 Connectors: an MCP client with Google Workspace and GitHub (2026-12-31, branch `feat/local-mcp-google-workspace`)
+
+- **`core/mcp_client.py`**, Local Cortex only. `Connectors` (what the user configures, table `local_connectors`, secrets in the Keychain service "Cortex Engine Connectors"), `Hub` (one background thread with the open connections; each lives in a task of its own, is opened when needed and closed after 10 minutes, on every change and at the end of the app), `ConnectorTurn` (takes the place of the browser in `run_agent`; its method `take` gets every call).
+  - Transports: a program (argument list, no shell, only PATH, HOME and the like from the app's environment), Streamable HTTP, SSE. A call is never repeated by itself: if the connection breaks or 60 s pass after it was sent, the card says that it is not clear.
+  - A tool runs by itself only with `readOnlyHint` exactly true and `destructiveHint` not true. Everything else is a card of the kind `mcp` in `local_browser_actions`, with own routes (`/api/local/connectors/cards/{id}/approve|reject`, which need the `conversation_id`); `/browser-actions` refuses these. Fingerprints of the connector and the tool are checked again after the click.
+  - `wants_connectors` decides which messages are for them: words such as email, calendar, pull request, the name of a connector, words in the names of a custom server's tools, or a follow-up. In Cortex Code with a folder only clear cases, and never GitHub, which has its own tools there. Order in `chat_stream`: Mac Control, connectors, browser, folder.
+  - Answers made with connectors, websites or the screen are no longer part of the "recent conversation history" that other general chats are told.
+- **`scripts/google_mcp_server.py`** and **`scripts/setup_google_mcp.py`** (`--client-file`, `--install`, `--check`, `--forget`): the user makes an own OAuth client of the type Desktop app, and should publish that app, because Google ends the sign-in of apps in Testing after 7 days. `calendar_delete_event` takes title and start too and deletes only if they fit, so that the card says which event it is.
+- **`scripts/github_mcp_server.py`**: the `gh` command with its own sign-in, repositories only as `owner/name`, texts through stdin.
+- Checked live on this Mac with qwen4:35b-a3b: both servers list their tools (9 and 7), "Which pull requests are open" was answered from GitHub, a comment became a card and was rejected, Google without a sign-in answers with the setup step. **Not checked:** Gmail, Calendar and Drive with a real account, because that needs Trent's sign-in.
+- The packages (`mcp`, `google-*`) are only in `requirements-local.txt`. CI doesn't have them, so three tests with the real SDK are skipped there.
+
 ## Next priorities (current; supersedes section 7 items 1–2)
 
 0. ~~Confirm the Render deploy~~ done: cortex-engine.com runs `main` in hosted mode since PR #4, and `/admin` works.
@@ -1282,6 +1294,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
+- **2026-12-31 (bg)**: Connectors in Local Cortex: an MCP client, built-in Google Workspace and GitHub servers, a panel, and cards for everything that is not marked as read-only. Suite **4,483 passed**, on SQLite and on Postgres 16. See section 0.48.
 - **2026-12-31 (bf)**: After the live test of (be): CNBC behind Yahoo, which refuses Render, and source links also where OpenAI's live feeds give none. Suite **4,324 passed**, on SQLite and on Postgres 16. See section 0.47.
 - **2026-12-30 (be)**: Hosted web search through OpenAI's web_search tool, follow-ups with their topic in the old search, and stock quotes that work again. Suite **4,313 passed**, on SQLite and on Postgres 16. See section 0.47.
 - **2026-12-30 (bd)**: Mac Control bound to one user and chat on the server, hashed session tokens and 30-day sessions, an honest forgot-password answer, MIT license. Suite **4,210 passed**, on SQLite and on Postgres 16. See section 0.46.
