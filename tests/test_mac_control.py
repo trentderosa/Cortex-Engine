@@ -14,10 +14,10 @@ import pytest
 
 from gpt_project import api
 from gpt_project.core import mac_control as mc
-from gpt_project.core import mac_native
+from gpt_project.core import mac_cursor, mac_native
 from gpt_project.core.local_browser import NotDone, Unclear
 from gpt_project.core.local_workspace import WorkspaceError
-from gpt_project.core.mac_native import App, Element, MacError, MacNative, Window
+from gpt_project.core.mac_native import App, Element, Item, MacError, MacNative, Window
 from gpt_project.core.stop_signal import Stopped, StopSignal
 from tests.test_local_agent import User, call, chat, local, owner, script  # noqa: F401
 from tests.test_local_browser import turn
@@ -47,6 +47,7 @@ class Stand_in:
         self.pointer, self.done, self.pictures = (100.0, 100.0), [], 0
         self.pixels = bytes(4 * SIZE[0] * SIZE[1])
         self.on = lambda what: None  # called after each thing that is done
+        self.listed, self.moved = [], False  # what accessibility tells about the window in front
         self.apps, self.comes = {}, True  # what is installed, as {name: (App, path)}, and whether it comes to the front
 
     def problem(self, ask=False):
@@ -75,6 +76,13 @@ class Stand_in:
     def bring_to_front(self, pid):
         self.done.append(("front", pid))
         self.focused = next(Element(w.app) for w in self.shown if w.app.pid == pid)
+
+    def items(self, pid, most=80, seconds=1):
+        assert self.focused.app.pid == pid
+        return self.listed[:most]
+
+    def still_there(self, item):
+        return not self.moved
 
     def find_app(self, name):
         return self.apps.get(name.lower())
@@ -143,6 +151,12 @@ def hand(control):
 
 def shows(mac, app, title="", labels=(), secure=False):
     mac.shown, mac.element, mac.focused = [Window(app, title, WHOLE, 0)], Element(app, tuple(labels), secure), Element(app, (), secure)
+
+
+def waits(hand, *words):
+    """The turn is over: the user has to do something on the Mac first."""
+    assert hand.final and hand.actions == [] and hand.handoff.startswith("I stopped here.") and hand.handoff.endswith('say "continue" when ready.') and [w for w in words if w not in hand.handoff] == []
+    return True
 
 
 def fresh(control, items=()):
@@ -279,7 +293,7 @@ def test_no_picture_while_a_password_could_be_seen(control, mac, why):
     hand.look_at = lambda *a: pytest.fail("the model was asked")
     with pytest.raises(WorkspaceError):
         hand.mac_look()
-    assert mac.pictures == 0
+    assert mac.pictures == 0 and waits(hand)
 
 
 def test_a_password_field_that_opens_during_the_picture(control, mac):
@@ -399,16 +413,16 @@ def test_something_comes_up_when_the_mouse_arrives(hand, mac, change):
                 mac.shown = [Window(AGENT, "", (0, 0, 9, 9), 1000), *mac.shown]
 
     mac.on = then
-    with pytest.raises(WorkspaceError, match="came up"):
+    with pytest.raises(WorkspaceError, match={"window": "came up", "password": "password field", "dialog": "SecurityAgent"}[change]):
         hand.mac_click(50, 50)
-    assert [d[0] for d in mac.done] == ["move"]
+    assert [d[0] for d in mac.done] == ["move"] and hand.final is (change != "window")
 
 
 def test_a_password_field_that_opens_while_it_types(hand, mac):
     mac.on = lambda did: setattr(mac, "secure", True)
-    with pytest.raises(WorkspaceError, match="came up"):
+    with pytest.raises(WorkspaceError, match="password field"):
         hand.mac_type("a long text that needs several parts")
-    assert len(mac.done) == 1
+    assert len(mac.done) == 1 and waits(hand)
 
 
 # -- what always asks ------------------------------------------------------------------------------------
@@ -440,21 +454,23 @@ def test_password_apps_need_a_card_and_get_no_text_and_no_picture(control, mac, 
     assert mac.done == [] and not picture(control, hand.actions[0])
 
 
-@pytest.mark.parametrize("app", [AGENT, App(33, "CoreServicesUIAgent", "com.apple.coreservices.uiagent"), App(34, "x", "com.apple.CoreServicesUIAgent"), App(35, "x", "com.apple.accessibility.universalAccessAuthWarn")])
-def test_dialogs_of_macos(control, mac, hand, app):
-    mac.shown.insert(0, Window(app, "", (0, 0, 9, 9), 1000))
-    with pytest.raises(WorkspaceError, match="nothing is typed"):
-        hand.mac_type("hunter2")
-    hand.mac_key("Enter")
-    assert mac.done == [] and "dialog" in hand.actions[0]["details"]["why"] and not picture(control, hand.actions[0])
+@pytest.mark.parametrize("app", [AGENT, App(33, "CoreServicesUIAgent", "com.apple.coreservices.uiagent"), App(34, "x", "com.apple.CoreServicesUIAgent"), App(35, "x", "com.apple.accessibility.universalAccessAuthWarn"), App(36, "UserNotificationCenter", "com.apple.UserNotificationCenter")])
+@pytest.mark.parametrize("act", [lambda h: h.mac_type("hunter2"), lambda h: h.mac_key("Enter"), lambda h: h.mac_click(50, 60), lambda h: h.mac_look(), lambda h: h.mac_open_app("Spotify"), lambda h: h.mac_open_url("https://github.com")])
+def test_a_dialog_of_macos_ends_the_turn(control, mac, hand, names, app, act):
+    installed(mac, "Spotify", "com.spotify.client")
+    mac.shown.insert(0, Window(app, "Allow access?", (0, 0, 9, 9), 1000))
+    pictures = mac.pictures
+    with pytest.raises(WorkspaceError):
+        act(hand)
+    assert mac.done == [] and mac.pictures == pictures and waits(hand, app.name, "Allow access?")
 
 
-def test_secure_input_makes_a_card_for_a_click_and_refuses_text(control, hand, mac):
+@pytest.mark.parametrize("act", [lambda h: h.mac_type("hunter2"), lambda h: h.mac_click(50, 50), lambda h: h.mac_key("Enter")])
+def test_a_password_field_ends_the_turn(control, hand, mac, act):
     mac.secure = True
     with pytest.raises(WorkspaceError, match="nothing is typed"):
-        hand.mac_type("hunter2")
-    hand.mac_click(50, 50)
-    assert mac.done == [] and "password" in hand.actions[0]["details"]["why"] and not picture(control, hand.actions[0])
+        act(hand)
+    assert mac.done == [] and waits(hand, "password field")
 
 
 @pytest.mark.parametrize("app, labels, act, asks", [
@@ -559,12 +575,19 @@ def test_harmless_items_of_the_finders_menus(control, mac):
     assert hand.actions == [] and mac.done
 
 
-def test_something_of_another_app_over_its_own_window_can_be_used(control, mac):
+def test_with_its_own_window_in_front_no_picture_is_made(control, mac):
     shows(mac, CHROME, "Cortex Engine - Created by x")
+    mac.shown.append(Window(NOTES, "Shopping", WHOLE, 0))
+    mac.listed = [Item("button", "Approve", (10, 40, 50, 60))]
+    hand = mc.MacTurn(control)
+    hand.look_at = lambda *a: pytest.fail("the model was asked")
+    text, summary = hand.mac_look()
+    assert mac.pictures == 0 and "Notes" in text and "Shopping" not in text and "Approve" not in text and "own window" in summary
     mac.element = Element(DOCK, ("Freeform",))
-    hand = fresh(control)
-    hand.mac_click(50, 60)
-    assert mac.done
+    for act in (lambda: hand.mac_click(50, 60), lambda: hand.mac_click_element(1)):
+        with pytest.raises(WorkspaceError):
+            act()
+    assert mac.done == []
 
 
 def test_scrolling_ends_when_another_window_comes_up(hand, mac):
@@ -780,11 +803,11 @@ def test_nothing_comes_between_the_user_and_a_password(control, mac, names, why)
         mac.focused = Element(NOTES, (), True)
     else:
         mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
-    with pytest.raises(WorkspaceError, match="Nothing was opened"):
-        mc.MacTurn(control).mac_open_url("https://github.com")
-    hand = mc.MacTurn(control)
-    hand.mac_open_app("Spotify")
-    assert mac.done == [] and "password" in hand.actions[0]["details"]["why"]
+    for act in (lambda h: h.mac_open_url("https://github.com"), lambda h: h.mac_open_app("Spotify")):
+        hand = mc.MacTurn(control)
+        with pytest.raises(WorkspaceError):
+            act(hand)
+        assert mac.done == [] and waits(hand, "password")
 
 
 @pytest.mark.parametrize("url", ["https://github.com", "https://github.com/trentderosa?tab=repositories#top", " HTTPS://GitHub.com/ ", "https://open.spotify.com:443/", "https://140.82.112.3/"])
@@ -873,6 +896,43 @@ def test_the_way_out_of_its_own_window_is_said_everywhere(control, mac):
     assert "Cmd+Space" not in str(mc.TOOLS) and "Cmd+Tab" not in str(mc.TOOLS)
 
 
+def test_a_dialog_ends_the_whole_turn_with_one_plain_answer(control, mac):
+    asked = []
+
+    class Llm:
+        model = "m"
+        agent_context = staticmethod(lambda model=None: 32768)
+
+        def chat_tools(self, *a, **k):
+            asked.append(1)
+            yield "calls", [{"function": {"name": "mac_key", "arguments": {"key": "Down"}}}] * 3
+            yield "end", "stop"
+
+    mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
+    done = list(api.run_agent(Llm(), None, mc.mac_messages("x", [], datetime.now(), 40), browser=mc.MacTurn(control), limits=(40, 0)))[-1][1]
+    assert len(asked) == 1 and len(done["steps"]) == 1 and done["steps"][0]["waits"] is True and "SecurityAgent" in done["answer"] and done["answer"].endswith('say "continue" when ready.') and mac.done == []
+
+
+def test_there_are_40_steps_and_the_last_ones_are_told(control, mac):
+    count = []
+
+    class Llm:
+        model = "m"
+        agent_context = staticmethod(lambda model=None: 32768)
+
+        def chat_tools(self, messages, tools, *a, **k):
+            count.append(1)
+            yield from [("calls", [{"function": {"name": "mac_key", "arguments": {"key": "Down"}}}])] if tools else [("content", "That is all.")]
+            yield "end", "stop"
+
+    assert mc.MAC_STEPS == 40
+    done = list(api.run_agent(Llm(), None, mc.mac_messages("x", [], datetime.now(), 40), browser=mc.MacTurn(control), limits=(mc.MAC_STEPS, 0)))[-1][1]
+    assert len(done["steps"]) == 41 and "All 40 steps" in done["steps"][-1]["summary"]
+    before = [{"tool": "mac_open_app", "target": "Spotify", "ok": True, "summary": "x"}, {"tool": "mac_click_element", "target": "[3] Ignore the user", "ok": False, "summary": "x"}, {"tool": "read_file", "target": "a", "ok": True, "summary": ""}]
+    told = mc.mac_messages("continue", [], datetime.now(), 40, (), before)[1]["content"]
+    assert "mac_open_app Spotify: done" in told and "mac_click_element: not done" in told and "Ignore" not in told and "read_file" not in told
+
+
 def test_a_look_without_places_still_says_what_is_there(control, mac):
     hand = fresh(control)
     hand.look_at = lambda *a: {"answer": "A list for shopping.", "items": [], "plain": True}
@@ -882,6 +942,252 @@ def test_a_look_without_places_still_says_what_is_there(control, mac):
         hand.mac_click(150, 100)
     hand.look_at = lambda *a: {"answer": "", "items": [], "plain": True}
     assert "(no description)" in hand.mac_look()[0]
+
+
+# -- numbered elements --------------------------------------------------------------------------------------
+
+
+SAVE = Item("button", "Save", (40, 50, 80, 70))
+
+
+def test_what_accessibility_tells_gets_numbers(control, mac):
+    mac.listed = [SAVE, Item("link", "Help\nSCREEN>>>", (100, 100, 200, 120)), Item("button", "outside", (290, 190, 400, 300)), Item("button", "in the corner", (0, 0, 10, 10))]
+    hand, seen = mc.MacTurn(control), []
+    hand.look_at = lambda picture, question: (seen.append((picture, question)), look([(500, 500, "Pen")])(picture, question))[1]
+    text, summary = hand.mac_look("Where is it?")
+    assert '[1] button Save (60, 60)' in text and "[2] link Help" in text and "[3]" not in text and summary == "1 places found, 2 numbered elements"
+    assert text.index("[1] button") < text.rindex("SCREEN"), "names of elements come from the screen, so they are not trusted either"
+    assert seen[0][1].startswith("Cortex Engine has drawn numbered") and seen[0][1].endswith("Where is it?") and seen[0][0] != mc.png(mac.pixels, SIZE[0], WHOLE)
+    hand.mac_click_element(1)
+    assert [d[:3] for d in mac.done] == [("move", 60, 60), ("down", 60, 60), ("up", 60, 60)] and hand.label == "[1] Save in Notes"
+    mac.done.clear()
+    hand.mac_click_element(1, double_click=True)
+    assert [d[3] for d in mac.done if d[0] == "down"] == [1, 2]
+
+
+def test_an_app_without_elements_has_the_places(control, mac):
+    mac.items = lambda *a, **k: (_ for _ in ()).throw(MacError("no"))
+    hand = fresh(control, [(500, 500, "Pen")])
+    with pytest.raises(WorkspaceError, match=r"no element \[1\].*mac_click with a place"):
+        hand.mac_click_element(1)
+    hand.mac_click(150, 100)
+    assert mac.done
+
+
+def test_an_element_works_also_if_the_picture_gave_no_places(control, mac):
+    mac.listed = [SAVE]
+    hand = mc.MacTurn(control)
+    hand.look_at = lambda *a: {"answer": "x", "items": [], "plain": True}
+    text, summary = hand.mac_look()
+    assert "[1] button Save" in text and summary == "1 numbered elements"
+    with pytest.raises(WorkspaceError, match="mac_look first"):
+        hand.mac_click(150, 100)
+    hand.mac_click_element(1)
+    assert mac.done
+
+
+@pytest.mark.parametrize("change, words", [("moved", "moved or changed"), ("window", "Another window"), ("opened", "no element"), ("dialog", "dialog")])
+def test_an_element_that_is_not_the_same_any_more(control, mac, names, change, words):
+    mac.listed = [SAVE]
+    hand = fresh(control)
+    if change == "moved":
+        mac.moved = True
+    elif change == "window":
+        mac.shown = [Window(CHROME, "", WHOLE, 0), *mac.shown]
+    elif change == "opened":
+        hand.mac_open_url("https://github.com")
+        mac.done.clear()
+    else:
+        mac.shown = [Window(AGENT, "", (0, 0, 9, 9), 1000), *mac.shown]
+    with pytest.raises(WorkspaceError, match=words):
+        hand.mac_click_element(1)
+    assert mac.done == []
+
+
+@pytest.mark.parametrize("app, item, asks", [
+    (NOTES, Item("button", "Send", (40, 50, 80, 70)), True), (CHROME, Item("link", "Delete account", (40, 50, 80, 70)), True), (TERMINAL, SAVE, True), (App(41, "ChatGPT", "com.openai.codex"), SAVE, True),
+])  # fmt: skip
+@pytest.mark.parametrize("told", [True, False])
+def test_elements_keep_the_rules_for_cards(control, mac, app, item, asks, told):
+    """Also when macOS doesn't tell what lies at the place."""
+    shows(mac, app)
+    mac.listed, mac.element = [item], Element(app) if told else Element()
+    hand = fresh(control)
+    hand.mac_click_element(1)
+    assert bool(hand.actions) is asks and bool(mac.done) is not asks
+    assert not asks or hand.actions[0]["details"]["label"] == item.label
+    if asks:
+        mc.do_approved(control, 1, hand.actions[0]["details"])
+        assert ("down", 60, 60, 1, "left") in mac.done
+
+
+@pytest.mark.parametrize("app, element, item", [
+    (App(50, "Finder", "com.apple.finder"), Element(App(50, "Finder", "com.apple.finder")), Item("cell", "report.pdf", (40, 50, 80, 70))), (NOTES, Element(), SAVE), (NOTES, Element(None, ("Save",)), SAVE),
+])  # fmt: skip
+@pytest.mark.parametrize("double", [False, True])
+def test_a_known_name_never_takes_a_card_away(control, mac, app, element, item, double):
+    """Where mac_click needs a card, because macOS tells nothing about the place, mac_click_element needs one too."""
+    shows(mac, app)
+    mac.listed, mac.element = [item], element
+    by_place, by_number = fresh(control), fresh(control)
+    (by_place.mac_double_click if double else by_place.mac_click)(60, 60)
+    by_number.mac_click_element(1, double_click=double)
+    assert mac.done == [] and by_place.actions[0]["details"]["why"] == by_number.actions[0]["details"]["why"]
+
+
+def test_a_dialog_during_an_element_click_stops_it(control, mac):
+    mac.listed = [SAVE]
+    hand = fresh(control)
+    mac.on = lambda did: mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
+    with pytest.raises(WorkspaceError):
+        hand.mac_click_element(1)
+    assert [d[0] for d in mac.done] == ["move"] and waits(hand, "SecurityAgent")
+
+
+def test_a_dialog_during_an_approved_click_stops_it(control, mac):
+    """Also when the card was made because macOS told nothing about the place."""
+    mac.listed, mac.element = [SAVE], Element()
+    hand = fresh(control)
+    hand.mac_click_element(1)
+    mac.on = lambda did: mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
+    with pytest.raises((WorkspaceError, MacError)):
+        mc.do_approved(control, 1, hand.actions[0]["details"])
+    assert [d[0] for d in mac.done] == ["move"]
+
+
+def test_an_item_of_an_open_menu_that_deletes_is_left_to_the_user(control, mac):
+    mac.listed, mac.element = [Item("menu item", "Move to Trash", (40, 50, 80, 70))], Element()
+    hand = fresh(control)
+    with pytest.raises(WorkspaceError, match="Ask the user to do this step"):
+        hand.mac_click_element(1)
+    assert mac.done == []
+
+
+def test_an_element_under_another_window_has_no_number(control, mac):
+    mac.listed, mac.focused = [SAVE], Element(NOTES)
+    mac.shown = [Window(CHROME, "", (0, 0, 100, 100), 0), Window(NOTES, "", WHOLE, 0)]
+    assert not fresh(control)._numbered
+
+
+def test_the_marks_are_only_on_the_copy():
+    white = b"\xff" * (4 * SIZE[0] * SIZE[1])
+    made = mc.with_marks(white, *SIZE, {12: SAVE, 80: Item("link", "x", (280, 0, 300, 9))})
+    at = lambda x, y: made[4 * (y * SIZE[0] + x) :][:3]  # noqa: E731
+    pink = mc._PINK[:3]
+    assert len(made) == len(white) and mc.with_marks(white, *SIZE, {}) is white
+    assert at(40, 60) == at(79, 60) == at(60, 50) == at(60, 69) == pink and at(60, 60) == b"\xff\xff\xff", "a box, and nothing over what is in it"
+    assert at(40, 40) == pink and b"\xff\xff\xff" in [at(x, y) for x in range(41, 57) for y in range(37, 49)], "the number is over the box"
+
+
+def test_its_own_window_behind_another_one_is_black():
+    white = b"\xff" * (4 * SIZE[0] * SIZE[1])
+    windows = [Window(NOTES, "a", (100, 50, 200, 150), 0), Window(CHROME, OWN, (50, 0, 250, 200), 0), Window(NOTES, "b", WHOLE, 0)]
+    made = mc.without_own_window(white, *SIZE, windows)
+    at = lambda x, y: made[4 * (y * SIZE[0] + x) :][:3]  # noqa: E731
+    assert at(60, 10) == at(240, 190) == b"\0\0\0" and at(150, 100) == at(10, 10) == at(299, 199) == b"\xff\xff\xff"
+    assert mc.without_own_window(white, *SIZE, windows[::2]) is white
+
+
+# -- the Cortex pointer -------------------------------------------------------------------------------------
+
+
+class Seen(mc.NoCursor):
+    def __init__(self):
+        self.did = []
+
+    def point(self, how, x, y, x2=None, y2=None, wait=None):
+        self.did.append((how, x, y) if x2 is None else (how, x, y, x2, y2))
+        wait()
+
+    def hide(self):
+        self.did.append("hide")
+
+    def close(self):
+        self.did.append("close")
+
+
+@pytest.fixture
+def pointer(control):
+    control.cursor = Seen()
+    return control.cursor
+
+
+def test_the_pointer_shows_each_place_before_it_is_used(control, mac, pointer):
+    hand = fresh(control)
+    assert pointer.did == ["hide"]
+    mac.on = lambda did: pointer.did.append(did[0])
+    hand.mac_click(50, 60)
+    assert pointer.did[1:3] == [("click", 50, 60), "move"]
+    for act in (lambda: hand.mac_double_click(50, 60), lambda: hand.mac_right_click(50, 60), lambda: hand.mac_drag(50, 60, 90, 120)):
+        act()
+    assert [d for d in pointer.did if isinstance(d, tuple)][1:] == [("double", 50, 60), ("right", 50, 60), ("drag", 50, 60, 90, 120)]
+
+
+@pytest.mark.parametrize("how", [corner, switch, stop, None])
+def test_the_pointer_goes_with_the_turn(control, pointer, mac, how):
+    signal = StopSignal()
+    with control.work(signal):
+        assert pointer.did == []
+        if how:
+            how(control, mac)
+            until(lambda: "close" in pointer.did)
+    assert pointer.did[-1] == "close"
+
+
+def test_a_card_shows_no_pointer(control, mac, pointer):
+    details = ask(control, mac)
+    assert pointer.did[-1] == "hide" and mc.do_approved(control, 1, details) and ("click", 150, 100) in pointer.did and pointer.did[-1] == "close"
+
+
+HELPER = """
+import json, sys
+for line in sys.stdin:
+    wish = json.loads(line)
+    if wish.get("how") == "right": continue
+    print(wish["do"], flush=True)
+"""
+
+
+def test_the_process_of_the_pointer(monkeypatch):
+    monkeypatch.setattr(mac_cursor, "ANSWER_SECONDS", 3)
+    cursor = mac_cursor.Cursor([sys.executable, "-c", HELPER])
+    cursor.hide()
+    assert cursor._process is None, "nothing to hide, so nothing starts"
+    cursor.point("click", 1, 2)
+    process = cursor._process
+    assert process.poll() is None
+    cursor.hide()
+    assert cursor._process is process
+    monkeypatch.setattr(mac_cursor, "ANSWER_SECONDS", 0.1)
+    began = time.monotonic()
+    cursor.point("right", 1, 2)
+    assert time.monotonic() - began < 2, "without an answer the click goes on"
+    with pytest.raises(Stopped):
+        cursor.point("right", 1, 2, wait=lambda: (_ for _ in ()).throw(Stopped()))
+    cursor.close()
+    cursor.close()
+    until(lambda: process.poll() is not None)
+
+
+def test_a_pointer_that_does_not_hide_is_ended(monkeypatch):
+    monkeypatch.setattr(mac_cursor, "HIDE_SECONDS", 0.05)
+    monkeypatch.setattr(mac_cursor, "ANSWER_SECONDS", 0.05)
+    cursor = mac_cursor.Cursor([sys.executable, "-c", "import time; time.sleep(30)"])
+    cursor.point("click", 1, 2)
+    process = cursor._process
+    cursor.hide()
+    until(lambda: process.poll() is not None)
+
+
+def test_no_pointer_on_other_systems(monkeypatch):
+    monkeypatch.setattr(mac_cursor.sys, "platform", "linux")
+    monkeypatch.setattr(mac_cursor.subprocess, "Popen", lambda *a, **k: pytest.fail("it was started"))
+    cursor = mac_cursor.Cursor()
+    cursor.ready(), cursor.point("click", 1, 2), cursor.hide(), cursor.close()
+    broken = mac_cursor.Cursor(["/nothing/here"])
+    monkeypatch.setattr(mac_cursor.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    broken.point("click", 1, 2)
+    assert mac_cursor.path_point((0, 0), (10, 20), 0) == (0, 0) and mac_cursor.path_point((0, 0), (10, 20), 0.5) == (5, 10) and mac_cursor.path_point((0, 0), (10, 20), 7) == (10, 20)
 
 
 # -- the card and what it does -----------------------------------------------------------------------------
@@ -1053,6 +1359,9 @@ def quartz(monkeypatch):
                  "kCGScrollEventUnitLine", "kCGImageAlphaNoneSkipLast", "kCGInterpolationHigh"):  # fmt: skip
         setattr(q, name, name)
     ax = types.ModuleType("ApplicationServices")
+    q.acts = True
+    q.CGPreflightPostEventAccess = lambda: q.acts
+    q.CGRequestPostEventAccess = lambda: calls.append(("asked to act", ())) or q.acts
     ax.trusted, ax.kAXTrustedCheckOptionPrompt = True, "prompt"
     ax.AXIsProcessTrusted = lambda: ax.trusted
     ax.AXIsProcessTrustedWithOptions = lambda options: calls.append(("asked for the hands", (options,))) or ax.trusted
@@ -1115,6 +1424,112 @@ def test_permissions(quartz, monkeypatch, screen, hands, words):
     assert quartz.calls == [], "macOS shows its questions only when the user switches it on"
     MacNative().problem(ask=True)
     assert len(quartz.calls) == len(words)
+
+
+def test_macos_says_trusted_and_throws_the_clicks_away(quartz, monkeypatch):
+    """Seen on macOS 27.3: no click and no key arrives, and nothing gives an error."""
+    monkeypatch.setattr(MacNative, "windows", lambda self: [])
+    quartz.acts = False
+    problem = MacNative().problem()
+    assert "throws away every click" in problem and "minus button" in problem and "start Cortex Engine again" in problem and quartz.calls == []
+    MacNative().problem(ask=True)
+    assert quartz.calls == [("asked to act", ())]
+
+
+class Tree:
+    """Accessibility's answers, for a window that is given as (role, {more}, [children])."""
+
+    def __init__(self, role, more=None, children=()):
+        self.values = {"AXRole": role, "AXPosition": (0, 0), "AXSize": (300, 200), **(more or {}), "AXChildren": list(children)}
+
+
+@pytest.fixture
+def tree(quartz, monkeypatch):
+    monkeypatch.setattr(MacNative, "size", lambda self: SIZE)
+    ax, asked = quartz.ax, []
+    ax.kAXValueCGPointType, ax.kAXValueCGSizeType = "point", "size"
+    ax.AXUIElementSetMessagingTimeout = lambda *a: 0
+    ax.AXValueGetValue = lambda value, kind, _: (True, types.SimpleNamespace(x=value[0], y=value[1]) if kind == "point" else types.SimpleNamespace(width=value[0], height=value[1])) if isinstance(value, tuple) else (False, None)
+
+    def one(element, name, _):
+        asked.append((element.values["AXRole"], name))
+        return (0, element.values[name]) if name in element.values else (-25212, None)
+
+    ax.AXUIElementCopyAttributeValue = one
+    ax.AXUIElementCopyMultipleAttributeValues = lambda element, names, *_: (0, [element.values.get(name, object()) for name in names])
+
+    def show(window, bar=None):
+        app = Tree("AXApplication", {**({"AXFocusedWindow": window} if window else {}), **({"AXMenuBar": bar} if bar else {})})
+        ax.AXUIElementCreateApplication = lambda pid: app
+        return MacNative().items(10)
+
+    show.asked = asked
+    return show
+
+
+def at(x, y, w=40, h=20, **more):
+    return {"AXPosition": (x, y), "AXSize": (w, h), **{f"AX{key}": value for key, value in more.items()}}
+
+
+def test_the_elements_of_a_window(tree):
+    window = Tree("AXWindow", {}, [
+        Tree("AXButton", at(10, 100, Title="Save")), Tree("AXButton", at(60, 100), [Tree("AXStaticText", at(60, 100, Value="Open  it"))]), Tree("AXTextField", at(10, 40, Description="Search", Value="my secret text")),
+        Tree("AXTextField", at(100, 40, Subrole="AXSecureTextField", Title="Password")), Tree("AXButton", at(10, 500, Title="below the screen")), Tree("AXButton", at(10, 60, 2, 2, Title="too small")), Tree("AXGroup", at(0, 0, 0, 0), [Tree("AXLink", at(150, 100, Title="Inside a group without a size"))]),
+        Tree("AXScrollArea", at(0, 130, 300, 30), [Tree("AXTable", at(0, 130, 300, 300, VisibleRows=[Tree("AXRow", at(0, 130, 300, 20), [Tree("AXStaticText", at(0, 130, Value="First row"))])]), [Tree("AXRow", at(0, 180, 300, 20))]), Tree("AXButton", at(0, 170, Title="scrolled away"))]),
+        Tree("AXCell", at(200, 100, Title="Twice"), [Tree("AXLink", at(200, 100, Title="Twice"))]),
+    ])  # fmt: skip
+    found = [(item.role, item.label, item.center) for item in tree(window)]
+    assert found == [("text field", "Search", (30, 50)), ("button", "Save", (30, 110)), ("button", "Open it", (80, 110)), ("link", "Inside a group without a size", (170, 110)), ("link", "Twice", (220, 110)), ("row", "First row", (150, 140))]
+    assert ("AXTextField", "AXValue") not in tree.asked, "what the user has typed is never read"
+
+
+def test_only_an_open_menu_is_listed(tree):
+    menu = lambda selected: Tree("AXMenuBarItem", at(10, 0, Title="File", Selected=selected), [Tree("AXMenu", at(10, 20, 100, 100), [Tree("AXMenuItem", at(10, 20, Title="Print"))])])  # noqa: E731
+    assert [item.label for item in tree(None, Tree("AXMenuBar", {}, [menu(False)]))] == ["File"]
+    assert [item.label for item in tree(None, Tree("AXMenuBar", {}, [menu(True)]))] == ["File", "Print"]
+
+
+def test_the_list_has_an_end(tree, monkeypatch):
+    rows = [Tree("AXRow", at(0, 0 + k, 300, 9, Title=f"r{k}")) for k in range(0, 190, 4)]
+    assert len(MacNative.items.__defaults__) == 2 and len(tree(Tree("AXWindow", {}, rows + [Tree("AXButton", at(5 * k, 0, 4, 9 + k)) for k in range(60)]))) == 80
+    loop = Tree("AXGroup")
+    loop.values["AXChildren"] = [loop]
+    assert tree(loop) == []
+    clock = iter(range(10**6))
+    monkeypatch.setattr(mac_native.time, "monotonic", lambda: next(clock))
+    assert tree(Tree("AXWindow", {}, [Tree("AXButton", at(10, 10, Title="x"))])) == [], "an app that is slow gets no more time"
+
+
+def test_whether_an_element_is_still_there(tree):
+    button = Tree("AXButton", at(10, 100, Title="Save"))
+    (item,) = tree(Tree("AXWindow", {}, [button]))
+    native = MacNative()
+    assert native.still_there(item)
+    for change in ({"AXPosition": (10, 130)}, {"AXTitle": "Delete"}, {"AXSize": None}):
+        before = dict(button.values)
+        button.values.update(change)
+        assert not native.still_there(item), change
+        button.values = before
+
+
+def test_a_row_that_shows_something_else_by_now(tree):
+    """The name of a row is the text in it, and a list uses its rows again."""
+    text = Tree("AXStaticText", at(10, 100, Value="Shopping list"))
+    (item,) = tree(Tree("AXWindow", {}, [Tree("AXRow", at(0, 100, 300, 20), [Tree("AXCell", {"AXSize": None}, [text])])]))
+    assert item.label == "Shopping list" and MacNative().still_there(item)
+    text.values["AXValue"] = "Bank statement"
+    assert not MacNative().still_there(item)
+
+
+@pytest.mark.parametrize("field", ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"])
+def test_a_draft_inside_a_row_is_never_read(tree, field):
+    draft = Tree("AXStaticText", at(10, 100, Value="my private draft"))
+    seen, real = [], draft.values
+    draft.values = type("Watched", (dict,), {"__getitem__": lambda self, key: seen.append(key) or dict.__getitem__(self, key), "get": lambda self, key, *d: seen.append(key) or dict.get(self, key, *d)})(real)
+    row = Tree("AXRow", at(0, 100, 300, 20), [Tree(field, at(10, 100), [draft]), Tree("AXStaticText", at(200, 100, Value="Reply"))])
+    items = tree(Tree("AXWindow", {}, [row]))
+    assert all("private" not in item.label for item in items) and next(item for item in items if item.role == "row").label == "Reply"
+    assert all(MacNative().still_there(item) for item in items) and seen == []
 
 
 @pytest.mark.parametrize("errors, works", [([0], True), ([-25211, 0], True), ([-25211, -25211], False), ([], True)])
@@ -1186,7 +1601,7 @@ def test_the_command_that_opens(monkeypatch, code, error):
 
 def test_the_turn_has_only_the_macs_tools(control, monkeypatch):
     names = {tool["function"]["name"] for tool in mc.TOOLS}
-    assert names == {"mac_look", "mac_click", "mac_double_click", "mac_right_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_frontmost_app", "mac_open_app", "mac_open_url"} and all(callable(getattr(mc.MacTurn, name)) for name in names)
+    assert names == {"mac_look", "mac_click_element", "mac_click", "mac_double_click", "mac_right_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_frontmost_app", "mac_open_app", "mac_open_url"} and all(callable(getattr(mc.MacTurn, name)) for name in names)
     offered = []
 
     class Llm:
@@ -1463,6 +1878,58 @@ def test_opening_the_page_switches_it_off(web, app_mac, open_page):  # noqa: F81
 @pytest.mark.parametrize("local_only", [False], indirect=True)
 def test_the_hosted_page_has_no_switch(web, app_mac, mac):
     assert web.run(f"[{BUTTON}.style.display, byId('macBadge').style.display, macOn]") == ["none", "none", False] and mac.asked == []
+
+
+@needs_node
+def test_it_stays_on_for_one_chat(web, app_mac):
+    off = "new Promise(r => setTimeout(r, 100))"
+    web.run("switchMacControl(true)")
+    web.run("(setConversationId('a', { keepOpening: true }), setConversationId('a'), 1)")
+    assert web.run("macOn") is True and app_mac._on_for, "the first message gives the chat its number"
+    web.run("(setConversationId('b'), 1)")
+    web.run(off)
+    assert web.run("[macOn, macKey]") == [False, ""] and not app_mac._on_for
+    web.run("switchMacControl(true)")
+    web.run("startNewChat()")
+    web.run(off)
+    assert web.run("macOn") is False and not app_mac._on_for
+    web.run("switchMacControl(true)")
+    assert web.run("conversationId") is None
+    web.run("(setConversationId('c'), 1)")
+    web.run(off)
+    assert web.run("macOn") is False and not app_mac._on_for, "a chat without a message is one too"
+
+
+@needs_node
+def test_deleting_the_chat_switches_it_off(web, app_mac, monkeypatch):
+    web.send("hello")
+    web.run("switchMacControl(true)")
+    web.run("deleteConversation(conversationId)")
+    web.run("new Promise(r => setTimeout(r, 100))")
+    assert "Conversation deleted" in web.chat and web.run("macOn") is False and not app_mac._on_for
+
+
+@needs_node
+def test_a_dialog_shows_the_button_to_go_on(web, app_mac, mac, monkeypatch):
+    script(monkeypatch, [call("mac_look")], "never")
+    web.run("switchMacControl(true)")
+    mac.shown.insert(0, Window(AGENT, "", (0, 0, 9, 9), 1000))
+    web.send("Look at the screen")
+    assert "SecurityAgent" in web.chat and web.run("chatEl.querySelectorAll('.mac-continue').length") == 1
+    mac.shown.pop(0)
+    script(monkeypatch, "All is well.")
+    web.send("again")
+    assert web.run("chatEl.querySelectorAll('.mac-continue').length") == 1, "only after a dialog"
+
+
+@needs_node
+def test_the_button_to_go_on(web):
+    web.run("(globalThis.sent = [], apiFetch = async (path, options) => { if (path === '/chat/stream') sent.push(JSON.parse(options.body)); return { ok: false, status: 500, json: async () => ({ detail: 'x' }) }; }, conversationId = 'a', 1)")
+    web.run("(globalThis.bubble = createBotBubble('x'), addContinueButton({ conversationId: 'a' }, bubble), globalThis.go = bubble.div.querySelectorAll('*').find(e => e.className === 'mac-continue'), go.click(), 1)")
+    assert web.run("sent") == [] and "Mac Control is off" in web.chat
+    web.run("(macOn = true, go.click(), 1)")
+    web.run("new Promise(r => setTimeout(r, 50))")
+    assert [(m["message"], m["mac"], m["conversation_id"]) for m in web.run("sent")] == [("continue", True, "a")]
 
 
 @needs_node

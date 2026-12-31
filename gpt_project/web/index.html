@@ -712,6 +712,7 @@
     .switch:checked { background: #c2570c; } /* not blue: it lets Cortex act without asking */
     .switch:checked::after { left: 18px; }
     .switch:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+    .mac-continue { margin: 8px 0; padding: 7px 16px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; font: inherit; cursor: pointer; }
     .sidebar-toggle.mac-on { background: #b3261e; border-color: #b3261e; color: #fff; }
     .autonomy-badge.mac-badge { background: #b3261e; }
     .autonomy-badge { display: inline-block; margin: 6px 0 0 6px; padding: 5px 10px; border-radius: 999px; background: #c2570c; color: #fff; font-size: 11px; font-weight: 700; }
@@ -1290,6 +1291,7 @@
       if (!options.keepOpening) openingChat = null; // the user has gone somewhere else
       const normalized = String(id || "").trim();
       if (normalized !== conversationId) openChatProjectId = undefined;
+      if (macOn && normalized !== (conversationId || "") && !options.keepOpening) leaveMac(); // it stays on for one chat, also one without a message yet
       conversationId = normalized || null;
       if (!conversationId) {
         localStorage.removeItem(KEY);
@@ -1362,6 +1364,12 @@
       if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please try again.");
       macKey = data.key || (data.on ? macKey : ""); // told only once
       setMacOn(data.on);
+    }
+
+    function leaveMac() {
+      switchMacControl(false).catch(() => { /* the server says so at the next check */ });
+      setMacOn(false);
+      macKey = "";
     }
 
     async function checkMacControl() {
@@ -1853,7 +1861,7 @@
       gh_list_prs: "Listed the pull requests", gh_view_pr: "Read the pull request", git_checkout_branch: "Asked to switch to the branch", gh_close_pr: "Asked to close the pull request",
       browser_status: "Checked the desktop's browser", browser_open_url: "Opened", browser_snapshot: "Read the page", browser_click: "Clicked", browser_scroll: "Scrolled", browser_back: "Went back",
       screen_look: "Looked at the screen:", screen_click: "Click at", screen_double_click: "Double-click at", screen_drag: "Drag from", screen_scroll: "Scrolled at", screen_type: "Text at", screen_key: "Key",
-      mac_look: "Looked at this Mac's screen:", mac_click: "Click on this Mac at", mac_double_click: "Double-click on this Mac at", mac_right_click: "Right-click on this Mac at", mac_drag: "Drag on this Mac from", mac_scroll: "Scrolled on this Mac at",
+      mac_look: "Looked at this Mac's screen:", mac_click: "Click on this Mac at", mac_click_element: "Click on this Mac on", mac_double_click: "Double-click on this Mac at", mac_right_click: "Right-click on this Mac at", mac_drag: "Drag on this Mac from", mac_scroll: "Scrolled on this Mac at",
       mac_type: "Text on this Mac:", mac_key: "Key on this Mac:", mac_frontmost_app: "Checked which app is in front", mac_open_app: "App on this Mac:", mac_open_url: "Website on this Mac:",
       save_brief: "Handed over the brief",
       browser_type: "Text for", browser_fill_login: "Asked to sign in to", vault_list_domains: "Looked up which websites have a saved login",
@@ -1871,7 +1879,7 @@
       gh_merge_pr: "Working on the merge", gh_list_prs: "Listing the pull requests", gh_view_pr: "Reading the pull request", git_checkout_branch: "Working on switching the branch", gh_close_pr: "Working on closing the pull request",
       browser_status: "Checking the desktop's browser", browser_open_url: "Opening", browser_snapshot: "Reading the page", browser_click: "Clicking", browser_scroll: "Scrolling", browser_back: "Going back",
       screen_look: "Looking at the screen", screen_click: "Clicking on the screen", screen_double_click: "Double-clicking on the screen", screen_drag: "Dragging on the screen", screen_scroll: "Scrolling on the screen", screen_type: "Typing on the screen", screen_key: "Pressing a key",
-      mac_look: "Looking at this Mac's screen", mac_click: "Clicking on this Mac", mac_double_click: "Double-clicking on this Mac", mac_right_click: "Right-clicking on this Mac", mac_drag: "Dragging on this Mac", mac_scroll: "Scrolling on this Mac",
+      mac_look: "Looking at this Mac's screen", mac_click: "Clicking on this Mac", mac_click_element: "Clicking on this Mac", mac_double_click: "Double-clicking on this Mac", mac_right_click: "Right-clicking on this Mac", mac_drag: "Dragging on this Mac", mac_scroll: "Scrolling on this Mac",
       mac_type: "Typing on this Mac", mac_key: "Pressing a key on this Mac", mac_frontmost_app: "Checking which app is in front", mac_open_app: "Opening on this Mac:", mac_open_url: "Opening on this Mac:",
       pre_audit: "Pre-Audit: looking at the size of the task", worker: "Working as", save_brief: "Handing over the brief",
       browser_type: "Typing", browser_fill_login: "Preparing the sign-in for", vault_list_domains: "Looking up the saved logins",
@@ -2438,6 +2446,22 @@
       if (coding && !codeMode()) setMode("code"); // the card's work goes on where the agent has the folder
       addBubble(message, "user");
       await sendMessage(message, true, false, newTurn(decided.kind === "mac" && macOn)); // files chosen for the user's own next message stay where they are
+    }
+
+    // After a dialog of macOS that only the user could handle.
+    function addContinueButton(turn, bubble) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "mac-continue";
+      button.textContent = "Continue";
+      button.addEventListener("click", async () => {
+        if (sendEl.disabled || conversationId !== turn.conversationId) return;
+        if (!macOn) return addMeta("Mac Control is off. Switch it on at the top first.");
+        button.remove();
+        addBubble("continue", "user");
+        await sendMessage("continue", true, false, newTurn());
+      });
+      bubble.div.insertBefore(button, bubble.actions);
     }
 
     async function refreshLocalFolder(projectId) {
@@ -3686,6 +3710,7 @@
           followEnd(turn, () => {
             live.remove();
             addAgentWork(bubble.content, finalPayload.agent);
+            if (finalPayload.agent.steps.at(-1)?.waits) addContinueButton(turn, bubble);
           });
         }
         if (finalPayload?.used_web_search) {
@@ -3785,6 +3810,7 @@
         if (liveTurn?.conversationId === convId) forgetTurn();
         if (openingChat?.id === convId) openingChat = null; // it was still loading, and must not come back
         if (conversationId === convId) {
+          if (macOn) leaveMac();
           setConversationId(null, { keepOpening: true });
           clearChat();
           addMeta("Conversation deleted. Start a new one.");
@@ -4044,6 +4070,7 @@
     async function startNewChat(projectId = null, { keepFiles = false } = {}) {
       const switching = projectId && projectId !== activeProjectId ? activateProject(projectId, { announce: false, fresh: true }) : null;
       if (!projectId && activeProjectId) leaveProject({ announce: false });
+      if (macOn) leaveMac(); // also if nothing was written in the old one
       setConversationId(null);
       clearChat();
       if (!keepFiles) pendingFiles = [];

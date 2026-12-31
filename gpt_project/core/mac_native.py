@@ -11,6 +11,8 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
+from collections import deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from xml.parsers.expat import ExpatError
@@ -68,6 +70,30 @@ class Element:
     default: str = ""  # only for the focus: the button of its window that Enter presses
 
 
+@dataclass(frozen=True)
+class Item:
+    """Something in the window in front that can be used, as accessibility describes it."""
+
+    role: str
+    label: str
+    box: tuple[float, float, float, float]  # left, top, right, bottom. What of it can be seen
+    ref: object = field(default=None, compare=False, repr=False)
+
+    @property
+    def center(self) -> tuple[int, int]:
+        return round((self.box[0] + self.box[2]) / 2), round((self.box[1] + self.box[3]) / 2)
+
+
+ROLES = {  # what can be used, and what the model reads for it
+    "AXButton": "button", "AXLink": "link", "AXTextField": "text field", "AXTextArea": "text field", "AXSearchField": "search field", "AXComboBox": "text field", "AXPopUpButton": "menu button", "AXMenuButton": "menu button",
+    "AXMenuItem": "menu item", "AXMenuBarItem": "menu", "AXCheckBox": "checkbox", "AXRadioButton": "option", "AXTab": "tab", "AXSlider": "slider", "AXDisclosureTriangle": "arrow to open", "AXRow": "row", "AXCell": "cell", "AXIncrementor": "stepper",
+}  # fmt: skip
+_LAST = ("row", "cell", "menu")  # these are often many, so the others go first
+_READ = ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXPosition", "AXSize", "AXSelected", "AXVisibleRows", "AXChildren")
+_TYPED = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
+MAX_NODES = 4000
+
+
 class MacNative:
     def __init__(self) -> None:
         self._apps: dict[int, App] = {}
@@ -87,8 +113,14 @@ class MacNative:
         if not q.CGPreflightScreenCaptureAccess() and not (ask and q.CGRequestScreenCaptureAccess()):
             missing.append(f"Screen Recording ({SCREEN_PANE})")
         trusted = ax.AXIsProcessTrusted() or (ask and ax.AXIsProcessTrustedWithOptions({ax.kAXTrustedCheckOptionPrompt: True}))
+        may_act = q.CGPreflightPostEventAccess() or (ask and q.CGRequestPostEventAccess())
         if not trusted or not self._answers():
             missing.append(f"Accessibility ({HANDS_PANE})")
+        if not missing and not may_act:  # then each click and key would be thrown away without an error
+            return (
+                f"macOS shows Accessibility as allowed, but throws away every click and key from here. Its entry is probably out of date: open {HANDS_PANE}, select the app that you start Cortex Engine from, for example Terminal, "
+                "remove it with the minus button and add it again with the plus button. Then quit that app, start Cortex Engine again, and switch Mac Control on."
+            )
         if not missing:
             return None
         return (
@@ -252,6 +284,113 @@ class MacNative:
             return Element(unread=True)
         known = self._app(int(pid))
         return Element(known, unread=True, window=self._title(self._ask(app, "AXFocusedWindow")), default=self._default_button(known))
+
+    def items(self, pid: int, most: int = 80, seconds: float = 0.8) -> list[Item]:
+        """What can be used in the window of this app that has the focus, and in its menus. Empty if the app doesn't tell, which games and drawings don't.
+
+        What the user has typed is never read, and fields for passwords are left out.
+        """
+        import ApplicationServices as ax
+
+        end = time.monotonic() + seconds
+        app = ax.AXUIElementCreateApplication(pid)
+        ax.AXUIElementSetMessagingTimeout(app, 0.25)
+        width, height = self.size()
+        window = next((one for name in ("AXFocusedWindow", "AXMainWindow") if (one := self._ask(app, name)) is not None), None) or next(iter(self._list(self._ask(app, "AXWindows"))), None)
+        found: list[dict] = []
+        waiting = deque((root, (0.0, 0.0, float(width), float(height)), None) for root in (window, self._ask(app, "AXMenuBar")) if root is not None)
+        for _ in range(MAX_NODES):
+            if not waiting or time.monotonic() > end:
+                break
+            element, clip, owner = waiting.popleft()
+            error, values = ax.AXUIElementCopyMultipleAttributeValues(element, _READ, 0, None)
+            if error or values is None:
+                continue
+            role, subrole, title, description, hint, place, size, selected, rows, children = values
+            role, kind = str(role), ROLES.get(str(subrole)) or ROLES.get(str(role), "")
+            if str(subrole) == "AXSecureTextField":
+                continue
+            box = self._box(place, size)
+            if box:
+                box = max(box[0], clip[0]), max(box[1], clip[1]), min(box[2], clip[2]), min(box[3], clip[3])
+                if (box[2] - box[0] < 4 or box[3] - box[1] < 4) and role not in ("AXApplication", "AXMenuBar", "AXMenuBarItem"):
+                    if role in ("AXMenu", "AXScrollArea", "AXRow", "AXCell") or kind:
+                        continue  # not to be seen, with all that is in it
+                    box = None
+            label = next((" ".join(text.split())[:120] for text in (title, description, hint) if isinstance(text, str) and text.strip()), "")
+            if not kind and owner is not None and not owner["label"]:  # the text inside a button or a row is its name
+                text = self._ask(element, "AXValue") if role == "AXStaticText" else label
+                owner["label"] = " ".join(text.split())[:120] if isinstance(text, str) else ""
+            if kind and box:
+                owner = {"role": kind, "label": label, "box": box, "ref": element}
+                found.append(owner)
+            if role == "AXMenuBarItem" and selected is not True:
+                continue  # its menu is closed
+            if role in _TYPED or kind in ("text field", "search field") or role == "AXStaticText":
+                continue  # what is in a field is what the user has typed
+            inside = rows if self._list(rows) else children
+            keep = box if box and role in ("AXScrollArea", "AXMenu", "AXRow", "AXCell") else clip  # not a window: in full screen its toolbar lies outside of it
+            waiting.extend((child, keep, owner) for child in self._list(inside))
+        found.sort(key=lambda one: one["role"] in _LAST)
+        chosen: list[dict] = []
+        for one in found:
+            if not any(all(abs(a - b) <= 3 for a, b in zip(one["box"], other["box"])) for other in chosen):  # a link that is all of a cell
+                chosen.append(one)
+            if len(chosen) == most:
+                break
+        return [Item(**one) for one in sorted(chosen, key=lambda one: (round(one["box"][1] / 12), one["box"][0]))]
+
+    @staticmethod
+    def _list(value: object) -> list:
+        if value is None or isinstance(value, (str, int, float)):
+            return []
+        try:
+            return list(value)
+        except TypeError:
+            return []  # accessibility gives an error value for what an element does not have
+
+    @staticmethod
+    def _box(place: object, size: object) -> tuple[float, float, float, float] | None:
+        import ApplicationServices as ax
+
+        try:
+            (ok, at), (fine, wide) = ax.AXValueGetValue(place, ax.kAXValueCGPointType, None), ax.AXValueGetValue(size, ax.kAXValueCGSizeType, None)
+        except (TypeError, ValueError):
+            return None
+        return (float(at.x), float(at.y), float(at.x + wide.width), float(at.y + wide.height)) if ok and fine else None
+
+    def still_there(self, item: Item) -> bool:
+        """Whether what the picture showed is still at its place, with the same name."""
+        import ApplicationServices as ax
+
+        error, values = ax.AXUIElementCopyMultipleAttributeValues(item.ref, ("AXPosition", "AXSize", "AXTitle", "AXDescription", "AXPlaceholderValue"), 0, None)
+        box = None if error or values is None else self._box(values[0], values[1])
+        if not box:
+            return False
+        x, y = item.center
+        names = [" ".join(text.split())[:120] for text in values[2:] if isinstance(text, str) and text.strip()]
+        # The box of the item is only what could be seen, so it lies within the whole one.
+        inside = box[0] - 3 <= item.box[0] and box[1] - 3 <= item.box[1] and item.box[2] <= box[2] + 3 and item.box[3] <= box[3] + 3
+        if not (inside and box[0] <= x < box[2] and box[1] <= y < box[3]):
+            return False
+        return item.label == names[0] if names else not item.label or item.label in self._texts(item.ref)
+
+    def _texts(self, element: object, most: int = 80) -> set[str]:
+        """The texts inside a button or a row without a name of its own. A list can show something else in the same row by now."""
+        import ApplicationServices as ax
+
+        found, waiting, end = set(), deque([element]), time.monotonic() + 0.4
+        for _ in range(most):
+            if not waiting or time.monotonic() > end:
+                break
+            one = waiting.popleft()
+            error, values = ax.AXUIElementCopyMultipleAttributeValues(one, ("AXRole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXChildren"), 0, None)
+            if error or values is None or values[0] in _TYPED:  # what the user has typed is never read
+                continue
+            texts = [self._ask(one, "AXValue")] if values[0] == "AXStaticText" else values[1:4]
+            found.update(" ".join(text.split())[:120] for text in texts if isinstance(text, str) and text.strip())
+            waiting.extend(self._list(values[4]))
+        return found
 
     def bring_to_front(self, pid: int) -> None:
         import ApplicationServices as ax
