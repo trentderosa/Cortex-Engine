@@ -1521,6 +1521,17 @@ def test_a_row_that_shows_something_else_by_now(tree):
     assert not MacNative().still_there(item)
 
 
+@pytest.mark.parametrize("field", ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"])
+def test_a_draft_inside_a_row_is_never_read(tree, field):
+    draft = Tree("AXStaticText", at(10, 100, Value="my private draft"))
+    seen, real = [], draft.values
+    draft.values = type("Watched", (dict,), {"__getitem__": lambda self, key: seen.append(key) or dict.__getitem__(self, key), "get": lambda self, key, *d: seen.append(key) or dict.get(self, key, *d)})(real)
+    row = Tree("AXRow", at(0, 100, 300, 20), [Tree(field, at(10, 100), [draft]), Tree("AXStaticText", at(200, 100, Value="Reply"))])
+    items = tree(Tree("AXWindow", {}, [row]))
+    assert all("private" not in item.label for item in items) and next(item for item in items if item.role == "row").label == "Reply"
+    assert all(MacNative().still_there(item) for item in items) and seen == []
+
+
 @pytest.mark.parametrize("errors, works", [([0], True), ([-25211, 0], True), ([-25211, -25211], False), ([], True)])
 def test_macos_says_trusted_and_still_refuses(quartz, monkeypatch, errors, works):
     monkeypatch.setattr(MacNative, "windows", lambda self: [Window(App(pid, "x", ""), "", WHOLE, 0) for pid in range(len(errors))])

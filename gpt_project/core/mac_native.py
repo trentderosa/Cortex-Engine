@@ -90,6 +90,7 @@ ROLES = {  # what can be used, and what the model reads for it
 }  # fmt: skip
 _LAST = ("row", "cell", "menu")  # these are often many, so the others go first
 _READ = ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXPosition", "AXSize", "AXSelected", "AXVisibleRows", "AXChildren")
+_TYPED = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
 MAX_NODES = 4000
 
 
@@ -325,8 +326,8 @@ class MacNative:
                 found.append(owner)
             if role == "AXMenuBarItem" and selected is not True:
                 continue  # its menu is closed
-            if role in ("AXTextField", "AXTextArea", "AXStaticText"):
-                continue
+            if role in _TYPED or kind in ("text field", "search field") or role == "AXStaticText":
+                continue  # what is in a field is what the user has typed
             inside = rows if self._list(rows) else children
             keep = box if box and role in ("AXScrollArea", "AXMenu", "AXRow", "AXCell") else clip  # not a window: in full screen its toolbar lies outside of it
             waiting.extend((child, keep, owner) for child in self._list(inside))
@@ -378,13 +379,13 @@ class MacNative:
         """The texts inside a button or a row without a name of its own. A list can show something else in the same row by now."""
         import ApplicationServices as ax
 
-        found, waiting = set(), deque([element])
+        found, waiting, end = set(), deque([element]), time.monotonic() + 0.4
         for _ in range(most):
-            if not waiting:
+            if not waiting or time.monotonic() > end:
                 break
             one = waiting.popleft()
             error, values = ax.AXUIElementCopyMultipleAttributeValues(one, ("AXRole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXChildren"), 0, None)
-            if error or values is None:
+            if error or values is None or values[0] in _TYPED:  # what the user has typed is never read
                 continue
             texts = [self._ask(one, "AXValue")] if values[0] == "AXStaticText" else values[1:4]
             found.update(" ".join(text.split())[:120] for text in texts if isinstance(text, str) and text.strip())
