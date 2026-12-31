@@ -366,9 +366,14 @@ class ChatService:
 
     def _weather_place(self, question: str) -> str | None:
         """The place in "Boston weather" and "weather boston"."""
-        found = self._PLACE_WEATHER_RE.fullmatch(self._WEATHER_TIME_QUALIFIER_RE.sub("", question.strip().rstrip(" ?!.")))
-        place = (found[1] or found[2]).strip() if found else ""
-        return place if place and not self._NO_PLACE_RE.search(place) else None
+        found = self._PLACE_WEATHER_RE.fullmatch(self._WEATHER_TIME_QUALIFIER_RE.sub("", " ".join(question.split()).rstrip(" ?!.")))
+        return self._only_the_place(found[1] or found[2]) if found else None
+
+    def _only_the_place(self, text: str) -> str | None:
+        """Without words that name no place, such as "current" and "today's". With "severe" or "balloons" it is about something else."""
+        words = [word for word in text.split() if not self._PLACE_FILLER_RE.fullmatch(word.strip(".,'\u2019"))]
+        place = " ".join(words).strip(" .,!?:;'\u2019")
+        return place if len(place) >= 2 and not self._NO_PLACE_RE.search(place) else None
 
     def _is_market_topic(self, question: str) -> bool:
         return _mentions(question, MARKET_QUERY_HINTS)
@@ -489,7 +494,12 @@ class ChatService:
     )
     _NO_PLACE_RE = re.compile(  # "severe weather", "weather balloons"
         r"\b(?:severe|extreme|bad|good|nice|best|worst|cold|hot|warm|winter|summer|spring|fall|space|sales|budget|revenue|market|stock|price|like|under|about|of|a|an|is|are|and|or|the|for|to|write|build|make|does"
-        r"|balloons?|apps?|maps?|patterns?|stations?|channel|api|data|models?|forecasting|vane|satellites?|vs|versus|affects?|report|reports)\b",
+        r"|i|we|you|they|love|like|hate|enjoy|demand|economic|financial|earnings|cash|traffic|terrible|awful|great|perfect|beautiful|crazy|weird|horrible|rainy|sunny|snowy|stormy|humid|dry|wet|today|balloons?|widget|gear|proof|girl|man|news|alerts?|warnings?|apps?|maps?|patterns?|stations?|channel|api|data|models?|forecasting|vane|satellites?|vs|versus|affects?|report|reports)\b",
+        re.IGNORECASE,
+    )
+    _PLACE_FILLER_RE = re.compile(
+        r"current|currently|local|latest|live|today|tomorrow|tonight|now|right|(?:today|tomorrow|tonight|week|weekend)['\u2019]?s|my|your|our|here|there|outside|please|will|be"
+        r"|weather|forecast|update|updates|radar|conditions|hourly|daily|weekly|extended|\d+|\d+-day|days?|week|weekend|morning|afternoon|evening|night|month|next|this|that|the|it|area|city|town|monday|tuesday|wednesday|thursday|friday|saturday|sunday",
         re.IGNORECASE,
     )
     _WEATHER_TIME_RE = re.compile(  # not with "hot" and "cold": "I have a cold now"
@@ -1486,7 +1496,7 @@ class ChatService:
         return float(match.group(1)), float(match.group(2))
 
     def _extract_weather_location_from_question(self, question: str) -> str | None:
-        q = (question or "").strip().rstrip(" ?!.")
+        q = " ".join((question or "").split()).rstrip(" ?!.")
         if not q:
             return None
         q_clean = self._WEATHER_TIME_QUALIFIER_RE.sub('', q).strip()
@@ -1495,7 +1505,7 @@ class ChatService:
                 match = pattern.search(candidate)
                 if match:
                     location = self._WEATHER_TIME_QUALIFIER_RE.sub('', match.group(1)).strip(" .,!?:;")
-                    if len(location) >= 2:
+                    if any(not self._PLACE_FILLER_RE.fullmatch(word) for word in location.split()):
                         return location
         return self._weather_place(question or "")
 

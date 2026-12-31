@@ -1,4 +1,6 @@
 """Live quotes, weather and search results are context for the model. They never replace what it answered, and are only looked up when the user asks for them."""
+import time
+
 import pytest
 
 from gpt_project.core.chat_service import ChatService
@@ -170,3 +172,25 @@ def test_a_sentence_still_gets_its_space_and_capital(service):
 @pytest.mark.parametrize("question", ["What's the weather in Boston today?", "weather in Boston", "Will it rain in Boston tomorrow?", "Boston weather", "weather Boston?", "what is the Boston weather today", "Will it be rainy in Boston this weekend?"])
 def test_the_place_is_found_also_before_a_question_mark(service, question):
     assert service._extract_weather_location_from_question(question) == "Boston"
+
+
+@pytest.mark.parametrize("question, place", [("current Boston weather", "Boston"), ("Boston weather forecast", "Boston"), ("weather in the city of London", "the city of London"), ("10 day forecast for Salt Lake City", "Salt Lake City"), ("New York weather this weekend", "New York")])
+def test_only_the_place_is_looked_up(service, question, place):
+    assert service._extract_weather_location_from_question(question) == place
+
+
+@pytest.mark.parametrize("question", [
+    "what is the current weather", "local weather", "today's weather", "today’s weather", "my weather", "weather forecast", "what is the weather forecast", "weather update", "weather radar", "weather please",
+    "hourly forecast", "10 day forecast", "10-day weather forecast", "what's the weather forecast for today", "what is the weather forecast for this weekend", "demand forecast", "how is your weather", "I love this weather", "weather", "weather tomorrow", "bad weather",
+])  # fmt: skip
+def test_a_word_that_is_no_place_is_never_looked_up_as_one(service, question):
+    """Else the weather of some town of that name would be given as the user's own."""
+    assert service._extract_weather_location_from_question(question) is None
+
+
+@pytest.mark.parametrize("text", ["a" + " " * 6000 + "b", "weather " * 750, "in " * 2000, "Boston weather" + " " * 5000 + "x"])
+def test_a_long_message_is_sorted_fast(service, text):
+    started = time.perf_counter()
+    service._classify_query(text)
+    service._extract_weather_location_from_question(text)
+    assert time.perf_counter() - started < 1
