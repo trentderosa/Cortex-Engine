@@ -11,11 +11,11 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from gpt_project import api
-from gpt_project.core import pptx_text
-from gpt_project.core.config import BASE_DIR, resolve_db_path
-from gpt_project.core.pptx_text import PptxError, extract_pptx_text
-from gpt_project.core.safe_logging import (
+from cortex_engine import api
+from cortex_engine.core import pptx_text
+from cortex_engine.core.config import BASE_DIR, resolve_db_path
+from cortex_engine.core.pptx_text import PptxError, extract_pptx_text
+from cortex_engine.core.safe_logging import (
     SafeExceptionFilter,
     install_safe_exception_logging,
     safe_trace,
@@ -411,8 +411,8 @@ def test_crash_while_saving_a_message_logs_no_text(make_user, monkeypatch, caplo
     "env, local_only, expected",
     [
         ({}, True, Path.home() / ".cortex-engine" / "cortex.db"),
-        ({}, False, BASE_DIR / "gpt_project.db"),
-        ({"RENDER": "true"}, False, Path("/var/data/gpt_project.db")),
+        ({}, False, BASE_DIR / "cortex.db"),
+        ({"RENDER": "true"}, False, Path("/var/data/cortex.db")),
         ({"DB_PATH": "~/x/my.db", "RENDER": "true"}, True, Path.home() / "x" / "my.db"),
         ({"DB_PATH": "  "}, True, Path.home() / ".cortex-engine" / "cortex.db"),
     ],

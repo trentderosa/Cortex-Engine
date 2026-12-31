@@ -16,9 +16,9 @@ from pathlib import Path
 os.environ["CORTEX_SKIP_DOTENV"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gpt_project.core.dependencies import read_dependencies  # noqa: E402
-from gpt_project.core.local_workspace import Workspace  # noqa: E402
-from gpt_project.core.sandbox import MAX_OUTPUT_BYTES, Sandbox  # noqa: E402
+from cortex_engine.core.dependencies import read_dependencies  # noqa: E402
+from cortex_engine.core.local_workspace import Workspace  # noqa: E402
+from cortex_engine.core.sandbox import MAX_OUTPUT_BYTES, Sandbox  # noqa: E402
 
 FILES = {
     "requirements.txt": "attrs>=23\n",

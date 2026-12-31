@@ -4,10 +4,10 @@ import time
 
 import pytest
 
-from gpt_project.core import agent_memory, local_agent
-from gpt_project.core.agent_memory import KNOWN, REMOVED, fit, size
-from gpt_project.core.config import resolve_llm_settings
-from gpt_project.core.local_agent import AUTO_COMMANDS, AUTO_STEPS, build_messages
+from cortex_engine.core import agent_memory, local_agent
+from cortex_engine.core.agent_memory import KNOWN, REMOVED, fit, size
+from cortex_engine.core.config import resolve_llm_settings
+from cortex_engine.core.local_agent import AUTO_COMMANDS, AUTO_STEPS, build_messages
 from tests.test_local_agent import EDIT, Script, call, folder, run, turn  # noqa: F401
 
 JAVA = "\n".join(

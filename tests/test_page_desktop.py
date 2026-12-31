@@ -3,8 +3,8 @@ import time
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core.local_browser import STOPPED
+from cortex_engine import api
+from cortex_engine.core.local_browser import STOPPED
 from tests.test_desktop import machine  # noqa: F401
 from tests.test_local_agent import Script, call
 from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401

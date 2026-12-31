@@ -12,10 +12,10 @@ import sys
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import local_agent, local_github
-from gpt_project.core.llm_wrapper import LLMError, LLMUnavailable
-from gpt_project.core.sandbox import Result, Sandbox, SandboxError
+from cortex_engine import api
+from cortex_engine.core import local_agent, local_github
+from cortex_engine.core.llm_wrapper import LLMError, LLMUnavailable
+from cortex_engine.core.sandbox import Result, Sandbox, SandboxError
 from scripts import eval_local_agent as ev
 from scripts import eval_tasks as et
 from tests.test_local_agent import call, local, script  # noqa: F401
@@ -304,7 +304,7 @@ def world(monkeypatch, tmp_path, local):  # noqa: F811
 
     for name, stand_in in {"run": run, "set_up": lambda *_: "cortex-sandbox-test", "remove": lambda *_: None, "sweep": lambda *_: None}.items():
         monkeypatch.setattr(Sandbox, name, stand_in)
-    monkeypatch.setattr("gpt_project.core.sandbox.find_container_cli", lambda: "container")
+    monkeypatch.setattr("cortex_engine.core.sandbox.find_container_cli", lambda: "container")
     monkeypatch.setenv("PATH", os.environ["PATH"])  # put back afterwards, like the next two
     monkeypatch.setattr(local_github, "ADDRESS", "")
     monkeypatch.setattr(local_github, "PROTOCOL", "")
@@ -468,7 +468,7 @@ def test_edits_that_can_not_be_applied_together_count_against_the_agent(world):
 def test_a_change_of_any_instruction_changes_the_recorded_prompt(world, monkeypatch):
     import httpx
 
-    from gpt_project.core import local_agent
+    from cortex_engine.core import local_agent
 
     class Answer:
         def json(self):

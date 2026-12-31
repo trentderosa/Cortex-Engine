@@ -33,7 +33,7 @@ Keep the app online 24/7 and keep live data (news/stocks) updated even when your
 - `BRAVE_SEARCH_API_KEY`: optional primary live search provider.
 - `TAVILY_API_KEY`: optional primary live search provider.
 - `DATABASE_URL`: Postgres connection URL (`postgresql://...`) for hosted mode. When set, accounts, sessions, chats, files, usage and live data are stored there, and `DB_PATH` is not used. The tables are created at startup, and an unreachable database stops the startup. **Ignored when `LOCAL_ONLY=true`.** It contains a password: set it only in the Render dashboard. `/health` shows `"database": "postgres"` when it is in use.
-- `DB_PATH`: SQLite file path, used when there is no `DATABASE_URL` (`~` is expanded). Default: `~/.cortex-engine/cortex.db` when `LOCAL_ONLY=true`, `/var/data/gpt_project.db` on Render, otherwise `gpt_project.db` in the repo. The API and worker use the same default.
+- `DB_PATH`: SQLite file path, used when there is no `DATABASE_URL` (`~` is expanded). Default: `~/.cortex-engine/cortex.db` when `LOCAL_ONLY=true`, `/var/data/cortex.db` on Render, otherwise `cortex.db` in the repo. The API and worker use the same default. A database file with another name is not found by itself: set `DB_PATH` to it.
 - `CREATOR_EMAIL`: your creator/admin email for unlimited access. Never commit it; set it in `.env` or the Render dashboard, **together with `CREATOR_PASSWORD`**: with only the email set, whoever registered that address first gets creator access.
 - `CREATOR_PASSWORD`: at least 8 characters. The account is created or updated from it at startup, and changing it ends that account's sessions, so change the password here and not in the app. Required for deterministic creator login in production. If omitted, creator login depends on the existing stored password hash and cannot be auto-healed on deploy.
 - `CREATOR_BOOTSTRAP_SECRET`: optional legacy bootstrap secret. Recommended to keep set but unused for normal login.
@@ -51,7 +51,7 @@ Keep the app online 24/7 and keep live data (news/stocks) updated even when your
 ## Render deployment
 This repo includes `render.yaml` with:
 - `trent-gpt-web` (FastAPI web service with embedded updater enabled)
-- Persistent disk mounted at `/var/data`, with the SQLite path `/var/data/gpt_project.db`. **Disks need a paid instance.**
+- Persistent disk mounted at `/var/data`, with the SQLite path `/var/data/cortex.db`. **Disks need a paid instance.**
 
 ### Keeping data: `DATABASE_URL`
 A Render Free service has no persistent disk: its files are erased on every deploy, restart and spin-down. With SQLite that

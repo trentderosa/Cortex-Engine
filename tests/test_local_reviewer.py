@@ -5,13 +5,13 @@ from dataclasses import replace
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import local_review as lr
-from gpt_project.core.config import resolve_llm_settings
-from gpt_project.core.llm_wrapper import LLMUnavailable, LLMWrapper, OllamaBackend
-from gpt_project.core.local_git import GitError
-from gpt_project.core.local_github import GitAction
-from gpt_project.core.stop_signal import StopSignal
+from cortex_engine import api
+from cortex_engine.core import local_review as lr
+from cortex_engine.core.config import resolve_llm_settings
+from cortex_engine.core.llm_wrapper import LLMUnavailable, LLMWrapper, OllamaBackend
+from cortex_engine.core.local_git import GitError
+from cortex_engine.core.local_github import GitAction
+from cortex_engine.core.stop_signal import StopSignal
 from tests.test_local_agent import User, call, chat, local, owner, script  # noqa: F401
 from tests.test_local_git import commit, git
 from tests.test_local_github import NAME, TOKEN, folder, github, head, pytestmark  # noqa: F401
@@ -164,7 +164,7 @@ def test_the_models_own_limit_counts(monkeypatch):
     assert isinstance(llm._backend, OllamaBackend)
     info = {"model_info": {"gemma.context_length": 8192, "gemma.block_count": 3}, "capabilities": ["completion"]}
     monkeypatch.setattr(llm._backend, "_ensure_model", lambda model, timeout: llm._backend._contexts.__setitem__(model, api_context(info)))
-    from gpt_project.core.llm_wrapper import _read_context as api_context
+    from cortex_engine.core.llm_wrapper import _read_context as api_context
     assert llm.context("gemma") == 8192
     info["model_info"]["gemma.context_length"] = 10**6
     assert llm.context("gemma") == llm.settings.ollama_num_ctx, "never more than Ollama is told to use"

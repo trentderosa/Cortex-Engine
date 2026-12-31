@@ -19,10 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_git_workflow_check import REPO, TestClient, app, ask, on_github, out  # noqa: E402
 
-from gpt_project import api  # noqa: E402
-from gpt_project.core import local_github, local_merge, local_review  # noqa: E402
-from gpt_project.core.local_git import GitRepo  # noqa: E402
-from gpt_project.core.stop_signal import StopSignal  # noqa: E402
+from cortex_engine import api  # noqa: E402
+from cortex_engine.core import local_github, local_merge, local_review  # noqa: E402
+from cortex_engine.core.local_git import GitRepo  # noqa: E402
+from cortex_engine.core.stop_signal import StopSignal  # noqa: E402
 
 BUG = """--- a/shop.py
 +++ b/shop.py

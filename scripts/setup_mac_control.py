@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from gpt_project.core.mac_native import MacNative  # noqa: E402
+from cortex_engine.core.mac_native import MacNative  # noqa: E402
 
 
 def install() -> None:

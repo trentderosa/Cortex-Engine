@@ -27,8 +27,6 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     chunks = load_knowledge_chunks(KNOWLEDGE_DIR)
-    if not chunks:
-        raise SystemExit(f"No .txt files found in {KNOWLEDGE_DIR}")
 
     llm = LLMWrapper(model=args.model)
     chat = ChatService(
@@ -43,7 +41,7 @@ def main() -> None:
     )
 
     print("Cortex Engine running. Type 'exit' to quit.")
-    print(f"Loaded {len(chunks)} chunks from {KNOWLEDGE_DIR}\n")
+    print(f"Loaded {len(chunks)} chunks of notes from {KNOWLEDGE_DIR}\n")
 
     while True:
         user = input("You: ").strip()

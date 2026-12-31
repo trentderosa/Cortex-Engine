@@ -26,7 +26,7 @@ explicitly enables an external API or web search.
 
 ```sh
 ~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer \
-  --task "<brief>" --files gpt_project/core/llm_wrapper.py
+  --task "<brief>" --files cortex_engine/core/llm_wrapper.py
 git diff | ~/.venvs/cortex-engine/bin/python scripts/local_team.py --role reviewer --task "<brief>" --diff
 ```
 
@@ -36,7 +36,7 @@ including symlinks and diff hunks; refuses prompts that would overflow `--num-ct
 0.1. Tested by `tests/test_local_team.py` (80 tests, mocked transport, no network; full suite 92 passed). Reviewer
 subagent's first pass (REQUEST CHANGES: 6 blocking + 5 minor findings, then a diff-path-with-spaces hole on re-review) all fixed.
 
-**Smoke test (2026-12-26)**: `--role reviewer` on `gpt_project/core/llm_wrapper.py`, asked for
+**Smoke test (2026-12-26)**: `--role reviewer` on `cortex_engine/core/llm_wrapper.py`, asked for
 every OpenAI-cloud assumption. Result: **41.0s elapsed, prompt 1,783 tok @ 409 tok/s, output
 2,253 tok @ 74 tok/s, model load 6.2s** (cold). Re-run after hardening (warm): **23.0s, prompt
 1,806 tok @ 2,471 tok/s, output 2,037 tok @ 91.5 tok/s**, same findings. Full output (run 1):
@@ -52,7 +52,7 @@ Claude's verification of Qwen's findings:
 - **Speculative:** its "callers that break" table was guessed (it saw only one file); e.g.
   `conftest.py` does not construct `LLMWrapper`.
 - **Missed (found by Claude in callers):**
-  - `gpt_project/api.py:73` builds `LLMWrapper` at import, so the whole app fails to start
+  - `cortex_engine/api.py:73` builds `LLMWrapper` at import, so the whole app fails to start
     without `OPENAI_API_KEY`.
   - `api.py:21` imports OpenAI exception types; `api.py:1478-1484`, `1724-1730`, `1770-1776`
     catch them. `cli.py:3` likewise.
@@ -106,7 +106,7 @@ applies, pytest, then Qwen `--role reviewer` + the `reviewer` subagent check the
 
 ### Commit 1 status: config + backends + errors + tests
 
-- `gpt_project/core/config.py`: `load_dotenv(override=False)` moved here (shell env wins; skipped
+- `cortex_engine/core/config.py`: `load_dotenv(override=False)` moved here (shell env wins; skipped
   when `CORTEX_SKIP_DOTENV=1`, which `tests/conftest.py` sets). `LLMSettings` +
   `resolve_llm_settings(env)` (pure): `LOCAL_ONLY` (default true), `LLM_PROVIDER` (default
   ollama), `LLM_MODEL`, `OLLAMA_BASE_URL` (loopback-only in local mode; no credentials/path/
@@ -114,7 +114,7 @@ applies, pytest, then Qwen `--role reviewer` + the `reviewer` subagent check the
   cloud models are startup errors. `DEFAULT_MODEL` now `qwen4:35b-a3b` by default.
   **Web search is forced off in local-only mode** (`resolve_web_search_settings`): provider
   disabled, Brave/Tavily keys ignored, `ALWAYS_WEB_SEARCH` false. Hosted mode unchanged.
-- `gpt_project/core/llm_wrapper.py`: `LLMError` hierarchy (status code + fixed user message;
+- `cortex_engine/core/llm_wrapper.py`: `LLMError` hierarchy (status code + fixed user message;
   upstream text only in `.detail`), `OllamaBackend` (native `/api/chat`, `/api/show` cloud guard
   before any prompt, NDJSON streaming with cut-off / empty detection, vision via `images`,
   `generate_image` → 400, context-full warning with counts only), `OpenAIBackend` (lazy import,
@@ -127,7 +127,7 @@ applies, pytest, then Qwen `--role reviewer` + the `reviewer` subagent check the
   (raises `ExternalFetchBlocked`; every caller already falls back to local data) and discards any
   search tool in local-only mode. `tests/test_local_only_network.py` asserts zero outbound calls
   for news/market/weather/sports questions through `ask` and `ask_stream`.
-- `gpt_project/jobs/updater.py` (stock symbols + RSS feeds) was still outbound after Commit 1.
+- `cortex_engine/jobs/updater.py` (stock symbols + RSS feeds) was still outbound after Commit 1.
   **Resolved in Commit 2:** off by default in local-only mode.
 - `render.yaml` sets `LOCAL_ONLY=false`, `LLM_PROVIDER=openai`; `DEPLOYMENT.md` documents the
   new variables.
@@ -211,7 +211,7 @@ starter chips still show; without web access they answer that live data can't be
 
 - Local-only mode always binds `127.0.0.1` (`HOST` is ignored) and stores data in
   `~/.cortex-engine/cortex.db`, outside the OneDrive-synced repo. `DB_PATH` overrides that. Data in the
-  repo's old `gpt_project.db` is not moved.
+  old database file in the repo folder is not moved.
 - This loads `.env`. A `LOCAL_ONLY=false`, `DB_PATH` or `LIVE_UPDATE_ENABLED=true` line there changes
   these defaults. `CORTEX_SKIP_DOTENV=1` ignores the file.
 
@@ -237,7 +237,7 @@ decks), and its review findings did not hold up.
 
 ### Attachment limit status: whole files reach the model, cuts are announced (superseded by section 0.7)
 
-`gpt_project/core/attachments.py` (new) decides how much of each file goes in the prompt. Before, the model saw
+`cortex_engine/core/attachments.py` (new) decides how much of each file goes in the prompt. Before, the model saw
 700 characters per file, silently.
 
 - **Per file:** 24,000 characters locally, 16,000 hosted; `ATTACHMENT_MAX_CHARS` overrides. All files share 48,000,
@@ -283,7 +283,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   installed today (3.76.1) uses `httpx2` instead. Reproduced in a clean environment.
 - **Fix:** `httpx` and `pydantic` (also imported directly, also undeclared) added to `requirements.txt`. No other runtime import is
   missing. `ddgs` is optional and falls back to `duckduckgo-search`. The Dockerfile installs the same file and needed no change.
-- **Guard:** `tests/test_requirements.py` compares every import in `gpt_project/` and the start scripts with `requirements.txt`.
+- **Guard:** `tests/test_requirements.py` compares every import in `cortex_engine/` and the start scripts with `requirements.txt`.
   Removing `httpx`, `pydantic` or `python-multipart` makes it fail.
 - **Checks:** with only `requirements.txt` installed, every module imports and `run_api.py` starts in hosted mode (`/health` 200,
   `/admin` 401). Suite **532 passed** in the usual environment and in a fresh one with today's latest versions.
@@ -384,7 +384,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
   - In a shared project chat, one member's account facts were injected for the next member **and saved to that member's account**.
   - Deleting a project file left its excerpt in the memory and its name in the stored summary. The summary is now built when it is read.
   - Project memory could not be corrected or deleted at all. New `PATCH` and `DELETE /workspaces/{id}/memory/{item_id}`, and a list with
-    a forget button in the project panel. Rules in `WORKSPACE_MEMORY.md`.
+    a forget button in the project panel. Rules in `Context Handoff/WORKSPACE_MEMORY.md`.
 - **Old data is not cleaned up:** facts that leaked into an account cannot be told apart from real ones (`POST /memory/forget` clears
   them), excerpts of files deleted earlier stay until forgotten in the panel, and the unread `workspace_memory_summaries` table keeps
   its text.
@@ -427,7 +427,7 @@ and section; for a fact past the cut in a 158,519-character PDF it said it could
 ## 0.13 Sources-Only mode and project instructions (2026-12-27, branch `feat/sources-only-and-project-instructions`)
 
 - **Sources-Only** is on when the project's `sources_only` is set or the turn asks for it (`sources_only` in `/chat`; the switch under the
-  message box, kept per browser). A turn can't loosen the project's setting. The prompt lives in `gpt_project/core/sources_only.py`.
+  message box, kept per browser). A turn can't loosen the project's setting. The prompt lives in `cortex_engine/core/sources_only.py`.
 - **It has its own path, not a flag on the normal one.** The normal prompt demands general knowledge, retries answers that sound like a
   refusal, and besides the web adds weather, prices, news, the date and the app's notes. None of that runs, whatever `ALWAYS_WEB_SEARCH` says.
 - **What counts as a source:** files of the chat and project, and what members said in project memory. Left out: account memory, My Notes,
@@ -945,7 +945,7 @@ that its own tests don't notice. `tests/test_compare_reviewers.py` proves both b
 ## 0.30 Phase 3, slice 1: a Linux desktop to watch and control (2026-12-29, branch `feat/desktop-vm`)
 
 **What it is:** the "Desktop" button at the top of Local Cortex opens a pane with Start, Stop, Open Chromium, Paste, Update, Reset and Larger. The first start builds the image (about 45 s here, 3 GB); later it takes about 2 s.
-- **VM** (`core/desktop.py`, image in `gpt_project/desktop/`): Debian trixie with Xvfb, openbox, tint2, x11vnc and Chromium. 4 CPUs, 4 GB, read-only system disk, user 1000, no capabilities; Chromium keeps its own sandbox.
+- **VM** (`core/desktop.py`, image in `cortex_engine/desktop/`): Debian trixie with Xvfb, openbox, tint2, x11vnc and Chromium. 4 CPUs, 4 GB, read-only system disk, user 1000, no capabilities; Chromium keeps its own sandbox.
   Only `/data` (a volume) is kept: Chromium's profile and Downloads. One desktop per user and database, so live checks never touch Trent's.
 - **The screen, stricter than the plan:** no websockify and no port on 127.0.0.1. Any program on the Mac could connect to such a port. Instead the app runs `container exec … cortex-view` (x11vnc on its input and output) and
   passes the bytes through the WebSocket `/desktop/screen`. It wants local mode, this computer, the app's own origin, a session (checked again every 15 s) and a running desktop. One viewer at a time: a new one takes over.
@@ -1038,7 +1038,7 @@ If a chat that was clicked can't be loaded, the page stays with the one on the s
 
 ## 0.35 Three small fixes in the sidebar (2026-12-30, PR #39, merged)
 
-The follow-ups from the review of PR #38. All in `gpt_project/web/index.html`.
+The follow-ups from the review of PR #38. All in `cortex_engine/web/index.html`.
 - **Quick clicks on two chats:** `conversationId` now changes only when the chat has loaded (`loadConversation(chatId, clicked)`, `openingChat`). Until then, and when it can't be loaded, the next message belongs to the chat on the screen.
   Before, a click moved it at once, and when the second of two chats failed it went back to the first, which was never shown. Who sends a message or starts a new chat while another one is loading stays there. A chat that was clicked during an answer still opens.
   A chat that is deleted while it loads doesn't come back, and a card's continuation doesn't hold back a user who is on the way to another chat.
@@ -1191,6 +1191,15 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 - **`mac_look`** sends a picture of at most 1280 pixels and asks for 12 instead of 25 places. On this Mac: 1.6 s instead of 3.2 s (median of 3 each, same screen). With `target="Play"`, and if accessibility knows exactly one element of that name, there is no picture at all: 0.04 s. Then only that element can be clicked, because nobody has read the rest on a picture.
 - **Not checked:** Live Voice with a real voice (the microphone opened and gave the sound of the room; the Mac was muted, so it could not hear itself). Run `scripts/live_voice_check.py --mic` and say a sentence with Spotify in front.
 
+## 0.45 The project is called Cortex Engine everywhere (2026-12-30, branch `chore/rename-cortex-engine-and-portfolio-polish`)
+
+- **Repository:** `trentderosa/Cortex-Engine` (GitHub forwards the old address). **Package:** `cortex_engine/`. Older sections of this file use the new names too, although the files had other names then.
+- **Start commands are the same** (`python run_api.py`, also in the `Dockerfile` and `render.yaml`), so Render needs no new setting. The Render service is still called `trent-gpt-web`, because that name belongs to the service there.
+- **Database file:** without `DATABASE_URL` and `DB_PATH`, the default is now `cortex.db` (in the repo folder in hosted mode, `/var/data/cortex.db` on Render). cortex-engine.com uses Postgres, and Local Cortex already used `~/.cortex-engine/cortex.db`, so neither changes. The old database file in the repo folder was left alone.
+- **Removed:** `app.py/` (an old launcher, and a text file with notes about Trent that was given to the model in every chat, also on the hosted site), `openai_assistant.py`, and three `validate_*.py` scripts that the tests replaced. Notes for all chats can now be put in a folder `knowledge/`; without it there are none.
+- **Moved here:** `CODEX_HANDOFF.md`, `CORTEX_PROGRESS.md`, `WORKSPACE_MEMORY.md`. New: a `README.md` for people who see the project for the first time. Its number of tests has to be updated by hand.
+- **Weather:** "hourly forecast", "my weather" and "weather update" are looked up again, and "weather in the morning" is no place.
+
 ## 0.1 Verified checkout state (2026-12-26, macOS; before PR #2 was merged)
 
 - Branch `feature/cortex-chat-upgrade`, tracking `origin/feature/cortex-chat-upgrade`, not
@@ -1200,9 +1209,9 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
   uncommitted is out of date.
 - **The 10 "modified" files are line-ending changes only, not real work.**
   `git diff --stat` shows 7,876 insertions / 7,876 deletions across:
-  `app.py/knowledge/GPTtextfile.txt`, `gpt_project/api.py`, `gpt_project/cli.py`,
-  `gpt_project/core/{chat_service,config,llm_wrapper,retriever,storage}.py`,
-  `gpt_project/web/index.html`, `openai_assistant.py`. With
+  `app.py/knowledge/GPTtextfile.txt`, `cortex_engine/api.py`, `cortex_engine/cli.py`,
+  `cortex_engine/core/{chat_service,config,llm_wrapper,retriever,storage}.py`,
+  `cortex_engine/web/index.html`, `openai_assistant.py`. With
   `git diff --stat --ignore-cr-at-eol --ignore-all-space` the diff is **empty**. Spot check:
   `api.py` has 1,939 CRLF lines in the working tree vs 0 in the index (same pattern in
   `openai_assistant.py`). Cause: files were checked out on Windows (CRLF) and synced via
@@ -1229,8 +1238,8 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 - Ollama installed at `/usr/local/bin/ollama` with `qwen4:35b-a3b` (36 GB) and
   `llama3.2:latest`.
 - Answers to open questions in section 8: dependency manifests are `requirements.txt` +
-  `requirements-dev.txt`; backend is FastAPI (`gpt_project/api.py`) with SQLite
-  (`gpt_project/core/storage.py`); start command is `python run_api.py`; deployment is
+  `requirements-dev.txt`; backend is FastAPI (`cortex_engine/api.py`) with SQLite
+  (`cortex_engine/core/storage.py`); start command is `python run_api.py`; deployment is
   `render.yaml` / `Dockerfile`.
 
 ## Next priorities (current; supersedes section 7 items 1–2)
@@ -1247,12 +1256,14 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
    **Mac Control:** Trent renews the Accessibility permission if the switch asks for it (section 0.42), runs `scripts/live_mac_pointer_check.py`, repeats his test (switch to Spotify, open GitHub in Chrome) and tries a drawing in Freeform or Excalidraw (sections 0.40 to 0.42).
-   **Live Voice:** Trent tries it with the real microphone, with and without headphones (section 0.43).
+   **Live Voice:** Trent tries it with the real microphone, with another app in front, with and without headphones, after running `scripts/setup_dictation.py` again (sections 0.43 and 0.44).
 7. On hold by Trent's choice: Settings modal with account memory (see and forget). (The Send button cut off on narrow phones is fixed, section 0.21.)
 8. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-30 (bc)**: Repository and package renamed to Cortex Engine, old files removed or moved, new README. Suite **4,176 passed**, on SQLite and on Postgres 16. See section 0.45.
+- **2026-12-30 (bb)**: Hosted answers are never replaced by templates, Mac Control's switch opens no dialogs and its looks are faster, and Live Voice listens in the app instead of the browser. PR #48. See section 0.44.
 - **2026-12-30 (ba)**: Live Voice (listen, send, read a short answer aloud, listen again) and the Companion window, in Local Cortex only. Suite **3,951 passed**, on SQLite and on Postgres 16. See section 0.43.
 - **2026-12-30 (az)**: Mac Control clicks numbered elements exactly, shows a pointer before each action, stops at macOS dialogs with a Continue button, and has 40 steps. Suite **3,864 passed**, on SQLite and on Postgres 16. See section 0.42.
 - **2026-12-30 (ay)**: Mac Control opens apps and websites directly (`mac_open_app`, `mac_open_url`), and `mac_look` no longer fails on a busy screen. Suite **3,784 passed**, on SQLite and on Postgres 16. PR #45. See section 0.41.
@@ -1358,7 +1369,7 @@ The status below reflects work reported in prior chats. Verify the current check
 
 | Layer | Confirmed from chats | Unknown |
 | --- | --- | --- |
-| Web frontend | HTML and JavaScript in `gpt_project/web/index.html`. The frontend tracks active projects and conversations and uses a shared `apiFetch(...)` helper. | Frontend build tooling, if any. |
+| Web frontend | HTML and JavaScript in `cortex_engine/web/index.html`. The frontend tracks active projects and conversations and uses a shared `apiFetch(...)` helper. | Frontend build tooling, if any. |
 | Backend | Python. The development environment previously referenced Python 3.11. A dependency reinstall hit a `pydantic` / `pydantic-core` version conflict. | Backend framework, supported Python versions, dependency pins, server entry point, and startup command. |
 | Auth and conversation recovery | Cookie-based requests through `apiFetch(...)`. Login, registration, password reset, and logout use the shared helper. Login can bulk-claim anonymous conversations through `/conversations/claim_many`. | Session storage, cookie settings, claim ownership checks, and the complete route list. |
 | Project memory | Reported validation showed stored decisions, tasks, preferences, rolling summaries, and file-derived entries being recalled in later chats within the same project. | Storage engine, schema, model or API provider, extraction and retrieval implementation, and scope enforcement details. |
@@ -1378,7 +1389,7 @@ The supplied working directory is `/Users/trentderosa/Library/CloudStorage/OneDr
 
 | Path or identifier | Role |
 | --- | --- |
-| `gpt_project/web/index.html` | Main web page and the confirmed location of the sidebar, project interaction, frontend auth bootstrap, and conversation recovery changes. |
+| `cortex_engine/web/index.html` | Main web page and the confirmed location of the sidebar, project interaction, frontend auth bootstrap, and conversation recovery changes. |
 | `CORTEX_PROGRESS.md` | Architecture writeup and phased upgrade plan. Reported committed. |
 | `CODEX_HANDOFF.md` | Prior agent handoff with the recommended virtual environment recovery and test steps. Reported committed. |
 | `pytest.ini` | Pytest configuration. Reported scaffolded and uncommitted at the pause. |
@@ -1432,7 +1443,7 @@ cd '/Users/trentderosa/Library/CloudStorage/OneDrive-Personal/Cortex Engine'
 git branch --show-current
 git status --short --branch
 git log -5 --oneline
-cat CODEX_HANDOFF.md
+cat "Context Handoff/CODEX_HANDOFF.md"
 rg --files -g 'validate_workspace_memory.py' -g 'pytest.ini'
 ```
 

@@ -4,8 +4,8 @@ import threading
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core.local_workspace import Snapshot
+from cortex_engine import api
+from cortex_engine.core.local_workspace import Snapshot
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 from tests.test_local_agent import BUGGY, EDIT, Script, call
 from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401

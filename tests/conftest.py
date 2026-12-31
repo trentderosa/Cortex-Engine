@@ -1,11 +1,11 @@
 """Shared pytest fixtures for Cortex Engine.
 
-CRITICAL: this file sets environment variables *before* importing gpt_project.api,
-because gpt_project.core.config / storage / api all read os.environ at *module import
+CRITICAL: this file sets environment variables *before* importing cortex_engine.api,
+because cortex_engine.core.config / storage / api all read os.environ at *module import
 time* to build module-level singletons (DB path, LLM client, search provider, etc).
 Getting the import order wrong means tests would run against production defaults.
 
-Tests never touch the real gpt_project.db — DB_PATH is forced to a fresh temp file
+Tests never touch the real cortex.db — DB_PATH is forced to a fresh temp file
 for the whole test session.
 """
 import os
@@ -16,7 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
-# Never load the developer's .env during tests (see gpt_project/core/config.py).
+# Never load the developer's .env during tests (see cortex_engine/core/config.py).
 os.environ["CORTEX_SKIP_DOTENV"] = "1"
 _TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="cortex_test_db_"))
 os.environ["DB_PATH"] = str(_TEST_DB_DIR / "test_cortex.db")
@@ -55,11 +55,11 @@ os.environ.pop("STRIPE_WEBHOOK_SECRET", None)
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from gpt_project import api  # noqa: E402
-from gpt_project.api import app  # noqa: E402
-from gpt_project.core import database  # noqa: E402
-from gpt_project.core.live_data_store import LiveDataStore  # noqa: E402
-from gpt_project.core.storage import ChatStorage  # noqa: E402
+from cortex_engine import api  # noqa: E402
+from cortex_engine.api import app  # noqa: E402
+from cortex_engine.core import database  # noqa: E402
+from cortex_engine.core.live_data_store import LiveDataStore  # noqa: E402
+from cortex_engine.core.storage import ChatStorage  # noqa: E402
 
 
 def _create_database(server_url: str) -> str:
@@ -111,7 +111,7 @@ def _reset_rate_limiters():
 
     Tests that exercise a limiter itself should drive it explicitly within the test.
     """
-    from gpt_project import api
+    from cortex_engine import api
 
     for value in vars(api).values():
         if isinstance(value, api.SlidingWindowRateLimiter):
@@ -123,7 +123,7 @@ def _reset_rate_limiters():
 @pytest.fixture(autouse=True)
 def _agent_context(monkeypatch):
     """The real one asks Ollama for the model's window. tests/test_llm_backend.py tests it below this."""
-    from gpt_project.core.llm_wrapper import LLMWrapper
+    from cortex_engine.core.llm_wrapper import LLMWrapper
 
     monkeypatch.setattr(LLMWrapper, "agent_context", lambda self, model=None: self.settings.agent_num_ctx)
 
@@ -131,7 +131,7 @@ def _agent_context(monkeypatch):
 @pytest.fixture(autouse=True)
 def _one_agent(monkeypatch):
     """The tests of the agent script the replies of one conversation. test_local_workers.py tests Auto and the workers."""
-    from gpt_project.core import local_workers
+    from cortex_engine.core import local_workers
 
     monkeypatch.setattr(local_workers, "DEFAULT_MODE", "single")
 

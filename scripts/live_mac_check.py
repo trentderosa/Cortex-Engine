@@ -14,8 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from gpt_project.core.mac_control import MacControl, MacTurn, never, no_picture, png, risks, target  # noqa: E402
-from gpt_project.core.mac_native import API_DISABLED, MacNative  # noqa: E402
+from cortex_engine.core.mac_control import MacControl, MacTurn, never, no_picture, png, risks, target  # noqa: E402
+from cortex_engine.core.mac_native import API_DISABLED, MacNative  # noqa: E402
 
 asked = argparse.ArgumentParser()
 asked.add_argument("--look", type=int, default=0)
@@ -89,8 +89,8 @@ if not problem:
 
 can_look = not problem or "Screen Recording" not in problem
 if asked.look and can_look:
-    from gpt_project.core.config import OLLAMA_DEFAULT_MODEL, LLMSettings  # noqa: E402
-    from gpt_project.core.llm_wrapper import OllamaBackend  # noqa: E402
+    from cortex_engine.core.config import OLLAMA_DEFAULT_MODEL, LLMSettings  # noqa: E402
+    from cortex_engine.core.llm_wrapper import OllamaBackend  # noqa: E402
 
     backend = OllamaBackend(LLMSettings(True, "ollama", OLLAMA_DEFAULT_MODEL, "http://127.0.0.1:11434", 65536, 120.0))
     questions = ["", "What is on the screen? List every window, button, tab, link and icon with its text.", "Which app is in front, and what is in its window?", "Read all of the text on the screen."]

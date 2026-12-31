@@ -3,10 +3,10 @@ import json
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core.desktop import DesktopError
-from gpt_project.core.local_browser import Browser
-from gpt_project.core.stop_signal import Stopped
+from cortex_engine import api
+from cortex_engine.core.desktop import DesktopError
+from cortex_engine.core.local_browser import Browser
+from cortex_engine.core.stop_signal import Stopped
 from tests.test_desktop import machine  # noqa: F401
 from tests.test_local_agent import User, call, chat, folder, local, owner, project, script  # noqa: F401
 from tests.test_local_browser import Vm, asked, desktop, page, turn  # noqa: F401
@@ -198,7 +198,7 @@ def test_stop_ends_it(auto, owner):  # noqa: F811
 
 
 def test_the_model_can_not_switch_it_on_or_learn_of_it(auto, owner):  # noqa: F811
-    from gpt_project.core.local_agent import BROWSER_TOOLS, TOOLS
+    from cortex_engine.core.local_agent import BROWSER_TOOLS, TOOLS
 
     assert "auto" not in json.dumps([*BROWSER_TOOLS, *TOOLS]).lower().replace("automatically", "")
     seen = browser(owner)
@@ -217,8 +217,8 @@ def test_hosted_and_strangers_can_not_change_it(auto, local, owner, monkeypatch)
 
 
 def test_a_database_from_before_gets_the_setting_switched_off(tmp_path):
-    from gpt_project.core.local_store import LocalStore
-    from gpt_project.core.storage import ChatStorage
+    from cortex_engine.core.local_store import LocalStore
+    from cortex_engine.core.storage import ChatStorage
 
     storage = ChatStorage(tmp_path / "old.db")
     with storage.db.connect() as conn:

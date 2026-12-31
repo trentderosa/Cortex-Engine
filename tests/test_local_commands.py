@@ -6,11 +6,11 @@ from dataclasses import replace
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import local_commands as lc
-from gpt_project.core import sandbox as sb
-from gpt_project.core.local_agent import MAX_COMMANDS, RUN_COMMAND
-from gpt_project.core.local_workspace import WorkspaceError
+from cortex_engine import api
+from cortex_engine.core import local_commands as lc
+from cortex_engine.core import sandbox as sb
+from cortex_engine.core.local_agent import MAX_COMMANDS, RUN_COMMAND
+from cortex_engine.core.local_workspace import WorkspaceError
 from tests.test_local_agent import BUGGY, EDIT, User, call, chat, decide, folder, local, owner, project, script, stop_url  # noqa: F401
 from tests.test_sandbox import pytestmark, set_up, tool, values  # noqa: F401
 

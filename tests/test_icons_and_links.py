@@ -8,8 +8,8 @@ from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
 
-from gpt_project import api
-from gpt_project.core.chat_service import ChatService
+from cortex_engine import api
+from cortex_engine.core.chat_service import ChatService
 from tests.test_page_history import local_only, open_page, page, server  # noqa: F401
 from tests.test_page_history import pytestmark as needs_node
 

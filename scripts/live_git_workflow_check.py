@@ -147,8 +147,8 @@ def main() -> int:
                 client.post(f"/workspaces/{project}/github", json={"repo": REPO}).raise_for_status()
                 wanted = client.get(f"/workspaces/{project}/sandbox").json()["packages"]
                 client.post(f"/workspaces/{project}/sandbox", json={"fingerprint": wanted["fingerprint"]}).raise_for_status()
-                from gpt_project import api
-                from gpt_project.core.sandbox import Sandbox
+                from cortex_engine import api
+                from cortex_engine.core.sandbox import Sandbox
 
                 for argv in (["python", "-m", "pytest", "-q"], ["pytest", "-q"], ["ruff", "check", "."]):  # as with "Always allow in this project"
                     api._local_store().allow(project, argv)

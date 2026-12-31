@@ -9,8 +9,8 @@ from dataclasses import replace
 import pytest
 from starlette.testclient import TestClient
 
-from gpt_project import api
-from gpt_project.core import speech
+from cortex_engine import api
+from cortex_engine.core import speech
 from tests.test_local_agent import local  # noqa: F401
 
 URL = "/api/local/transcribe"

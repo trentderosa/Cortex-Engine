@@ -24,13 +24,13 @@ This log is append-only, newest entry at the top. See `CODEX_HANDOFF.md` for the
   This is a precaution, not a confirmed leak.
 
 ### Architecture discovered (see ARCHITECTURE.md once written, and CODEX_HANDOFF.md for the summary)
-- **Backend**: FastAPI (`gpt_project/api.py`, ~2100 lines, monolithic router), SQLite
-  (`gpt_project/core/storage.py`), OpenAI SDK (`gpt_project/core/llm_wrapper.py`), multi-provider
-  web search (Brave/Tavily/DuckDuckGo/Wikipedia composite, `gpt_project/core/search_tool.py`),
-  local BM25 knowledge retrieval (`gpt_project/core/retriever.py`), rule-based workspace/project
-  memory (`gpt_project/core/workspace_memory.py`), Stripe billing, APScheduler-driven live
+- **Backend**: FastAPI (`cortex_engine/api.py`, ~2100 lines, monolithic router), SQLite
+  (`cortex_engine/core/storage.py`), OpenAI SDK (`cortex_engine/core/llm_wrapper.py`), multi-provider
+  web search (Brave/Tavily/DuckDuckGo/Wikipedia composite, `cortex_engine/core/search_tool.py`),
+  local BM25 knowledge retrieval (`cortex_engine/core/retriever.py`), rule-based workspace/project
+  memory (`cortex_engine/core/workspace_memory.py`), Stripe billing, APScheduler-driven live
   data updater (stocks/news) embedded in the API process.
-- **Frontend**: single monolithic `gpt_project/web/index.html` (~2300 lines: ~800 lines CSS,
+- **Frontend**: single monolithic `cortex_engine/web/index.html` (~2300 lines: ~800 lines CSS,
   ~1360 lines vanilla JS). No build step, no framework, no npm. Hand-rolled markdown-lite
   renderer with HTML-escape-then-whitelist approach (no DOMPurify/marked.js). SSE streaming to
   `/chat/stream` already implemented (token-by-token) via manual `fetch` + `ReadableStream`

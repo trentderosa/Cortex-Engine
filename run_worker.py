@@ -1,4 +1,4 @@
-from gpt_project.jobs.updater import run_worker
+from cortex_engine.jobs.updater import run_worker
 
 
 if __name__ == "__main__":

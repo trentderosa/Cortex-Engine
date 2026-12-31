@@ -7,8 +7,8 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from gpt_project.core.config import LLMSettings
-from gpt_project.core.llm_wrapper import (
+from cortex_engine.core.config import LLMSettings
+from cortex_engine.core.llm_wrapper import (
     LLMError,
     LLMRemoteModelRefused,
     LLMTimeout,
@@ -423,7 +423,7 @@ class TestOpenAIListModels:
     """OpenAIBackend.list_models returns the static constant with no network call."""
 
     def test_menu_order_without_network(self):
-        from gpt_project.core.llm_wrapper import OPENAI_MODELS
+        from cortex_engine.core.llm_wrapper import OPENAI_MODELS
 
         backend = OpenAIBackend(
             _make_settings(provider="openai", local_only=False, model="gpt-6-luna"), api_key="sk-test-dummy"
@@ -447,7 +447,7 @@ class TestLLMWrapperListModels:
     """LLMWrapper.list_models delegates to the backend."""
 
     def test_delegates_to_backend(self):
-        from gpt_project.core.llm_wrapper import LLMWrapper
+        from cortex_engine.core.llm_wrapper import LLMWrapper
 
         mock_backend = MagicMock()
         mock_backend.list_models.return_value = ["alpha", "beta"]
@@ -466,10 +466,10 @@ class TestLLMWrapperListModels:
 
 
 class TestSupportedModelsRemoved:
-    """SUPPORTED_MODELS must no longer exist in gpt_project.api."""
+    """SUPPORTED_MODELS must no longer exist in cortex_engine.api."""
 
     def test_supported_models_not_in_api_module(self):
-        from gpt_project import api
+        from cortex_engine import api
 
         assert not hasattr(api, "SUPPORTED_MODELS"), (
             "SUPPORTED_MODELS should have been removed from api.py"
@@ -486,7 +486,7 @@ class TestModelsEndpoint:
 
     def test_response_shape(self, client, monkeypatch):
         """Response contains models, default, provider, local_only."""
-        from gpt_project import api
+        from cortex_engine import api
 
         monkeypatch.setattr(
             api.llm, "list_models", lambda: ["llama3", "mistral"]
@@ -507,7 +507,7 @@ class TestModelsEndpoint:
 
     def test_default_is_default_model_when_listed(self, client, monkeypatch):
         """When DEFAULT_MODEL appears in the list, 'default' equals DEFAULT_MODEL."""
-        from gpt_project import api
+        from cortex_engine import api
 
         monkeypatch.setattr(
             api.llm, "list_models", lambda: ["llama3", "mistral"]
@@ -521,7 +521,7 @@ class TestModelsEndpoint:
 
     def test_default_falls_back_to_latest_suffix(self, client, monkeypatch):
         """When DEFAULT_MODEL is absent but DEFAULT_MODEL+':latest' is present, use that."""
-        from gpt_project import api
+        from cortex_engine import api
 
         monkeypatch.setattr(
             api.llm, "list_models", lambda: ["llama3:latest", "mistral"]
@@ -535,8 +535,8 @@ class TestModelsEndpoint:
 
     def test_llm_error_returns_http_error(self, client, monkeypatch):
         """When list_models raises LLMError, the endpoint returns the mapped HTTP error."""
-        from gpt_project import api
-        from gpt_project.core.llm_wrapper import LLMUnavailable
+        from cortex_engine import api
+        from cortex_engine.core.llm_wrapper import LLMUnavailable
 
         def boom():
             raise LLMUnavailable()
@@ -557,7 +557,7 @@ class TestResolveModel:
     """_resolve_model enforces model validity before any conversation is created."""
 
     def test_blank_returns_default_model(self, client, monkeypatch):
-        from gpt_project import api
+        from cortex_engine import api
 
         monkeypatch.setattr(api, "DEFAULT_MODEL", "llama3")
 
@@ -571,7 +571,7 @@ class TestResolveModel:
         assert result == "llama3"
 
     def test_openai_provider_rejects_unknown_model(self, client, monkeypatch):
-        from gpt_project import api
+        from cortex_engine import api
         from fastapi import HTTPException
 
         monkeypatch.setattr(api.llm, "provider", "openai")
@@ -583,7 +583,7 @@ class TestResolveModel:
         assert "Unsupported model" in str(exc_info.value.detail)
 
     def test_openai_provider_accepts_known_model(self, client, monkeypatch):
-        from gpt_project import api
+        from cortex_engine import api
 
         monkeypatch.setattr(api.llm, "provider", "openai")
 
@@ -591,7 +591,7 @@ class TestResolveModel:
 
     @pytest.mark.parametrize("model", ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini"])
     def test_retired_openai_models_are_refused(self, client, monkeypatch, model):
-        from gpt_project import api
+        from cortex_engine import api
         from fastapi import HTTPException
 
         monkeypatch.setattr(api.llm, "provider", "openai")
@@ -600,7 +600,7 @@ class TestResolveModel:
         assert info.value.status_code == 400
 
     def test_ollama_provider_rejects_cloud_model(self, client, monkeypatch):
-        from gpt_project import api
+        from cortex_engine import api
         from fastapi import HTTPException
 
         monkeypatch.setattr(api.llm, "provider", "ollama")
@@ -611,7 +611,7 @@ class TestResolveModel:
         assert exc_info.value.status_code == 400
 
     def test_ollama_provider_accepts_local_model(self, client, monkeypatch):
-        from gpt_project import api
+        from cortex_engine import api
 
         monkeypatch.setattr(api.llm, "provider", "ollama")
 
@@ -628,7 +628,7 @@ class TestChatCloudModelGuard:
     """/chat and /chat/stream reject cloud models with 400 before any side effect."""
 
     def test_chat_cloud_model_returns_400(self, client, make_user, monkeypatch):
-        from gpt_project import api
+        from cortex_engine import api
 
         user = make_user()
         monkeypatch.setattr(api.llm, "provider", "ollama")
@@ -647,7 +647,7 @@ class TestChatCloudModelGuard:
         mock_chat.assert_not_called()
 
     def test_chat_stream_cloud_model_returns_400(self, client, make_user, monkeypatch):
-        from gpt_project import api
+        from cortex_engine import api
 
         user = make_user()
         monkeypatch.setattr(api.llm, "provider", "ollama")
@@ -668,7 +668,7 @@ class TestChatCloudModelGuard:
 
     @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
     def test_cloud_model_creates_no_conversation(self, client, make_user, monkeypatch, path):
-        from gpt_project import api
+        from cortex_engine import api
 
         user = make_user()
         created = MagicMock(side_effect=AssertionError("conversation must not be created"))
@@ -699,8 +699,8 @@ class TestOllamaDown:
             backend.list_models()
 
     def test_models_endpoint_returns_503(self, client, monkeypatch):
-        from gpt_project import api
-        from gpt_project.core.llm_wrapper import LLMUnavailable
+        from cortex_engine import api
+        from cortex_engine.core.llm_wrapper import LLMUnavailable
 
         def boom():
             raise LLMUnavailable()
@@ -717,7 +717,7 @@ class TestOllamaDown:
 
 
 def test_selected_model_reaches_the_backend(client, make_user, monkeypatch):
-    from gpt_project import api
+    from cortex_engine import api
 
     seen = []
     monkeypatch.setattr(api.llm._backend, "chat", lambda m, t, n, model, **_: seen.append(model) or "ok")

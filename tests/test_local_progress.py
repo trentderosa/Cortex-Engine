@@ -6,13 +6,13 @@ import time
 import httpx
 import uvicorn
 
-from gpt_project import api
-from gpt_project.core import local_agent
-from gpt_project.core import local_commands as lc
-from gpt_project.core.local_agent import run_agent
-from gpt_project.core.local_workspace import Workspace
-from gpt_project.core.sandbox import Sandbox
-from gpt_project.core.stop_signal import Stopped, StopSignal
+from cortex_engine import api
+from cortex_engine.core import local_agent
+from cortex_engine.core import local_commands as lc
+from cortex_engine.core.local_agent import run_agent
+from cortex_engine.core.local_workspace import Workspace
+from cortex_engine.core.sandbox import Sandbox
+from cortex_engine.core.stop_signal import Stopped, StopSignal
 from tests.test_local_agent import BUGGY, EDIT, Script, call, chat, folder, local, owner, project, script  # noqa: F401
 from tests.test_sandbox import pytestmark, tool  # noqa: F401
 

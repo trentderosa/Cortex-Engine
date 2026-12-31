@@ -3,7 +3,7 @@ from typing import Mapping
 
 import uvicorn
 
-from gpt_project.core.config import LLM_SETTINGS  # also loads .env
+from cortex_engine.core.config import LLM_SETTINGS  # also loads .env
 
 
 def bind_host(local_only: bool, env: Mapping[str, str]) -> str:
@@ -19,4 +19,4 @@ if __name__ == "__main__":
     port = int(os.getenv("PORT", "8000"))
     # Live Voice keeps an answer open for as long as it listens. Without a limit, Ctrl+C would wait for it.
     wait = 3 if LLM_SETTINGS.local_only else None
-    uvicorn.run("gpt_project.api:app", host=host, port=port, reload=reload_enabled, timeout_graceful_shutdown=wait)
+    uvicorn.run("cortex_engine.api:app", host=host, port=port, reload=reload_enabled, timeout_graceful_shutdown=wait)

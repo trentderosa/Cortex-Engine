@@ -13,10 +13,10 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from gpt_project import api
-from gpt_project.core import desktop as dt
-from gpt_project.core.desktop import Desktop, DesktopError, image_name
-from gpt_project.core.sandbox import Sandbox
+from cortex_engine import api
+from cortex_engine.core import desktop as dt
+from cortex_engine.core.desktop import Desktop, DesktopError, image_name
+from cortex_engine.core.sandbox import Sandbox
 from tests.test_local_agent import User, local, owner  # noqa: F401
 from tests.test_sandbox import values
 
@@ -405,14 +405,14 @@ def test_novnc_is_complete_and_nothing_else_is_served(local):  # noqa: F811
 
 
 def test_the_coding_agent_has_no_tool_for_the_desktop():
-    from gpt_project.core import local_agent
+    from cortex_engine.core import local_agent
 
     tools = json.dumps([local_agent.TOOLS, local_agent.RUN_COMMAND, local_agent.GIT_TOOLS, local_agent.GITHUB_TOOLS]).lower()
     assert "desktop" not in tools and "browser_" not in tools
 
 
 def test_no_tool_starts_stops_or_controls_it():
-    from gpt_project.core.local_agent import BROWSER_TOOLS
+    from cortex_engine.core.local_agent import BROWSER_TOOLS
 
     assert {tool["function"]["name"] for tool in BROWSER_TOOLS} == {"browser_status", "browser_open_url", "browser_snapshot", "browser_click", "browser_scroll", "browser_back", "browser_type", "browser_fill_login", "vault_list_domains", "screen_look", "screen_click", "screen_double_click", "screen_drag", "screen_scroll", "screen_type", "screen_key"}
     assert [name for tool in BROWSER_TOOLS for name in tool["function"]["parameters"]["properties"]] == ["url", "element_id", "direction", "element_id", "text", "domain", "question", "x", "y", "x", "y", "x", "y", "direction", "x", "y", "text", "x1", "y1", "x2", "y2", "key"]

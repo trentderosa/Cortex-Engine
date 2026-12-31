@@ -443,7 +443,7 @@ class User:
 
     def approve_changes(self, project: str, chat: str, folder: Path) -> tuple[int, list[dict]]:
         """(edits that a newer one replaced, problems). Approves what is waiting. Of two edits of the same place the newer one counts, as in the app's own test runs."""
-        from gpt_project.core.local_workspace import Workspace, WorkspaceError
+        from cortex_engine.core.local_workspace import Workspace, WorkspaceError
 
         workspace, taken, approved = Workspace(str(folder)), {}, []
         waiting = [row for row in self.api._local_store().list_changes(chat) if row["status"] == "pending"]
@@ -526,7 +526,7 @@ def check_model(api) -> None:
 
 
 def sandbox_runner(volume: str) -> Runner:
-    from gpt_project.core.sandbox import Sandbox, SandboxError
+    from cortex_engine.core.sandbox import Sandbox, SandboxError
 
     def run(folder: Path, argv: list[str]) -> tuple[int, str]:
         try:
@@ -592,7 +592,7 @@ def evaluate(user: User, hub: FakeGitHub, task: Task, run: int, solve: bool = Fa
 def describe_setup(api, runs: int, effort: str = "off") -> dict:
     import httpx
 
-    from gpt_project.core import local_agent
+    from cortex_engine.core import local_agent
 
     settings = api.llm.settings
     tools = [*local_agent.TOOLS, local_agent.RUN_COMMAND, *local_agent.GIT_TOOLS, *local_agent.GITHUB_TOOLS]
@@ -632,8 +632,8 @@ def main() -> int:
 
     from scripts.live_agent_commands_check import TestClient, app  # points the app at a throwaway database, so import it first
 
-    from gpt_project import api
-    from gpt_project.core import local_github
+    from cortex_engine import api
+    from cortex_engine.core import local_github
 
     started = datetime.now()
     folder = RESULTS / started.strftime("%Y-%m-%d_%H%M%S")

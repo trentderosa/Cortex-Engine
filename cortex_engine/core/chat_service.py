@@ -366,7 +366,7 @@ class ChatService:
 
     def _weather_place(self, question: str) -> str | None:
         """The place in "Boston weather" and "weather boston"."""
-        found = self._PLACE_WEATHER_RE.fullmatch(self._WEATHER_TIME_QUALIFIER_RE.sub("", " ".join(question.split()).rstrip(" ?!.")))
+        found = self._PLACE_WEATHER_RE.fullmatch(self._WEATHER_TIME_QUALIFIER_RE.sub("", re.sub(r",? please$", "", " ".join(question.split()).rstrip(" ?!."), flags=re.IGNORECASE)))
         return self._only_the_place(found[1] or found[2]) if found else None
 
     def _only_the_place(self, text: str) -> str | None:
@@ -485,7 +485,9 @@ class ChatService:
         r"|\b(?:weather|temperature|temp|forecast) (?:in|for|at|near)\b"
         r"|\b(?:is|will) it (?:be |going to )?(?:rain|raining|rainy|snow|snowing|snowy|hot|cold|warm|windy|sunny|cloudy|stormy|humid|freezing)\b"
         r"|\bhow (?:hot|cold|windy) is it\b|\b(?:hot|cold|windy|raining|snowing) outside\b"
-        r"|^\W*(?:the |local )?(?:weather|forecast)\W*$",
+        r"|^\W*(?:the |local )?(?:weather|forecast)\W*$"
+        # Only as the whole message: "fix my weather app" and "a 30 day forecast of cash flow" are about something else.
+        r"|^\W*(?:(?:what(?:['\u2019]s| is)|check|show me|give me) )?(?:the |my |local |today['\u2019]s )*(?:hourly |weekly |extended |\d+[- ]day )?(?:weather|(?:weather )?forecast|weather (?:update|radar))(?: please)?\W*$",
         re.IGNORECASE,
     )
     _PLACE_WEATHER_RE = re.compile(
@@ -498,7 +500,7 @@ class ChatService:
         re.IGNORECASE,
     )
     _PLACE_FILLER_RE = re.compile(
-        r"current|currently|local|latest|live|today|tomorrow|tonight|now|right|(?:today|tomorrow|tonight|week|weekend)['\u2019]?s|my|your|our|here|there|outside|please|will|be"
+        r"in|at|near|on|current|currently|local|latest|live|today|tomorrow|tonight|now|right|(?:today|tomorrow|tonight|week|weekend)['\u2019]?s|my|your|our|here|there|outside|please|will|be"
         r"|weather|forecast|update|updates|radar|conditions|hourly|daily|weekly|extended|\d+|\d+-day|days?|week|weekend|morning|afternoon|evening|night|month|next|this|that|the|it|area|city|town|monday|tuesday|wednesday|thursday|friday|saturday|sunday",
         re.IGNORECASE,
     )

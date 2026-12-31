@@ -11,9 +11,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from gpt_project.core.listening import Listener, Session  # noqa: E402
-from gpt_project.core.speech import Dictation  # noqa: E402
-from gpt_project.core.voice import SAY, Speaker, plain  # noqa: E402
+from cortex_engine.core.listening import Listener, Session  # noqa: E402
+from cortex_engine.core.speech import Dictation  # noqa: E402
+from cortex_engine.core.voice import SAY, Speaker, plain  # noqa: E402
 
 failed = []
 

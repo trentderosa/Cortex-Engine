@@ -3,12 +3,12 @@ import sqlite3
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import attachments
-from gpt_project.core.attachments import Document, build_document_context, find_citations, split_for_storage
-from gpt_project.core.config import AttachmentLimits, LLMConfigError, resolve_attachment_limits, resolve_llm_settings
-from gpt_project.core.documents import chunk_document
-from gpt_project.core.storage import ChatStorage
+from cortex_engine import api
+from cortex_engine.core import attachments
+from cortex_engine.core.attachments import Document, build_document_context, find_citations, split_for_storage
+from cortex_engine.core.config import AttachmentLimits, LLMConfigError, resolve_attachment_limits, resolve_llm_settings
+from cortex_engine.core.documents import chunk_document
+from cortex_engine.core.storage import ChatStorage
 from tests.test_wrapup import make_pptx, para, shape
 
 HOSTED = {"LOCAL_ONLY": "false", "LLM_PROVIDER": "openai"}

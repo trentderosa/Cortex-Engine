@@ -9,14 +9,14 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from gpt_project import api
-from gpt_project.core import agent_memory, local_agent
-from gpt_project.core.config import resolve_llm_settings
-from gpt_project.core.llm_wrapper import LLMEmptyResponse, LLMError, LLMUnavailable, LLMUnsupported, LLMWrapper, OllamaBackend
-from gpt_project.core.local_agent import MAX_STEPS, TOOLS, run_agent
-from gpt_project.core.local_store import LocalStore
-from gpt_project.core.local_workspace import Workspace, WorkspaceError
-from gpt_project.core.stop_signal import StopSignal
+from cortex_engine import api
+from cortex_engine.core import agent_memory, local_agent
+from cortex_engine.core.config import resolve_llm_settings
+from cortex_engine.core.llm_wrapper import LLMEmptyResponse, LLMError, LLMUnavailable, LLMUnsupported, LLMWrapper, OllamaBackend
+from cortex_engine.core.local_agent import MAX_STEPS, TOOLS, run_agent
+from cortex_engine.core.local_store import LocalStore
+from cortex_engine.core.local_workspace import Workspace, WorkspaceError
+from cortex_engine.core.stop_signal import StopSignal
 from tests.conftest import unique_email
 
 BUGGY = "def add(a, b):\n    return a - b\n"
@@ -473,7 +473,7 @@ def test_undo_never_overwrites_later_work(local, owner, project, folder, monkeyp
 
 
 def test_changes_to_one_file_are_undone_newest_first(local, owner, project, folder, monkeypatch):
-    monkeypatch.setattr("gpt_project.core.local_store.utc_timestamp", lambda: "2026-12-27 12:00:00")  # approved within one second
+    monkeypatch.setattr("cortex_engine.core.local_store.utc_timestamp", lambda: "2026-12-27 12:00:00")  # approved within one second
     rename = call("propose_file_edit", path="calc.py", old_text="def add", new_text="def plus", reason="r")
     first, second = propose(local, monkeypatch, owner, project, call("propose_file_edit", **EDIT), rename)["agent"]["changes"]
     decide(local, owner, second, "approve")  # not in the order they were proposed

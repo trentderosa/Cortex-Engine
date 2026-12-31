@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from gpt_project.core.local_git import GitError
+from cortex_engine.core.local_git import GitError
 from tests.test_local_git import commit, git
 from tests.test_local_github import NAME, TOKEN, folder, github, head, hub, perform, pushed, pytestmark  # noqa: F401
 

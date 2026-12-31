@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from gpt_project import api
+from cortex_engine import api
 from tests.test_local_agent import chat, local, owner  # noqa: F401
 
 CODING = [

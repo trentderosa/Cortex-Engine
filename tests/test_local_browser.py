@@ -6,12 +6,12 @@ from dataclasses import replace
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import local_browser as lb
-from gpt_project.core.local_agent import BROWSER_TOOLS, run_agent
-from gpt_project.core.local_browser import OLD, STOPPED, Browser, untrusted, wants_browser
-from gpt_project.core.local_workspace import WorkspaceError
-from gpt_project.core.stop_signal import Stopped, StopSignal
+from cortex_engine import api
+from cortex_engine.core import local_browser as lb
+from cortex_engine.core.local_agent import BROWSER_TOOLS, run_agent
+from cortex_engine.core.local_browser import OLD, STOPPED, Browser, untrusted, wants_browser
+from cortex_engine.core.local_workspace import WorkspaceError
+from cortex_engine.core.stop_signal import Stopped, StopSignal
 from tests.test_desktop import machine, settle  # noqa: F401
 from tests.test_local_agent import Script, User, call, chat, folder, local, owner, project, script  # noqa: F401
 

@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import local_workspace as lw
-from gpt_project.core import sandbox as sb
-from gpt_project.core.dependencies import Dependencies, read_dependencies
-from gpt_project.core.local_workspace import Workspace, WorkspaceError
-from gpt_project.core.sandbox import Sandbox, SandboxError
-from gpt_project.core.stop_signal import Stopped, StopSignal
+from cortex_engine import api
+from cortex_engine.core import local_workspace as lw
+from cortex_engine.core import sandbox as sb
+from cortex_engine.core.dependencies import Dependencies, read_dependencies
+from cortex_engine.core.local_workspace import Workspace, WorkspaceError
+from cortex_engine.core.sandbox import Sandbox, SandboxError
+from cortex_engine.core.stop_signal import Stopped, StopSignal
 from tests.test_local_agent import User, folder, local, owner, project  # noqa: F401
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="Apple's container tool only runs on macOS")

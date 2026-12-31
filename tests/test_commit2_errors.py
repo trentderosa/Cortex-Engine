@@ -9,9 +9,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import gpt_project.api as api
-from gpt_project.core.config import resolve_live_updates_enabled
-from gpt_project.core.llm_wrapper import (
+import cortex_engine.api as api
+from cortex_engine.core.config import resolve_live_updates_enabled
+from cortex_engine.core.llm_wrapper import (
     LLMError,
     LLMEmptyResponse,
     LLMModelMissing,
@@ -507,7 +507,7 @@ class TestResolveLiveUpdatesEnabled:
     )
     def test_junk_raises_config_error(self, junk_value):
         """Junk values for LIVE_UPDATE_ENABLED raise LLMConfigError."""
-        from gpt_project.core.config import LLMConfigError
+        from cortex_engine.core.config import LLMConfigError
 
         env = {"LIVE_UPDATE_ENABLED": junk_value}
         with pytest.raises(LLMConfigError):
@@ -632,9 +632,9 @@ from pathlib import Path  # noqa: E402
 
 import requests  # noqa: E402
 
-from gpt_project import cli as cli_module  # noqa: E402
-from gpt_project.core import config as cfg  # noqa: E402
-from gpt_project.jobs import updater  # noqa: E402
+from cortex_engine import cli as cli_module  # noqa: E402
+from cortex_engine.core import config as cfg  # noqa: E402
+from cortex_engine.jobs import updater  # noqa: E402
 
 
 def test_local_only_default_disables_live_updates():
@@ -686,7 +686,7 @@ def test_image_upload_maps_llm_error(client, make_user, monkeypatch, route):
 
 
 def test_api_and_cli_no_longer_import_openai():
-    for rel in ("gpt_project/api.py", "gpt_project/cli.py"):
+    for rel in ("cortex_engine/api.py", "cortex_engine/cli.py"):
         source = (Path(api.__file__).resolve().parents[1] / rel).read_text(encoding="utf-8")
         assert "import openai" not in source and "from openai" not in source, rel
 

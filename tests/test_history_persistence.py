@@ -8,8 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core.config import BASE_DIR
+from cortex_engine import api
+from cortex_engine.core.config import BASE_DIR
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 
 SECOND = "And tomorrow?"
@@ -215,7 +215,7 @@ def test_registering_one_email_twice_at_once(store):
 HOSTED_RUN = """
 import json, sys
 from starlette.testclient import TestClient
-from gpt_project import api
+from cortex_engine import api
 api.llm.chat_stream = lambda messages, model=None, **_: iter(["Sunny."])
 api.llm.chat = lambda messages, model=None, **_: "Weather chat"
 api.chat_service.local_only = True  # no news, weather or market lookups

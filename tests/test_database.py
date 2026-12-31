@@ -10,11 +10,11 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from gpt_project.core import database
-from gpt_project.core.config import BASE_DIR, LLMConfigError, database_warning, resolve_database_url
-from gpt_project.core.database import Row, open_database, schema_to_postgres, to_postgres, utc_timestamp
-from gpt_project.core.live_data_store import LiveDataStore
-from gpt_project.core.storage import ChatStorage
+from cortex_engine.core import database
+from cortex_engine.core.config import BASE_DIR, LLMConfigError, database_warning, resolve_database_url
+from cortex_engine.core.database import Row, open_database, schema_to_postgres, to_postgres, utc_timestamp
+from cortex_engine.core.live_data_store import LiveDataStore
+from cortex_engine.core.storage import ChatStorage
 from tests import conftest
 
 PASSWORD = "correct horse battery"
@@ -352,7 +352,7 @@ def test_the_app_under_test_is_on_the_database_ci_asked_for(client):
 
 def _import_app(tmp_path, **env):
     code = (
-        "import sys, gpt_project.api as api\n"
+        "import sys, cortex_engine.api as api\n"
         "print('DRIVER', any(m.split('.')[0].startswith('psycopg') for m in sys.modules))\n"
         "print('STORE', api.storage.db_path, api.live_store.db.is_postgres, api.health()['database'])"
     )

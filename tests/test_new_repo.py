@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from gpt_project import api
-from gpt_project.core import local_github, new_repo
-from gpt_project.core.local_agent import GIT_TOOLS, TOOLS
-from gpt_project.core.local_git import GitError
-from gpt_project.core.local_workspace import WorkspaceError
+from cortex_engine import api
+from cortex_engine.core import local_github, new_repo
+from cortex_engine.core.local_agent import GIT_TOOLS, TOOLS
+from cortex_engine.core.local_git import GitError
+from cortex_engine.core.local_workspace import WorkspaceError
 from tests.test_local_agent import User, chat, local, owner  # noqa: F401
 from tests.test_local_git import git
 from tests.test_local_github_app import GITHUB_TOOLS

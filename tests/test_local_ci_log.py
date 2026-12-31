@@ -4,9 +4,9 @@ import time
 
 import pytest
 
-from gpt_project.core import ci_log
-from gpt_project.core import local_github as lh
-from gpt_project.core.local_git import GitError
+from cortex_engine.core import ci_log
+from cortex_engine.core import local_github as lh
+from cortex_engine.core.local_git import GitError
 from tests.test_local_git import commit
 from tests.test_local_github import NAME, TOKEN, folder, github, head, hub, pushed, pytestmark  # noqa: F401
 

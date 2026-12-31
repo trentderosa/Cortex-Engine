@@ -5,8 +5,8 @@ Each test talks to the app over HTTP and checks the whole prompt the model was s
 import pytest
 from fastapi.testclient import TestClient
 
-from gpt_project import api
-from gpt_project.core.workspace_memory import extract_workspace_memory_items, is_quoted
+from cortex_engine import api
+from cortex_engine.core.workspace_memory import extract_workspace_memory_items, is_quoted
 from tests.conftest import DEFAULT_TEST_PASSWORD, unique_email
 
 DECISION = "We decided to launch Zephyr on May 1."

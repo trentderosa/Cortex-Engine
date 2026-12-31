@@ -78,7 +78,7 @@ def test_fence_survives_backticks_in_content(tmp_path):
     "name",
     [
         ".env", ".ENV", ".env.local", ".env.production", ".envrc", ".env~", "prod.env", "env.local",
-        "gpt_project.db", "a.db-wal", "a.db-journal", "a.db.bak", "data.sqlite3", "x.sqlite-shm",
+        "cortex.db", "a.db-wal", "a.db-journal", "a.db.bak", "data.sqlite3", "x.sqlite-shm",
         "server.key", "cert.pem", "x.keystore", "id_rsa", "id_ecdsa", "id_ed25519",
         "secrets.toml", "secrets.json", "client_secret.json", "credentials.json",
         ".netrc", ".npmrc", ".pypirc", ".git-credentials",
@@ -166,7 +166,7 @@ def test_read_diff_refuses_tty():
     "diff",
     [
         "diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-A=1\n+A=2\n",
-        "diff --git a/app.py b/app.py\n+x\ndiff --git a/gpt_project.db b/gpt_project.db\nBinary files differ\n",
+        "diff --git a/app.py b/app.py\n+x\ndiff --git a/cortex.db b/cortex.db\nBinary files differ\n",
         "diff --git a/old.txt b/config/.env.local\nrename from old.txt\nrename to config/.env.local\n",
         "--- a/secrets.toml\n+++ b/secrets.toml\n+token=1\n",
         # paths with spaces

@@ -5,11 +5,11 @@ import subprocess
 
 import pytest
 
-from gpt_project.core import local_git as lg
-from gpt_project.core.local_agent import GIT_TOOLS, build_messages, run_agent
-from gpt_project.core.local_git import GitError, find_repo
-from gpt_project.core.local_workspace import Workspace, WorkspaceError
-from gpt_project.core.stop_signal import Stopped, StopSignal
+from cortex_engine.core import local_git as lg
+from cortex_engine.core.local_agent import GIT_TOOLS, build_messages, run_agent
+from cortex_engine.core.local_git import GitError, find_repo
+from cortex_engine.core.local_workspace import Workspace, WorkspaceError
+from cortex_engine.core.stop_signal import Stopped, StopSignal
 from tests.test_local_agent import Script, call, chat, local, owner, project, script  # noqa: F401
 
 pytestmark = pytest.mark.skipif(not shutil.which("git") or os.name == "nt", reason="needs git and a POSIX shell")

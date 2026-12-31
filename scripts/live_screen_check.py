@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 
-from gpt_project import api  # noqa: E402
+from cortex_engine import api  # noqa: E402
 
 # Pages of its own in a second Chromium in the VM, with the rules about addresses off so that it opens them. localhost is another website than 127.0.0.1.
 INSIDE = r"""

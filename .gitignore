@@ -19,6 +19,9 @@ __pycache__/
 *.sqlite
 *.sqlite3
 
+# Notes for all chats, which can be personal
+knowledge/
+
 # OS/editor noise
 .DS_Store
 Thumbs.db

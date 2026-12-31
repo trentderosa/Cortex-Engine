@@ -1,7 +1,7 @@
 """Splitting files into passages with a location, and ranking them."""
 import time
 import pytest
-from gpt_project.core.documents import chunk_document, tokenize, rank
+from cortex_engine.core.documents import chunk_document, tokenize, rank
 
 
 # ── chunk_document: PDF ──────────────────────────────────────────────
