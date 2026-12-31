@@ -69,6 +69,15 @@ def test_run_pause_open_and_delete(panel, monkeypatch):
     assert text(panel, "Status") == "Deleted." and panel.run("byId('routineList').children.length") == 0
 
 
+def test_folders_are_offered_only_in_cortex_code(panel):
+    projects = [{"id": "a", "name": "Calc", "role": "owner", "local_folder": {"path": "/x"}}, {"id": "b", "name": "Closed", "role": "owner", "local_folder": {"path": "/y"}, "sources_only": True}, {"id": "c", "name": "Plain", "role": "owner"}]
+    panel.run(f"(projects = {json.dumps(projects)}, 1)")
+    for mode, shown, offered in (("code", "", ["None", "Calc"]), ("cortex", "none", ["None"])):
+        panel.run(f"(chosenMode = {json.dumps(mode)}, 1)")
+        panel.run("byId('openRoutinesBtn').click()")
+        assert panel.run("[byId('routineProjectField').style.display, byId('routineProject').children.map(o => o.textContent)]") == [shown, offered]
+
+
 def test_a_wrong_schedule_is_explained(panel):
     create(panel, "cron", Cron="every day")
     assert "five parts" in text(panel, "Status") and panel.run("byId('routineName').value") == "Mail"

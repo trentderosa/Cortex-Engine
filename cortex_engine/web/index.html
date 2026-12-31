@@ -3343,7 +3343,7 @@
 
     function openRoutines() {
       const none = new Option("None", "");
-      const own = projects.filter(project => project.local_folder && project.role === "owner");
+      const own = codeMode() ? projects.filter(project => project.local_folder && project.role === "owner" && !project.sources_only) : []; // in Cortex nothing of folders is shown
       routineEl("Project").replaceChildren(none, ...own.map(project => new Option(project.name, project.id)));
       routineEl("ProjectField").style.display = own.length ? "" : "none";
       showRoutineFields();

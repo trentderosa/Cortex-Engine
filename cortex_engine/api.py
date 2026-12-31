@@ -46,6 +46,7 @@ from .core.attachments import (
 )
 from .core.chat_service import MAX_FACT_CHARS, SYSTEM_PROMPT, ChatService
 from .core.config import (
+    DB_PATH,
     ATTACHMENT_LIMITS,
     BRAVE_SEARCH_API_KEY,
     DEFAULT_MODEL,
@@ -1253,8 +1254,8 @@ def _ask_browser_agent(
             _browsed.pop(next(iter(_browsed)))
 
 
-def _connectors(user: dict) -> Connectors:
-    return Connectors(_local_store(), int(user["id"]), connector_hub, lambda: _open_keychain(CONNECTOR_SERVICE))
+def _connectors(user: dict, hub: Hub | None = None) -> Connectors:
+    return Connectors(_local_store(), int(user["id"]), hub or connector_hub, lambda: _open_keychain(CONNECTOR_SERVICE))
 
 
 def _connectors_go_on(conversation_id: str, messages: list[dict]) -> bool:
@@ -2309,7 +2310,7 @@ async def upload_file(
         raise HTTPException(status_code=413, detail="File is too large. Max 10MB.")
 
     try:
-        extracted, total_chars = split_for_storage(_extract_uploaded_content(file, payload))
+        extracted, total_chars = split_for_storage(await run_in_threadpool(_extract_uploaded_content, file, payload))
     except LLMError as exc:
         raise _llm_http_error(exc) from exc
 
@@ -3077,7 +3078,7 @@ async def upload_knowledge(
         workspace = _workspace_access_check(workspace_id, user)
         resolved_workspace_id = workspace_id
     try:
-        extracted, total_chars = split_for_storage(_extract_uploaded_content(file, payload))
+        extracted, total_chars = split_for_storage(await run_in_threadpool(_extract_uploaded_content, file, payload))
     except LLMError as exc:
         raise _llm_http_error(exc) from exc
     file_id = storage.add_user_knowledge_file(
@@ -4069,15 +4070,23 @@ routine_scheduler: routines.Scheduler | None = None
 
 
 def _new_scheduler() -> routines.Scheduler:
-    return routines.Scheduler(_local_store, _run_routine, llm.gate or routines.ModelGate(), lambda: bool(_agent_runs or _browser_runs))
+    return routines.Scheduler(_local_store, _run_routine, llm.gate or routines.ModelGate(), lambda: bool(_agent_runs or _browser_runs), lock_file=DB_PATH.parent / "routines.lock")
+
+
+SOURCES_ONLY_ROUTINE = "This project answers only from its sources, so a routine can't run in it."
 
 
 def _routine_folder(routine: dict, user: dict) -> Workspace | None:
     """The folder of the routine's project, which it may read."""
-    if not routine["workspace_id"] or not _owns_local_project(user, routine["workspace_id"]):
+    if not routine["workspace_id"]:
         return None
-    workspace, path = storage.get_workspace(routine["workspace_id"]), _local_store().get_folder(routine["workspace_id"])
-    return Workspace(path) if workspace and path and not workspace["sources_only"] else None
+    workspace = storage.get_workspace(routine["workspace_id"]) if _owns_local_project(user, routine["workspace_id"]) else None
+    if not workspace:
+        raise routines.RoutineError("Its project can't be used any more.")
+    if workspace["sources_only"]:
+        raise routines.RoutineError(SOURCES_ONLY_ROUTINE)
+    path = _local_store().get_folder(routine["workspace_id"])
+    return Workspace(path) if path else None
 
 
 def _run_routine(routine: dict, signal: StopSignal) -> dict:
@@ -4087,10 +4096,11 @@ def _run_routine(routine: dict, signal: StopSignal) -> dict:
     if not LLM_SETTINGS.local_only or not user:
         return {"status": "failed", "summary": "It can't run here."}
     store = _local_store()
+    hub = Hub(connector_hub.opener)  # of its own, because stopping a run closes its connections, and the user may be using the others
     chat_id = routine["chat_id"] if routine["chat_id"] and storage.get_conversation_record(routine["chat_id"]) else None
     try:
         folder = _routine_folder(routine, user)
-        turn = routines.RoutineTurn(_connectors(user), folder, signal)
+        turn = routines.RoutineTurn(_connectors(user, hub), folder, signal)
         turn.open()
         messages = routines.routine_messages(routine, datetime.now(ZoneInfo("UTC")), MAX_STEPS, turn, store.list_browser_actions(chat_id) if chat_id else [])
         result = None
@@ -4101,8 +4111,12 @@ def _run_routine(routine: dict, signal: StopSignal) -> dict:
         return {"status": "stopped", "summary": ""}
     except LLMError as exc:
         return {"status": "stopped", "summary": ""} if signal.is_set() else {"status": "failed", "summary": exc.user_message}
+    except routines.RoutineError as exc:
+        return {"status": "failed", "summary": str(exc)}
     except WorkspaceError as exc:
         return {"status": "failed", "summary": f"The project's folder can't be used: {exc}"}
+    finally:
+        hub.shutdown()
     if not result or result["stopped"]:
         return {"status": "stopped", "summary": ""}
     with _running_lock:  # the project, the chat or the routine may have been deleted meanwhile
@@ -4161,6 +4175,8 @@ def add_routine(body: SaveRoutine, user: dict = Depends(_routine_user)) -> dict:
         raise HTTPException(status_code=409, detail="A routine needs a name and a text that says what to do.")
     if body.workspace_id and not _owns_local_project(user, body.workspace_id):
         raise HTTPException(status_code=404, detail="Project not found.")
+    if body.workspace_id and storage.get_workspace(body.workspace_id)["sources_only"]:
+        raise HTTPException(status_code=409, detail=SOURCES_ONLY_ROUTINE)
     if len(_local_store().list_routines(int(user["id"]), 0)) >= routines.MAX_ROUTINES:
         raise HTTPException(status_code=409, detail=f"There can be at most {routines.MAX_ROUTINES} routines.")
     try:

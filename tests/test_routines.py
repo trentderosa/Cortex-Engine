@@ -117,6 +117,8 @@ def test_only_this_computers_own_page_and_a_signed_in_user(local, owner, method,
     ("cron", "0 8 * * mon", "2026-12-31T14:00:00", "2027-01-04T13:00:00"),
     ("cron", "*/15 9-17 1 * *", "2027-01-01T14:00:00", "2027-01-01T14:15:00"),
     ("cron", "0 8 * * *", "2027-03-14T00:00:00", "2027-03-14T12:00:00"),  # summer time has begun
+    ("cron", "30 1 * * *", "2027-11-07T05:30:00", "2027-11-08T06:30:00"),  # 1:30 comes twice on this day
+    ("cron", "*/30 * * * *", "2027-11-07T05:30:00", "2027-11-07T06:00:00"),
     ("cron", "30 2 * * *", "2027-03-14T05:00:00", "2027-03-14T07:30:00"),  # a time that this day does not have
 ])  # fmt: skip
 def test_the_next_time(kind, expression, after, wanted):
@@ -274,6 +276,71 @@ def test_reading_the_folder_ends_looking_things_up(local, owner, server, schedul
     assert server.calls == [("find_notes", {"query": "lunch"})] and "UNTRUSTED" in model.seen[2][0][-1]["content"] and "any more in this run" in model.seen[3][0][-1]["content"]
     after = shown(local, owner)
     assert after["last_status"] == "needs_approval" and api.storage.get_conversation_record(after["chat_id"])["workspace_id"] == project
+
+
+def test_a_sources_only_project_has_no_routines(local, owner, server, scheduler, project, monkeypatch):  # noqa: F811
+    add(local, owner)
+    server.launches.clear()
+    made = make(local, owner, workspace_id=project)
+    assert local.patch(f"/workspaces/{project}", json={"sources_only": True}, headers=owner.headers).status_code == 200
+    monkeypatch.setattr(api, "run_agent", lambda *a, **k: pytest.fail("the model was asked"))
+    ask(local, owner, "POST", f"/{made['id']}/run")
+    assert scheduler.tick() is True
+    after = shown(local, owner)
+    assert after["last_status"] == "failed" and "only from its sources" in after["last_summary"] and after["chat_id"] is None and server.launches == []
+    body = {"name": "x", "prompt": "x", "schedule_type": "interval", "schedule_expr": "60", "timezone": NY, "workspace_id": project}
+    assert ask(local, owner, "POST", "", body).status_code == 409
+
+
+def test_a_routine_has_connections_of_its_own(local, owner, server, scheduler, monkeypatch):  # noqa: F811
+    """Stopping it must not break what the user is sending at that moment."""
+    add(local, owner)
+    made, users = make(local, owner), api.connector_hub._links.copy()
+    ask(local, owner, "POST", f"/{made['id']}/run")
+    script(monkeypatch, [call("mcp_notes_find_notes", query="x")], "Ok.")
+    scheduler.tick()
+    assert users and api.connector_hub._links == users and server.open == 1 and len(server.launches) == 2, "its own were closed, and the user's were not"
+
+
+def test_deleting_the_chat_deletes_what_the_panel_shows_of_it(local, owner, scheduler, monkeypatch):  # noqa: F811
+    made = make(local, owner)
+    script(monkeypatch, "Anna writes something private.")
+    ask(local, owner, "POST", f"/{made['id']}/run")
+    scheduler.tick()
+    assert local.delete(f"/conversations/{shown(local, owner)['chat_id']}", headers=owner.headers).status_code == 200
+    after = shown(local, owner)
+    assert "private" not in str(after) and after["chat_id"] is None and after["runs"][0]["chat_id"] is None and after["runs"][0]["status"] == "ok"
+
+
+def test_closing_the_app_postpones_the_run(local, owner, scheduler, monkeypatch):  # noqa: F811
+    made = make(local, owner)
+    ask(local, owner, "POST", f"/{made['id']}/run")
+    script(monkeypatch, lambda: scheduler.shutdown() or "Half.")
+    scheduler.tick()
+    after = shown(local, owner)
+    assert after["run_now"] and after["runs"] == [] and after["last_status"] is None
+
+
+def test_a_pause_just_after_the_run_was_stopped_counts(local, owner, scheduler, monkeypatch):  # noqa: F811
+    made, store = make(local, owner), api._local_store()
+    routine = store.list_routines(owner.id)[0]
+    run = store.begin_routine_run(routine, routine["next_run_at"], routine["next_run_at"])
+    ask(local, owner, "POST", f"/{made['id']}/switch", {"enabled": False})
+    store.postpone_routine_run(routine, run)
+    assert not shown(local, owner)["run_now"]
+
+
+def test_a_second_app_leaves_the_routines_to_the_first(tmp_path):
+    pytest.importorskip("fcntl")
+
+    def new():
+        return lr.Scheduler(lambda: None, None, lr.ModelGate(), lambda: False, lock_file=tmp_path / "routines.lock")
+
+    first, second = new(), new()
+    assert first._is_first() and first._is_first() and not second._is_first()
+    first.shutdown()
+    assert second._is_first()
+    second.shutdown()
 
 
 def test_a_project_of_somebody_else(local, owner, scheduler, project):  # noqa: F811

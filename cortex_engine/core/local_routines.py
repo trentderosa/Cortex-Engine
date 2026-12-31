@@ -15,6 +15,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable, Generator
 from zoneinfo import ZoneInfo
 
@@ -92,10 +93,15 @@ def next_run(kind: str, expression: str, zone: str, after: datetime) -> datetime
     """The next time after this one, in UTC."""
     if kind == "interval":
         return after.astimezone(timezone.utc) + timedelta(minutes=int(expression))
-    found = _cron(expression, zone_of(zone)).get_next_fire_time(None, after.astimezone(timezone.utc) + timedelta(microseconds=1))
-    if not found:
-        raise RoutineError("This schedule has no next time.")
-    return found.astimezone(timezone.utc)
+    trigger, found = _cron(expression, zone_of(zone)), after.astimezone(timezone.utc)
+    while True:
+        found = trigger.get_next_fire_time(None, found + timedelta(microseconds=1))
+        if not found:
+            raise RoutineError("This schedule has no next time.")
+        found = found.astimezone(timezone.utc)
+        # When summer time ends, an hour comes twice. "Daily at 1:30" means once, and "every 15 minutes" means both.
+        if "*" in expression.split()[1] or not found.astimezone(zone_of(zone)).fold:
+            return found
 
 
 def check_schedule(kind: str, expression: str, zone: str, now: datetime) -> str:
@@ -219,8 +225,10 @@ def routine_messages(routine: dict, now: datetime, steps: int, turn: RoutineTurn
 class Scheduler:
     """Runs what is due, one routine at a time."""
 
-    def __init__(self, store: Callable, run: Callable[[dict, StopSignal], dict], gate: ModelGate, busy: Callable[[], bool], now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
-        """run(routine, signal): one run, {status, summary, chat_id}, or {status: "stopped"}. busy: whether the user has a turn going on, also between two uses of the model."""
+    def __init__(self, store: Callable, run: Callable[[dict, StopSignal], dict], gate: ModelGate, busy: Callable[[], bool], now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), lock_file: Path | None = None):
+        """run(routine, signal): one run, {status, summary, chat_id}, or {status: "stopped"}. busy: whether the user has a turn going on, also between two uses of the model.
+        lock_file: held for as long as it works, so that a second Cortex Engine on this Mac leaves the routines to the first."""
+        self.lock_file, self._held = lock_file, None
         self.store, self.run, self.gate, self.busy, self.now = store, run, gate, busy, now
         self._lock = threading.Lock()
         self._current: tuple[int, StopSignal] | None = None
@@ -228,8 +236,24 @@ class Scheduler:
         self._awake, self._over = threading.Event(), False
         self._thread: threading.Thread | None = None
 
+    def _is_first(self) -> bool:
+        if self._held or not self.lock_file:
+            return True
+        try:
+            import fcntl
+        except ImportError:  # Windows
+            return True
+        self.lock_file.parent.mkdir(parents=True, exist_ok=True)
+        held = open(self.lock_file, "a")
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            held.close()
+            return False
+        self._held = held
+        return True
+
     def start(self) -> None:
-        self.store().end_interrupted_runs(stamp(self.now()))
         self._thread = threading.Thread(target=self._loop, daemon=True, name="routines")
         self._thread.start()
 
@@ -239,6 +263,9 @@ class Scheduler:
         self.cancel()
         if self._thread:
             self._thread.join(10)
+        if self._held:
+            self._held.close()
+            self._held = None
 
     def wake(self) -> None:
         self._awake.set()
@@ -258,9 +285,13 @@ class Scheduler:
         signal.stop()
 
     def _loop(self) -> None:
+        ready = False
         while not self._over:
             try:
-                again = self.tick()
+                if not ready and self._is_first():
+                    self.store().end_interrupted_runs(stamp(self.now()))
+                    ready = True
+                again = ready and self.tick()
             except Exception as exc:
                 logger.error("routine_scheduler_failure type=%s", type(exc).__name__)
                 again = False
@@ -304,8 +335,8 @@ class Scheduler:
                 cancelled = signal in self._cancelled
                 self._cancelled.discard(signal)
             aside = self.gate.end(signal)
-        if result["status"] == "stopped" and aside and not cancelled:
-            store.postpone_routine_run(routine["id"], run_id)
+        if result["status"] == "stopped" and (self._over or (aside and not cancelled)):  # so far it has only read, so it can simply start again, also after the app was closed
+            store.postpone_routine_run(routine, run_id)
             return False
         if result["status"] == "stopped":
             result = {**result, "summary": "Stopped." if cancelled else f"Stopped, because it took longer than {MAX_RUN_SECONDS / 60:.0f} minutes.", "status": "stopped" if cancelled else "failed"}

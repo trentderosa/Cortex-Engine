@@ -1278,8 +1278,9 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 - **`core/local_routines.py`**, Local Cortex only: `next_run`/`check_schedule` (cron through APScheduler's `CronTrigger`, with weekdays translated, because APScheduler counts from Monday = 0 and cron from Sunday = 0; minutes; at least 5 minutes between two runs; days of the month together with weekdays are refused), `ModelGate`, `RoutineTurn` (a `ConnectorTurn` that can also read the project's folder), `Scheduler`.
 - **Tables** `local_routines` and `routine_runs` (the last 50 runs of each). `run_now` means due whatever the schedule says. Taking a run is one conditional UPDATE, so two processes never run the same.
-- **The scheduler** is started by `startup_routines` only with `LOCAL_ONLY=true` and `RUN_ROUTINES=true`, which only `run_api.py` sets. It looks every 5 seconds. Missed times run once. A run may take 15 minutes.
+- **The scheduler** is started by `startup_routines` only with `LOCAL_ONLY=true` and `RUN_ROUTINES=true`, which only `run_api.py` sets. It looks every 5 seconds. Missed times run once. A run may take 15 minutes. It holds `routines.lock` next to the database, so a second app on this Mac leaves the routines to the first. Closing the app postpones a run. Each run has a `Hub` of its own, because stopping it closes its connections.
 - **`ModelGate`**: `LLMWrapper` holds it for every use of the model by the user, also between the pieces of a stream. A routine begins only 15 s after the last use and never during an agent turn. If the user needs the model meanwhile, the run is stopped, not saved, and starts again later. That is safe because it has only read. `LLMWrapper.for_routines()` is the same model without the gate.
+- **Sources-Only projects** have no routines: adding one is refused, and an older one fails without asking the model or a connector. Deleting a chat also deletes what the panel shows of it.
 - **Results**: `ok`, `needs_approval` (a card waits in its chat), `failed`, `stopped`. Only `ok` and `needs_approval` write into the chat. The chat keeps the prompt and the answer of each run, but the model is not told earlier runs.
 - **Routes** `/api/local/routines` (list, add, `/{id}/switch`, `/{id}/run`, delete), 403 on hosted. **Page**: the Routines button next to Connectors.
 
@@ -1303,7 +1304,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
-- **2026-12-31 (bh)**: Routines in Local Cortex: scheduled questions for the local model that only read, wait for the user and leave everything else on a card. Suite **4,588 passed**, on SQLite and on Postgres 16. See section 0.49.
+- **2026-12-31 (bh)**: Routines in Local Cortex: scheduled questions for the local model that only read, wait for the user and leave everything else on a card. Suite **4,597 passed**, on SQLite and on Postgres 16. See section 0.49.
 - **2026-12-31 (bg)**: Connectors in Local Cortex: an MCP client, built-in Google Workspace and GitHub servers, a panel, and cards for everything that is not marked as read-only. Suite **4,500 passed**, on SQLite and on Postgres 16. See section 0.48.
 - **2026-12-31 (bf)**: After the live test of (be): CNBC behind Yahoo, which refuses Render, and source links also where OpenAI's live feeds give none. Suite **4,324 passed**, on SQLite and on Postgres 16. See section 0.47.
 - **2026-12-30 (be)**: Hosted web search through OpenAI's web_search tool, follow-ups with their topic in the old search, and stock quotes that work again. Suite **4,313 passed**, on SQLite and on Postgres 16. See section 0.47.

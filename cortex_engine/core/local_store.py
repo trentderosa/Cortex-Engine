@@ -413,11 +413,11 @@ class LocalStore:
                 return None
             return conn.execute("INSERT INTO routine_runs (routine_id, started_at, status) VALUES (?, ?, 'running') RETURNING id", (routine["id"], now)).fetchall()[0]["id"]
 
-    def postpone_routine_run(self, number: int, run_id: int) -> None:
-        """As if it had not begun: it is due again."""
+    def postpone_routine_run(self, routine: dict, run_id: int) -> None:
+        """As if it had not begun: it is due again, unless it was paused meanwhile."""
         with self.db.connect() as conn:
             conn.execute("DELETE FROM routine_runs WHERE id = ?", (run_id,))
-            conn.execute("UPDATE local_routines SET run_now = 1 WHERE id = ?", (number,))
+            conn.execute("UPDATE local_routines SET run_now = 1 WHERE id = ? AND enabled = ?", (routine["id"], int(routine["enabled"])))
 
     def finish_routine_run(self, number: int, run_id: int, status: str, summary: str, chat_id: str | None, now: str, keep: int = 50) -> None:
         with self.db.connect() as conn:
@@ -693,6 +693,9 @@ class LocalStore:
             conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE conversation_id = ?)", (conversation_id,))
             for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps", "local_runs", "local_browser_actions", "local_plans"):
                 conn.execute(f"DELETE FROM {table} WHERE conversation_id = ?", (conversation_id,))
+            # The routine stays, but not what it wrote into this chat.
+            conn.execute("UPDATE routine_runs SET summary = '', chat_id = NULL WHERE chat_id = ?", (conversation_id,))
+            conn.execute("UPDATE local_routines SET last_summary = '', chat_id = NULL WHERE chat_id = ?", (conversation_id,))
 
     @staticmethod
     def forget_workspace(conn, workspace_id: str) -> None:
