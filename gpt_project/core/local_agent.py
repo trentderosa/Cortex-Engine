@@ -888,7 +888,7 @@ def run_agent(
     most_commands += len(commands)
     known_tools = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools} if only is not None or browser and tools is not BROWSER_TOOLS else None
     bench = Bench(workspace, work, runner, git, github, pilot, merger, browser, most_commands, known_tools, finish, files)
-    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (1400 if browser else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
+    budget = context - max_output - (2000 if runner else 1500) - (400 if git else 0) - (2600 if github else 0) - (1700 if browser else 0) - (thinking_tokens(context) if effort not in (None, "off") else 0)  # the tool descriptions are part of the prompt too
     if workspace:
         workspace.read_chars = min(MAX_READ_CHARS, max(workspace.read_chars, budget))  # about a third of the prompt
     progress, revision, seen, known, reminded = _Progress(), 0, {}, 0, False
@@ -981,6 +981,8 @@ def run_agent(
                     signal.check()
                     if browser and browser.handoff:
                         stop = "user"
+                        if getattr(browser, "final", False):
+                            step["waits"] = True  # for the page's button to go on
                     if step["ok"] and name in _CHANGE_THE_MERGE:
                         failed = {key for key in failed if not key.startswith('["gh_merge_pr"')}
                     progress.note(name, step, _target(name, raw))
@@ -996,7 +998,7 @@ def run_agent(
                             stop = "stall"
                     if not step["ok"]:
                         key = json.dumps([name, raw], sort_keys=True, default=str)
-                        if key in failed:
+                        if key in failed and stop != "user":
                             stop = "repeat"
                         failed.add(key)
                     elif name in _LOCAL_READS | _GITHUB_READS and isinstance(raw, dict):
@@ -1019,7 +1021,7 @@ def run_agent(
             elif stop == "git":
                 messages.append({"role": "user", "content": _WAIT_GIT})
             elif stop == "user":
-                if not browser.found:  # nothing to tell yet, so the model is not needed to say this
+                if not browser.found or getattr(browser, "final", False):  # nothing to tell yet, so the model is not needed to say this
                     content = browser.handoff
                     break
                 messages.append({"role": "user", "content": _WAIT_USER.format(text=browser.handoff)})

@@ -88,7 +88,7 @@ from .core.search_tool import (
 )
 from .core.mac_control import BY_CARD as MAC_BY_CARD
 from .core.mac_control import OFF as MAC_OFF
-from .core.mac_control import Busy, MacControl, MacTurn, do_approved, mac_messages
+from .core.mac_control import MAC_STEPS, Busy, MacControl, MacTurn, do_approved, mac_messages
 from .core.speech import FORMATS, MAX_BYTES, MAX_SECONDS, BadAudio, Dictation, SpeechError, TooLong
 from .core.sources_only import (
     MAX_INSTRUCTIONS_CHARS,
@@ -1181,14 +1181,20 @@ def _open_mac(chat_request: ChatRequest, request: Request, user: dict | None, wo
 def _ask_mac_agent(
     mac: MacTurn, conversation_id: str, history: list[dict], question: str, model: str, signal: StopSignal, effort: str | None, chat_request: ChatRequest
 ) -> Generator[tuple[str, object], None, None]:
-    messages = mac_messages(question, chat_service._trim_history(history), _users_now(chat_request), MAX_STEPS, _local_store().list_browser_actions(conversation_id))
+    messages = mac_messages(question, chat_service._trim_history(history), _users_now(chat_request), MAC_STEPS, _local_store().list_browser_actions(conversation_id), _last_steps(conversation_id))
     try:
         with mac_control.work(signal):
-            yield from run_agent(llm, None, messages, model, signal=signal, effort=effort, browser=mac)
+            yield from run_agent(llm, None, messages, model, signal=signal, effort=effort, browser=mac, limits=(MAC_STEPS, 0))
     except Busy as exc:
         raise LLMError(str(exc)) from exc
     finally:
         signal.stop()
+
+
+def _last_steps(conversation_id: str) -> list[dict]:
+    """What the latest answer did, if it had steps. The chat itself has only its text."""
+    answers = [m["id"] for m in storage.get_cited_messages(conversation_id) if m["role"] == "assistant"]
+    return _local_store().get_steps(conversation_id).get(answers[-1], []) if answers else []
 
 
 def _users_now(chat_request: ChatRequest) -> datetime:

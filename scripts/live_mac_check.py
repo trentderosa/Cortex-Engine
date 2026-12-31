@@ -87,7 +87,8 @@ if not problem:
         check("a picture has the display's points", len(native.picture()) == 4 * width * height)
         check("the picture's file is gone", set(Path(tempfile.gettempdir()).glob("cortex-*")) <= before)
 
-if asked.look and not problem:
+can_look = not problem or "Screen Recording" not in problem
+if asked.look and can_look:
     from gpt_project.core.config import OLLAMA_DEFAULT_MODEL, LLMSettings  # noqa: E402
     from gpt_project.core.llm_wrapper import OllamaBackend  # noqa: E402
 
@@ -105,7 +106,7 @@ if asked.look and not problem:
         except Exception as exc:
             check(f"mac_look {number + 1}", False, f"{type(exc).__name__}: {exc}")
         backend._stream = stream
-if asked.open and not problem:
+if asked.open and can_look:
     turn = MacTurn(control)
     began = time.monotonic()
     text, summary = turn.mac_open_app(asked.open)
