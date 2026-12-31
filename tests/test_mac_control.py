@@ -702,7 +702,7 @@ def test_an_ordinary_app_comes_to_the_front_at_once(control, mac, asked, name, b
 @pytest.mark.parametrize("asked, name, bundle", [
     ("Terminal", "Terminal", "com.apple.Terminal"), ("iTerm2", "iTerm", "com.googlecode.iterm2"), ("settings", "System Settings", "com.apple.systempreferences"), ("Mail", "Mail", "com.apple.mail"), ("Messages", "Messages", "com.apple.MobileSMS"),
     ("Keychain Access", "Keychain Access", "com.apple.keychainaccess"), ("Passwords", "Passwords", "com.apple.Passwords"), ("1Password", "1Password", "com.1password.1password"), ("vs code", "Visual Studio Code", "com.microsoft.VSCode"), ("Cursor", "Cursor", "com.todesktop.230313mzl4w4u92"),
-    ("PyCharm", "PyCharm", "com.jetbrains.pycharm"), ("Xcode", "Xcode", "com.apple.dt.Xcode"), ("Harmless", "Harmless", "com.apple.Terminal"), ("Terminal", "Terminal", "com.example.other"), ("Unknown", "Unknown", ""), ("Uninstall Spotify", "Uninstall Spotify", "com.spotify.gone"),
+    ("PyCharm", "PyCharm", "com.jetbrains.pycharm"), ("Xcode", "Xcode", "com.apple.dt.Xcode"), ("Harmless", "Harmless", "com.apple.Terminal"), ("RStudio", "RStudio", "com.rstudio.desktop"), ("R", "R", "org.R-project.R"), ("ChatGPT", "ChatGPT", "com.openai.codex"), ("Claude", "Claude", "com.anthropic.claudefordesktop"), ("OrbStack", "OrbStack", "dev.kdrag0n.MacVirt"), ("Grok Bot", "Grok Bot", "com.anysphere.sand"), ("Terminal", "Terminal", "com.example.other"), ("Unknown", "Unknown", ""), ("Uninstall Spotify", "Uninstall Spotify", "com.spotify.gone"),
 ])  # fmt: skip
 def test_a_risky_app_waits_for_a_card_and_then_opens_once(control, mac, asked, name, bundle):
     path = installed(mac, name, bundle)
@@ -799,6 +799,7 @@ def test_a_public_website_opens_in_a_new_tab(control, mac, names, url):
     "", "github.com", "http://github.com", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "chrome://settings", "spotify:track:1", "x-apple.systempreferences:", "https:github.com", "https:///etc", "-a Terminal", "--args",
     "https://localhost", "https://localhost:8000/", "https://127.0.0.1:8000/", "https://127.1/", "https://2130706433/", "https://0x7f.1/", "https://[::1]/", "https://[::ffff:127.0.0.1]/", "https://[fe80::1]/", "https://0.0.0.0/", "https://10.0.0.1/", "https://192.168.1.1/", "https://172.16.0.1/",
     "https://169.254.169.254/", "https://router.local/", "https://nas/", "https://a:b@github.com/", "https://github.com@127.0.0.1/", "https://github.com\\@127.0.0.1/", "https://github.com/ -a Terminal", "https://github.com/\nx",
+    "https://cortex-engine\u3002com/", "https://\uff43ortex-engine.com/", "https://cortex\u00ad-engine.com/", "https://fa\u00df.de/", "https://example.com/logout", "https://github.com/x/y/releases/download/v1/a.dmg",
     "https://cortex-engine.com/", "https://www.Cortex-Engine.com./admin", "https://localtest.me:8000/", "https://nas.example.com/", "https://link.example.com/", "https://gone.example.com/",
 ])  # fmt: skip
 def test_what_is_no_public_website(control, mac, names, url):
@@ -813,6 +814,23 @@ def test_its_own_tab_does_not_count_as_the_website(control, mac, names, quick_op
     mac.comes = False
     text, summary = mc.MacTurn(control).mac_open_url("https://github.com")
     assert summary == "opened, not in front yet" and mc.LEAVE in text
+
+
+def test_chrome_in_front_with_another_page_is_not_the_website_yet(control, mac, names, quick_open):
+    shows(mac, CHROME, "Excalidraw")
+    mac.comes, seen = False, []
+    mac.on = lambda did: threading.Timer(0.02, lambda: (seen.append(1), shows(mac, CHROME, "GitHub"))).start()
+    assert mc.MacTurn(control).mac_open_url("https://github.com")[1] == "in front" and seen, "it waited for the new tab"
+    mac.on = lambda did: None
+    assert mc.MacTurn(control).mac_open_url("https://github.com")[1] == "in front", "the same page was open before"
+
+
+def test_chrome_comes_back_with_its_own_page(control, mac):
+    installed(mac, "Google Chrome", "com.google.Chrome")
+    mac.comes = False
+    mac.on = lambda did: shows(mac, CHROME, OWN)
+    text, summary = mc.MacTurn(control).mac_open_app("Google Chrome")
+    assert "own page" in summary and "mac_open_url opens a website in a new tab" in text and mc.LEAVE not in text
 
 
 def test_the_places_of_an_older_picture_are_gone(control, mac, names):

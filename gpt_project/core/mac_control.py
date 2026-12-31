@@ -46,6 +46,9 @@ SECURE = "A password field is active on this Mac, so no picture of the screen is
 _ASKS = {
     "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "co.zeit.hyper",  # commands
     "com.microsoft.vscode", "com.todesktop.230313mzl4w4u92", "com.apple.dt.xcode", "com.microsoft.vscodeinsiders", "com.vscodium", "dev.zed.zed", "com.exafunction.windsurf", "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts", "com.sublimetext.3", "com.sublimetext.4", "com.panic.nova", "com.google.android.studio",  # these can run commands too
+    "com.rstudio.desktop", "org.r-project.r", "dev.kdrag0n.macvirt", "com.docker.docker", "texmaker", "com.github.githubclient",
+    "com.openai.codex", "com.anthropic.claudefordesktop", "com.anthropic.aibo.macos", "com.anthropic.claude-code-url-handler", "com.nousresearch.hermes-bundled", "com.anysphere.sand",  # agents that can run commands
+    "com.okta.mobile",
     "com.apple.systempreferences", "com.apple.activitymonitor", "com.apple.diskutility", "com.apple.migrateassistant", "com.apple.installer",
     "com.apple.mail", "com.apple.mobilesms", "com.microsoft.outlook", "com.readdle.smartemail-mac", "com.tinyspeck.slackmacgap", "com.hnc.discord", "net.whatsapp.whatsapp", "ru.keepcoder.telegram", "org.telegram.desktop",
     "org.whispersystems.signal-desktop", "com.microsoft.teams2", "com.microsoft.teams", "com.apple.facetime", "com.apple.notificationcenterui",  # these send something to other people
@@ -390,16 +393,26 @@ class MacTurn:
         url = check_public_url(url)
         if why := self._try(lambda: _password_open(self.native)):
             raise WorkspaceError(f"{why} Nothing was opened. Only the user can go on there.")
-        chrome = lambda focus: focus.app is not None and focus.app.bundle.lower() == "com.google.chrome" and not _own_in_front(self.native, focus)  # noqa: E731
-        return self._open(lambda: self.native.open_url(url), chrome, "Google Chrome, with this address in a new tab,")
+        before = self._try(lambda: _front_title(self.native))
 
-    def _open(self, go: Callable[[], None], fits: Callable[[Element], bool], what: str) -> tuple[str, str]:
+        def chrome(focus: Element) -> bool:
+            return focus.app is not None and focus.app.bundle.lower() == "com.google.chrome" and not _own_in_front(self.native, focus)
+
+        def new_tab(focus: Element) -> bool:  # Chrome can be in front already, with another page
+            return chrome(focus) and _front_title(self.native, focus) != before
+
+        return self._open(lambda: self.native.open_url(url), new_tab, "Google Chrome, with this address in a new tab,", chrome)
+
+    def _open(self, go: Callable[[], None], fits: Callable[[Element], bool], what: str, late: Callable[[Element], bool] | None = None) -> tuple[str, str]:
         self.control.check(self.stop, self.start)
         self._size, self._items, self._seen, self._typed = (0, 0), [], [], ""  # the places of the latest picture are not there any more
         self._try(go)
         there, front = self._try(lambda: _wait_for(self.native, self.stop, fits))
+        there = there or late is not None and self._try(lambda: late(self.native.focus()))  # the same page can have been open before
         self.control.check(self.stop, self.start)
         self._front = front.pid if front else None
+        if there and self._try(lambda: _own_in_front(self.native)):
+            return f"{what} is in front now, but it shows Cortex Engine's own page, which only the user may use. Don't call mac_open_app for it again: mac_open_url opens a website in a new tab there.", "in front, with Cortex Engine's own page"
         if there:
             return f"{what} is in front now. Call mac_look to see it.{self._own_note()}", "in front"
         return f"{what} was opened, but is not in front yet. In front is {_line(front.name, 60) if front else 'an unknown app'}. It may still be starting: call mac_look, and don't say that it is open before you see it.{self._own_note()}", "opened, not in front yet"
@@ -548,7 +561,9 @@ def check_public_url(url: str) -> str:
     if not re.match(r"https://", url, re.IGNORECASE):
         raise WorkspaceError("mac_open_url: only the full address of a public website that begins with https:// can be opened.")
     try:
-        rules.check_url(url)
+        rules.check_link(url)  # also without what acts when it is only opened, such as /logout or a download
+        if not (urlsplit(url).hostname or "").isascii():  # Chrome can read such a name as another one than the checks here do
+            raise WorkspaceError("mac_open_url: write the website's name with plain letters only (a-z, digits, dots and hyphens).")
         host = (urlsplit(url).hostname or "").rstrip(".").lower()
         if host == "cortex-engine.com" or host.endswith(".cortex-engine.com"):
             raise WorkspaceError("This is Cortex Engine's own website, which only the user may use.")
@@ -569,9 +584,12 @@ def _password_open(native: MacNative) -> str:
 
 
 def _own_in_front(native: MacNative, focus: Element | None = None) -> bool:
+    return bool(OWN_WINDOW.search(_front_title(native, focus)))
+
+
+def _front_title(native: MacNative, focus: Element | None = None) -> str:
     focus = focus or native.focus()
-    title = focus.window or next((w.title for w in native.windows() if w.layer == 0 and w.title and focus.app and w.app.pid == focus.app.pid), "")
-    return bool(OWN_WINDOW.search(title))
+    return focus.window or next((w.title for w in native.windows() if w.layer == 0 and w.title and focus.app and w.app.pid == focus.app.pid), "")
 
 
 def _same_app(now: App | None, app: App) -> bool:

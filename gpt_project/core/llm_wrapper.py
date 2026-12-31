@@ -475,11 +475,11 @@ class OllamaBackend:
             payload = self._payload([{"role": "system", "content": prompt}, {"role": "user", "content": question, "images": [picture]}], 0, min(_SCREEN_TOKENS, num_ctx // 2), model, stream=True)
             payload["format"], payload["options"]["num_ctx"] = _SCREEN_ANSWER, num_ctx
             text = "".join(str((obj.get("message") or {}).get("content") or "") for obj in self._stream(payload, model, stop))
-            text = re.sub(r"<think>.*?(?:</think>|\Z)", "", text, flags=re.DOTALL)
-            if found := read_screen(text):
+            said = re.sub(r"<think>.*?(?:</think>|\Z)", "", text, flags=re.DOTALL)
+            if found := read_screen(said) or read_screen(text):  # the screen itself can show such a mark
                 return found
             stop.check()
-            parts.append(save_screen(text))
+            parts.append(save_screen(said))
             logger.warning("The answer about a picture of the screen could not be read (%d characters).", len(text))
         return max(reversed(parts), key=lambda part: (len(part["items"]), len(part["answer"])))  # the best of what is left, instead of nothing
 

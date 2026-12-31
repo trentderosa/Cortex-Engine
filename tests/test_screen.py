@@ -761,6 +761,11 @@ def test_an_answer_that_is_not_only_json_is_read_at_once(answer):
     assert made.look("UElD", "What?", "m", StopSignal(), 65536) == SEES and len(made.sent) == 1
 
 
+def test_a_screen_that_shows_a_mark_for_thinking():
+    made = backend(['{"answer": "The file has <think> in it", "items": [{"label": "Save", "x": 1, "y": 2}]}'])
+    assert made.look("UElD", "What?", "m", StopSignal(), 65536) == {"answer": "The file has <think> in it", "items": [{"label": "Save", "x": 1, "y": 2}]} and len(made.sent) == 1
+
+
 def answers(*texts):
     made, left = backend([""]), list(texts)
     made.asked = []
