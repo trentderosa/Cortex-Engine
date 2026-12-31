@@ -1,0 +1,92 @@
+"""The Routines panel on the page (see test_page_history.py)."""
+import json
+
+import pytest
+
+from cortex_engine import api
+from cortex_engine.core import local_routines as lr
+from tests.test_page_history import open_page, page, pytestmark, server  # noqa: F401
+from tests.test_local_agent import script
+
+
+@pytest.fixture
+def local_only():
+    return True
+
+
+@pytest.fixture
+def panel(page, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(api.llm, "gate", lr.ModelGate(quiet=0))
+    monkeypatch.setattr(api, "routine_scheduler", api._new_scheduler())
+    page.run("(byId('routinesPane').showModal = function () { this.open = true; }, byId('routinesPane').close = function () { this.open = false; }, 1)")
+    page.run("byId('openRoutinesBtn').click()")
+    return page
+
+
+def text(page, name):  # noqa: F811
+    return page.run(f"byId('routine{name}').textContent")
+
+
+def press(page, label):  # noqa: F811
+    page.run(f"byId('routineList').children[0].querySelectorAll('*').filter(e => e.tag === 'button' && e.textContent === {json.dumps(label)})[0].click()")
+
+
+def create(page, when, **fields):  # noqa: F811
+    for name, value in {"Name": "Mail", "Prompt": "Any news?", "When": when, **fields}.items():
+        page.run(f"(byId('routine{name}').value = {json.dumps(value)}, 1)")
+    page.run("byId('routineWhen').fire('change')")
+    page.run("byId('routineForm').fire('submit')")
+
+
+@pytest.mark.parametrize("when, fields, saved, told", [
+    ("daily", {"Time": "07:05"}, ("cron", "5 7 * * *"), "Daily at 07:05"), ("weekly", {"Time": "18:30", "Day": "fri"}, ("cron", "30 18 * * fri"), "Every Friday at 18:30"),
+    ("interval", {"Minutes": "45"}, ("interval", "45"), "Every 45 minutes"), ("cron", {"Cron": "0 8 1 * *"}, ("cron", "0 8 1 * *"), "Cron: 0 8 1 * *"),
+])  # fmt: skip
+def test_creating_one(panel, when, fields, saved, told):
+    assert panel.run("byId('openRoutinesBtn').style.display") == "" and text(panel, "Status") == "No routines yet."
+    create(panel, when, **fields)
+    assert text(panel, "Status") == "Created." and told in text(panel, "List") and "next:" in text(panel, "List")
+    with api.storage.db.connect() as conn:
+        row = conn.execute("SELECT schedule_type, schedule_expr FROM local_routines ORDER BY id DESC LIMIT 1").fetchone()
+    assert (row["schedule_type"], row["schedule_expr"]) == saved
+
+
+def test_run_pause_open_and_delete(panel, monkeypatch):
+    create(panel, "interval", Minutes="60")
+    press(panel, "Pause")
+    assert "paused" in text(panel, "List")
+    press(panel, "Resume")
+    press(panel, "Run now")
+    assert "starts when the model is free" in text(panel, "List")
+    script(monkeypatch, "All quiet.")
+    assert api.routine_scheduler.tick() is True
+    panel.run("showRoutines()")
+    assert "Last run: Done" in text(panel, "List") and "All quiet." in text(panel, "List")
+    press(panel, "Open chat")
+    assert panel.run("byId('routinesPane').open") is False and "All quiet." in panel.run("chatEl.textContent")
+    panel.run("byId('openRoutinesBtn').click()")
+    press(panel, "Delete")
+    assert text(panel, "Status") == "Deleted." and panel.run("byId('routineList').children.length") == 0
+
+
+def test_folders_are_offered_only_in_cortex_code(panel):
+    projects = [{"id": "a", "name": "Calc", "role": "owner", "local_folder": {"path": "/x"}}, {"id": "b", "name": "Closed", "role": "owner", "local_folder": {"path": "/y"}, "sources_only": True}, {"id": "c", "name": "Plain", "role": "owner"}]
+    panel.run(f"(projects = {json.dumps(projects)}, 1)")
+    for mode, shown, offered in (("code", "", ["None", "Calc"]), ("cortex", "none", ["None"])):
+        panel.run(f"(chosenMode = {json.dumps(mode)}, 1)")
+        panel.run("byId('openRoutinesBtn').click()")
+        assert panel.run("[byId('routineProjectField').style.display, byId('routineProject').children.map(o => o.textContent)]") == [shown, offered]
+
+
+def test_a_wrong_schedule_is_explained(panel):
+    create(panel, "cron", Cron="every day")
+    assert "five parts" in text(panel, "Status") and panel.run("byId('routineName').value") == "Mail"
+
+
+class TestHosted:
+    @pytest.fixture
+    def local_only(self):
+        return False
+
+    def test_the_hosted_page_shows_nothing_of_it(self, page):  # noqa: F811
+        assert page.run("byId('openRoutinesBtn').style.display") == "none"

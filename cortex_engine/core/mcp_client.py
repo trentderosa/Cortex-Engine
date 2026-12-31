@@ -201,8 +201,9 @@ class Hub:
         """Hold _lock."""
         if self._loop is None:
             self._loop = asyncio.new_event_loop()
-            threading.Thread(target=self._loop.run_forever, daemon=True, name="connectors").start()
-            self._tidying = asyncio.run_coroutine_threadsafe(self._tidy(), self._loop)
+            self._thread = threading.Thread(target=self._loop.run_forever, daemon=True, name="connectors")
+            self._thread.start()
+            asyncio.run_coroutine_threadsafe(self._tidy(), self._loop)
         return self._loop
 
     async def _tidy(self) -> None:
@@ -249,9 +250,9 @@ class Hub:
             link.task.cancel()  # it still waits for a server that doesn't answer
 
     def shutdown(self) -> None:
-        """Ends the servers' processes with the app."""
+        """Ends the servers' processes, and leaves nothing behind. It can be used again afterwards."""
         with self._lock:
-            loop = self._loop
+            loop, thread = self._loop, self._thread if self._loop else None
             for link in self._links.values():
                 self._end(link)
             links, self._ending, self._links, self._loop = self._ending, [], {}, None
@@ -260,8 +261,22 @@ class Hub:
         until = time.monotonic() + 8  # a process that ignores the end of its input is stopped after 2 seconds, and killed after 2 more
         while any(not link.over for link in links) and time.monotonic() < until:
             time.sleep(0.02)
-        self._tidying.cancel()
-        loop.call_soon_threadsafe(lambda: loop.call_soon(loop.stop))  # after the cancelled task has ended
+
+        async def end_tasks() -> None:
+            rest = asyncio.all_tasks() - {asyncio.current_task()}
+            for task in rest:
+                task.cancel()
+            if rest:
+                await asyncio.wait(rest, timeout=2)
+
+        try:
+            asyncio.run_coroutine_threadsafe(end_tasks(), loop).result(5)
+        except FutureTimeout:
+            logger.warning("connectors_did_not_end")
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        if not thread.is_alive():
+            loop.close()
 
     def _wait(self, number: int, link: _Link, ask: Callable, seconds: float, stop: StopSignal) -> object:
         async def limited():

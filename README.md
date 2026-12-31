@@ -38,7 +38,7 @@ flowchart TB
 ```
 
 - **Local.** Answers are made on the machine, and the app sends prompts, documents and memory to no other service. What does leave is what you have the agent do elsewhere: text it types into a website, or commits it pushes. There is no fallback to a hosted model or to web search: if Ollama is down, you get an error. Cloud models served through Ollama are refused too.
-- **Hosted.** Every route for folders, sandboxes, the desktop, the Vault, voice, Mac Control and Connectors answers `403`. Their system packages are in a separate lock file (`requirements-local.txt`) that Render and Docker never install.
+- **Hosted.** Every route for folders, sandboxes, the desktop, the Vault, voice, Mac Control, Connectors and Routines answers `403`. Their system packages are in a separate lock file (`requirements-local.txt`) that Render and Docker never install.
 - **Locally, too, those routes are strict.** They check that a request comes from this computer and from the app's own page, so another website open in your browser can't reach them.
 
 ## What it does
@@ -52,6 +52,7 @@ flowchart TB
 | **Linux Desktop** | A VM with Chromium that you watch and control on the page. The agent reads the page's text there. For what the text can't show, it looks at a picture of the VM's screen and uses the VM's mouse and keyboard. |
 | **Mac Control** | The agent uses real Mac apps. It finds buttons through macOS Accessibility first and looks at a picture only if it has to. A pink pointer shows each click before it happens. |
 | **Connectors** | The agent looks things up in Gmail, Google Calendar, Google Drive and GitHub, or in any other [MCP](https://modelcontextprotocol.io) server that you add. Reading happens at once. Sending, creating and deleting wait on a card that shows every detail. |
+| **Routines** | Questions that Cortex answers by itself daily, weekly, every few minutes or on a cron schedule, each in its own chat, for example "Which unread emails need an answer?". A routine only reads. What would send or change something waits on a card. It runs while the app is running and steps aside when you use the model. |
 | **Dictate and Live Voice** | Speech to text with Whisper on the CPU, spoken answers with macOS's own `say`. Live Voice listens in the app, so it works while another app is in front. |
 
 ## Trust boundaries and limitations
@@ -101,7 +102,7 @@ Run the tests. They use a scripted model and a temporary database, and need neit
 
 ## Tests and CI
 
-GitHub Actions runs the whole suite twice on every pull request, once on SQLite and once on Postgres 16. Both have to pass before a merge. As of December 31, 2026, there are **4,500 tests**. On a Mac all of them pass on both databases. In CI, which runs on Linux, **4,484 pass** and 16 are skipped, because they need a Mac's file system or the optional local packages.
+GitHub Actions runs the whole suite twice on every pull request, once on SQLite and once on Postgres 16. Both have to pass before a merge. As of December 31, 2026, there are **4,599 tests**. On a Mac all of them pass on both databases. In CI, which runs on Linux, **4,583 pass** and 16 are skipped, because they need a Mac's file system or the optional local packages.
 
 The privacy rules are tested as well: in local-only mode the HTTP clients are replaced and the tests check that nothing was called. The scripts named `scripts/live_*` check the parts that need a real model, VM, browser or screen, and are run by hand.
 
@@ -110,7 +111,7 @@ The privacy rules are tested as well: in local-only mode the HTTP clients are re
 | Path | |
 | --- | --- |
 | `cortex_engine/api.py` | Routes, sign-in, and the checks that keep local features local |
-| `cortex_engine/core/` | Chat, retrieval, agent loop, sandboxes, desktop, Mac Control, connectors, voice |
+| `cortex_engine/core/` | Chat, retrieval, agent loop, sandboxes, desktop, Mac Control, connectors, routines, voice |
 | `cortex_engine/web/index.html` | The whole front end |
 | `tests/` | Unit and page tests |
 | `DEPLOYMENT.md` | Environment variables and hosting |

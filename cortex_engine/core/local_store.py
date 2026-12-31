@@ -185,6 +185,37 @@ _TABLES = (
         revision INTEGER NOT NULL DEFAULT 0 -- counts the changes; part of the names of its secrets
     )
     """,
+    # Routines (local_routines.py). Times are UTC, as 2026-12-31T08:00:00Z. run_now: it is due, whatever its schedule says. workspace_id: the project whose folder it may read, or ''.
+    """
+    CREATE TABLE IF NOT EXISTS local_routines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        schedule_type TEXT NOT NULL, -- cron or interval
+        schedule_expr TEXT NOT NULL, -- five parts, or minutes
+        timezone TEXT NOT NULL,
+        workspace_id TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        run_now INTEGER NOT NULL DEFAULT 0,
+        chat_id TEXT,
+        last_run_at TEXT,
+        next_run_at TEXT NOT NULL,
+        last_status TEXT,
+        last_summary TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS routine_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        routine_id INTEGER NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        status TEXT NOT NULL, -- running, ok, needs_approval, failed or stopped
+        summary TEXT NOT NULL DEFAULT '',
+        chat_id TEXT
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS local_agent_steps (
         message_id INTEGER PRIMARY KEY,
@@ -334,6 +365,74 @@ class LocalStore:
     def delete_connector(self, number: int) -> None:
         with self.db.connect() as conn:
             conn.execute("DELETE FROM local_connectors WHERE id = ?", (number,))
+
+    @staticmethod
+    def _routine(row) -> dict:
+        return {**dict(row), "enabled": row["enabled"] == 1, "run_now": row["run_now"] == 1}
+
+    def list_routines(self, user_id: int, runs: int = 10) -> list[dict]:
+        """With the last runs of each, the newest first."""
+        with self.db.connect() as conn:
+            found = [self._routine(row) for row in conn.execute("SELECT * FROM local_routines WHERE user_id = ? ORDER BY id", (user_id,)).fetchall()]
+            for routine in found:
+                routine["runs"] = [dict(row) for row in conn.execute("SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY id DESC LIMIT ?", (routine["id"], runs)).fetchall()]
+        return found
+
+    def add_routine(self, user_id: int, name: str, prompt: str, schedule_type: str, schedule_expr: str, timezone: str, workspace_id: str, next_run_at: str) -> int:
+        with self.db.connect() as conn:
+            return conn.execute(
+                "INSERT INTO local_routines (user_id, name, prompt, schedule_type, schedule_expr, timezone, workspace_id, next_run_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                (user_id, name, prompt, schedule_type, schedule_expr, timezone, workspace_id, next_run_at),
+            ).fetchall()[0]["id"]
+
+    def change_routine(self, number: int, **changes) -> None:
+        """changes: any of enabled, run_now, chat_id, next_run_at."""
+        values = {key: int(value) if isinstance(value, bool) else value for key, value in changes.items() if key in ("enabled", "run_now", "chat_id", "next_run_at")}
+        with self.db.connect() as conn:
+            conn.execute(f"UPDATE local_routines SET {', '.join(f'{key} = ?' for key in values)} WHERE id = ?", (*values.values(), number))
+
+    def delete_routine(self, number: int) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM routine_runs WHERE routine_id = ?", (number,))
+            conn.execute("DELETE FROM local_routines WHERE id = ?", (number,))
+
+    def due_routine(self, now: str) -> dict | None:
+        """The one to run next: first what the user asked for just now."""
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM local_routines WHERE run_now = 1 OR (enabled = 1 AND next_run_at <= ?) ORDER BY run_now DESC, next_run_at, id LIMIT 1", (now,)).fetchone()
+        return self._routine(row) if row else None
+
+    def begin_routine_run(self, routine: dict, next_run_at: str, now: str) -> int | None:
+        """The number of the new run, or None if the routine is not as it was read: then somebody else has begun it, paused it or deleted it."""
+        with self.db.connect() as conn:
+            taken = conn.execute(
+                "UPDATE local_routines SET run_now = 0, next_run_at = ? WHERE id = ? AND run_now = ? AND enabled = ? AND next_run_at = ?",
+                (next_run_at, routine["id"], int(routine["run_now"]), int(routine["enabled"]), routine["next_run_at"]),
+            )
+            if not taken.rowcount:
+                return None
+            return conn.execute("INSERT INTO routine_runs (routine_id, started_at, status) VALUES (?, ?, 'running') RETURNING id", (routine["id"], now)).fetchall()[0]["id"]
+
+    def postpone_routine_run(self, routine: dict, run_id: int) -> None:
+        """As if it had not begun: it is due again, unless it was paused meanwhile."""
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM routine_runs WHERE id = ?", (run_id,))
+            conn.execute("UPDATE local_routines SET run_now = 1 WHERE id = ? AND enabled = ?", (routine["id"], int(routine["enabled"])))
+
+    def finish_routine_run(self, number: int, run_id: int, status: str, summary: str, chat_id: str | None, now: str, keep: int = 50) -> None:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE routine_runs SET status = ?, summary = ?, chat_id = ?, finished_at = ? WHERE id = ?", (status, summary, chat_id, now, run_id))
+            conn.execute("UPDATE local_routines SET last_run_at = ?, last_status = ?, last_summary = ? WHERE id = ?", (now, status, summary, number))
+            conn.execute(
+                "DELETE FROM routine_runs WHERE routine_id = ? AND id NOT IN (SELECT id FROM routine_runs WHERE routine_id = ? ORDER BY id DESC LIMIT ?)", (number, number, keep)
+            )
+
+    def end_interrupted_runs(self, now: str) -> None:
+        """When the app starts: what still counts as running ended with the app."""
+        summary = "Cortex Engine was closed while it ran."
+        with self.db.connect() as conn:
+            conn.execute("UPDATE local_routines SET last_run_at = ?, last_status = 'failed', last_summary = ? WHERE id IN (SELECT routine_id FROM routine_runs WHERE status = 'running')", (now, summary))
+            conn.execute("UPDATE routine_runs SET status = 'failed', summary = ?, finished_at = ? WHERE status = 'running'", (summary, now))
 
     def list_logins(self, user_id: int) -> list[dict]:
         with self.db.connect() as conn:
@@ -594,6 +693,9 @@ class LocalStore:
             conn.execute("DELETE FROM local_undo WHERE change_id IN (SELECT id FROM local_changes WHERE conversation_id = ?)", (conversation_id,))
             for table in ("local_changes", "local_commands", "local_git_actions", "local_agent_steps", "local_runs", "local_browser_actions", "local_plans"):
                 conn.execute(f"DELETE FROM {table} WHERE conversation_id = ?", (conversation_id,))
+            # The routine stays, but not what it wrote into this chat.
+            conn.execute("UPDATE routine_runs SET summary = '', chat_id = NULL WHERE chat_id = ?", (conversation_id,))
+            conn.execute("UPDATE local_routines SET last_summary = '', chat_id = NULL WHERE chat_id = ?", (conversation_id,))
 
     @staticmethod
     def forget_workspace(conn, workspace_id: str) -> None:
@@ -602,8 +704,9 @@ class LocalStore:
         # Before the chats are deleted: the steps only know their chat.
         for table in ("local_agent_steps", "local_browser_actions"):
             conn.execute(f"DELETE FROM {table} WHERE conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)", (workspace_id,))
+        conn.execute("DELETE FROM routine_runs WHERE routine_id IN (SELECT id FROM local_routines WHERE workspace_id = ?)", (workspace_id,))
         for table in (
             "local_folders", "local_changes", "local_sandboxes", "local_commands", "local_allowed_commands", "local_github", "local_git_actions",
-            "local_pr_reviews", "local_reviewers", "local_autonomy", "local_runs", "local_execution", "local_plans",
+            "local_pr_reviews", "local_reviewers", "local_autonomy", "local_runs", "local_execution", "local_plans", "local_routines",
         ):  # fmt: skip
             conn.execute(f"DELETE FROM {table} WHERE workspace_id = ?", (workspace_id,))

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -73,6 +74,9 @@ def server(monkeypatch):
     monkeypatch.setattr(api, "connector_hub", hub)
     yield made
     hub.shutdown()
+    until = time.monotonic() + 10
+    while made.open and time.monotonic() < until:  # those of a routine are closed just after its run
+        time.sleep(0.01)
     assert made.open == 0, "a connection was left open"
 
 
@@ -352,6 +356,16 @@ def test_a_stop_while_it_connects_does_not_harm_the_next_message(server):
         hub.tools(1, launch, stop)
     assert len(hub.tools(1, launch, StopSignal())) == 5 and len(server.launches) == 1
     hub.shutdown()
+
+
+def test_a_hub_leaves_nothing_behind(server):
+    hub = mc.Hub(server.opener)
+    for _ in range(2):  # and can be used again
+        hub.tools(1, mc.Launch("stdio", ("x",)), StopSignal())
+        loop, thread = hub._loop, hub._thread
+        hub.shutdown()
+        assert server.open == 0 and loop.is_closed() and not thread.is_alive()
+    mc.Hub(server.opener).shutdown()  # one that was never used
 
 
 def test_stop_ends_a_call(server):
