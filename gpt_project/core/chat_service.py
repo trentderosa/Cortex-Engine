@@ -141,21 +141,6 @@ LIVE_RETRIEVAL_REFUSAL_HINTS = {
     "don't have the ability to retrieve",
 }
 
-MARKET_DEFLECTION_HINTS = {
-    "live market retrieval is unavailable",
-    "market retrieval is unavailable",
-    "live retrieval is unavailable",
-    "check platforms like",
-    "you can check platforms like",
-    "you can check yahoo finance",
-    "i can't retrieve live stock market data",
-    "i cannot retrieve live stock market data",
-    "i can't pull live market data",
-    "i cannot pull live market data",
-    "i can't provide live market data",
-    "i cannot provide live market data",
-}
-
 WEATHER_QUERY_HINTS = {
     "weather",
     "temperature",
@@ -321,6 +306,11 @@ _AUTHORITY_DOMAINS: dict[str, set[str]] = {
 }
 
 
+def _mentions(question: str, hints: set[str], plural: str = "s?") -> bool:
+    """Whether one of them is in the question as whole words: a hotel is not hot, and a window has no wind."""
+    return any(re.search(rf"(?<!\w){re.escape(hint)}{plural}(?!\w)", question.lower()) for hint in hints)
+
+
 class ExternalFetchBlocked(RuntimeError):
     """Raised instead of making an outbound HTTP request in local-only mode."""
 
@@ -366,28 +356,47 @@ class ChatService:
                 raise last_exc
 
     def _needs_runtime_time_context(self, question: str) -> bool:
-        q = question.lower()
-        return any(hint in q for hint in TIME_QUERY_HINTS)
+        return _mentions(question, TIME_QUERY_HINTS)
 
     def _needs_weather_context(self, question: str) -> bool:
-        q = question.lower()
-        return any(hint in q for hint in WEATHER_QUERY_HINTS)
+        """Only for the weather at a place or a time. How weather works, or what it does to flights, is an ordinary question."""
+        if self._EXPLAINS_RE.search(question):
+            return False
+        return bool(self._WEATHER_RE.search(question) or self._weather_place(question) or (_mentions(question, WEATHER_QUERY_HINTS) and self._WEATHER_TIME_RE.search(question)))
+
+    def _weather_place(self, question: str) -> str | None:
+        """The place in "Boston weather" and "weather boston"."""
+        found = self._PLACE_WEATHER_RE.fullmatch(self._WEATHER_TIME_QUALIFIER_RE.sub("", question.strip().rstrip(" ?!.")))
+        place = (found[1] or found[2]).strip() if found else ""
+        return place if place and not self._NO_PLACE_RE.search(place) else None
+
+    def _is_market_topic(self, question: str) -> bool:
+        return _mentions(question, MARKET_QUERY_HINTS)
 
     def _needs_market_context(self, question: str) -> bool:
-        q = question.lower()
-        return any(hint in q for hint in MARKET_QUERY_HINTS)
+        """Only when the user asks for a quote. When the market opens, or what a stock split is, needs none."""
+        if (now := self._MARKET_NOW_RE.search(question)) and (not now.group(0).lower().startswith("how did") or self._is_market_topic(question) or self._extract_symbols_from_question(question)):
+            return True
+        if self._EXPLAINS_RE.search(question):
+            return False
+        symbols = self._extract_symbols_from_question(question)
+        return bool(symbols) and bool(
+            self._QUOTE_RE.search(question) or self._asks_only_for_a_stock(question) or re.search(r"\$[A-Za-z]{1,5}\b", question) or self._ONLY_A_STOCK_RE.fullmatch(self._without_symbols(question))
+        )
+
+    def _asks_only_for_a_stock(self, question: str) -> bool:
+        """"AAPL today", "check TSLA", "what did Apple close at": besides the stock only words that ask how it stands."""
+        words = re.findall(r"[a-z]+", self._without_symbols(question).lower().replace("\u2019", "'").replace("'s", ""))
+        return set(words) <= self._STANDS_WORDS | self._FILLER_WORDS and (bool(self._STANDS_WORDS & {*words}) or words[-1:] == ["at"])
 
     def _needs_news_context(self, question: str) -> bool:
-        q = question.lower()
-        return any(hint in q for hint in NEWS_QUERY_HINTS)
+        return _mentions(question, NEWS_QUERY_HINTS)
 
     def _is_current_events_query(self, question: str) -> bool:
-        q = question.lower()
-        return any(hint in q for hint in CURRENT_QUERY_HINTS)
+        return _mentions(question, CURRENT_QUERY_HINTS)
 
     def _needs_sports_context(self, question: str) -> bool:
-        q = question.lower()
-        return any(hint in q for hint in SPORTS_QUERY_HINTS)
+        return _mentions(question, SPORTS_QUERY_HINTS)
 
     def _is_freshness_sensitive(self, question: str, category: str | None = None) -> bool:
         """True for queries where only recent search results are trustworthy.
@@ -461,18 +470,55 @@ class ChatService:
         re.IGNORECASE,
     )
     _WEATHER_TIME_QUALIFIER_RE = re.compile(
-        r'\s+(?:today|tonight|now|right now|this week|this morning|this afternoon|tomorrow|currently)\s*$',
+        r'\s+(?:today|tonight|now|right now|this week|this weekend|this morning|this afternoon|this evening|tomorrow|currently)\s*$',
         re.IGNORECASE,
     )
 
-    # Market snapshot detection — single compiled alternation for _answer_contains_market_snapshot.
-    _MARKET_SNAPSHOT_RE = re.compile(
-        r'latest market snapshot'
-        r'|\b[a-z0-9\^]{1,6}\s*:\s*(?:price|close)\s*='
-        r'|\$[\d,]+\.?\d{0,2}\b'
-        r'|\btrading\s+at\s+[\d,]+\.?\d{0,2}\b'
-        r'|\bprice\s+(?:is|of|at|:)\s+\$?[\d,]+\.?\d{0,2}\b',
+    # What decides whether live weather or quotes are looked up. They are only context for the model, and never replace its answer.
+    _WEATHER_RE = re.compile(
+        r"\b(?:what(?:['\u2019]s| is)|how(?:['\u2019]s| is)) (?:the )?(?:weather|temperature|humidity|wind)\b"
+        r"|\b(?:weather|temperature|temp|forecast) (?:in|for|at|near)\b"
+        r"|\b(?:is|will) it (?:be |going to )?(?:rain|raining|rainy|snow|snowing|snowy|hot|cold|warm|windy|sunny|cloudy|stormy|humid|freezing)\b"
+        r"|\bhow (?:hot|cold|windy) is it\b|\b(?:hot|cold|windy|raining|snowing) outside\b"
+        r"|^\W*(?:the |local )?(?:weather|forecast)\W*$",
+        re.IGNORECASE,
     )
+    _PLACE_WEATHER_RE = re.compile(
+        r"(?:(?:what(?:['\u2019]s| is)|how(?:['\u2019]s| is)|check|show me) )?(?:the )?([\w.,'\u2019-]+(?: [\w.,'\u2019-]+){0,3}) (?:weather|forecast)|(?:weather|forecast) ([\w.,'\u2019-]+(?: [\w.,'\u2019-]+){0,3})",
+        re.IGNORECASE,
+    )
+    _NO_PLACE_RE = re.compile(  # "severe weather", "weather balloons"
+        r"\b(?:severe|extreme|bad|good|nice|best|worst|cold|hot|warm|winter|summer|spring|fall|space|sales|budget|revenue|market|stock|price|like|under|about|of|a|an|is|are|and|or|the|for|to|write|build|make|does"
+        r"|balloons?|apps?|maps?|patterns?|stations?|channel|api|data|models?|forecasting|vane|satellites?|vs|versus|affects?|report|reports)\b",
+        re.IGNORECASE,
+    )
+    _WEATHER_TIME_RE = re.compile(  # not with "hot" and "cold": "I have a cold now"
+        r"^(?=.*\b(?:weather|temperature|forecast|rain|snow|humidity|wind)\b)"
+        r".*\b(?:today|tonight|tomorrow|now|current|currently|weekend|this (?:week|morning|afternoon|evening))\b",
+        re.IGNORECASE | re.DOTALL,
+    )
+    # Asks how, why or when something works or happens, and not for the state of things now.
+    _EXPLAINS_RE = re.compile(
+        r"\b(?:how|why|when) (?:do|does|did|can|could|would|should)\b|\bwhat time\b|\b(?:trading|market|opening|closing) hours\b"
+        r"|\b(?:explain|define|definition|meaning of|difference between|history of)\b|\bwhat does .+ mean\b",
+        re.IGNORECASE,
+    )
+    _QUOTE_RE = re.compile(
+        r"\b(?:prices?|quotes?|ticker|trading at|market cap|worth|value|up or down|doing|performing|performance|how much)\b"
+        r"|\b(?:stocks?|shares?)\b.*\b(?:now|today|currently|up|down)\b|\b(?:up|down)\b.*\b(?:now|today)\b",
+        re.IGNORECASE,
+    )
+    _MARKET_NOW_RE = re.compile(
+        r"\bhow(?:['\u2019]s|['\u2019]re| is| are) (?:the )?(?:stock )?(?:markets?|stocks)(?: (?:doing|looking|performing|today|now|right now)\b|\W*$)"
+        r"|\bhow did (?:the )?[\w&. ]{1,30} (?:do|perform|close|end|finish)(?: (?:today|yesterday|this week))?\W*$"
+        r"|\bstock markets? (?:today|now|right now|update|snapshot)\b"
+        r"|\b(?:is|are) (?:the )?(?:stock )?(?:markets?|stocks) (?:up|down)\b|\bstock quotes?\b",
+        re.IGNORECASE,
+    )
+    _STANDS_WORDS = frozenset({"today", "yesterday", "now", "check", "close", "closed", "closing", "after", "pre", "premarket", "currently"})
+    _FILLER_WORDS = frozenset({"what", "where", "how", "is", "did", "was", "the", "a", "at", "right", "hours", "market", "stock", "stocks", "share", "shares", "please", "me", "show", "on", "for", "and"})
+    _ONLY_A_STOCK_RE = re.compile(r"\W*(?:the )?(?:stock|stocks|shares?)?\W*", re.IGNORECASE)  # "NVDA", "Tesla stock"
+    _STOCK_WORD_RE = re.compile(r"\b(?:stocks?|shares?|ticker|quotes?|trading|market cap)\b", re.IGNORECASE)
 
     # Macro-finance queries (interest rates, Fed, inflation) — classified as finance but
     # do NOT trigger the stock market API (_live_market_context). Web search only.
@@ -507,7 +553,7 @@ class ChatService:
         q = question.lower()
         if self._needs_weather_context(question):
             return "weather"
-        if self._needs_market_context(question) or self._MACRO_FINANCE_RE.search(question):
+        if self._is_market_topic(question) or self._needs_market_context(question) or self._MACRO_FINANCE_RE.search(question):
             return "finance"
         if self._SPORTS_EVENT_RE.search(q):
             return "sports_event"
@@ -673,7 +719,7 @@ class ChatService:
                     queries.append(latest_query)
 
         # Finance: only append broad market queries for equity/market queries, NOT macro (interest rates etc).
-        if category == "finance" and not self._MACRO_FINANCE_RE.search(question):
+        if category == "finance" and self._needs_market_context(question):
             queries.extend([
                 "stock market today S&P 500 Dow Nasdaq",
                 "SPY QQQ DIA market update today",
@@ -1280,12 +1326,6 @@ class ChatService:
         text = (answer or "").lower()
         return any(hint in text for hint in LIVE_RETRIEVAL_REFUSAL_HINTS)
 
-    def _looks_like_market_deflection(self, answer: str) -> bool:
-        text = (answer or "").lower()
-        return any(hint in text for hint in MARKET_DEFLECTION_HINTS) or self._looks_like_live_retrieval_refusal(
-            answer
-        )
-
     def _looks_like_refusal_output(self, answer: str) -> bool:
         """True if the answer contains any live-retrieval refusal or stale-data phrase."""
         return self._looks_like_live_retrieval_refusal(answer) or self._looks_stale_current_answer(answer)
@@ -1335,7 +1375,8 @@ class ChatService:
 
         # Protect fenced code blocks, citations and file names from punctuation/capitalization rewrites
         # ("[Plan.pdf, p. 6]" would become "[Plan. pdf, p. 6]" and no longer match its file).
-        code_blocks = re.findall(rf"```[\s\S]*?```|{CITATION.pattern}|{_FILE_NAME}", cleaned, flags=re.IGNORECASE)
+        # Neither do "a.m.", "U.S." and "`os.path`" end a sentence: they would become "a. M.", "U. S." and "os. path".
+        code_blocks = re.findall(rf"```[\s\S]*?```|`[^`\n]+`|{CITATION.pattern}|{_FILE_NAME}|\b(?:[a-z]\.){{2,}}", cleaned, flags=re.IGNORECASE)
         for i, block in enumerate(code_blocks):
             token = f"__CODE_BLOCK_{i}__"
             cleaned = cleaned.replace(block, token, 1)
@@ -1445,7 +1486,7 @@ class ChatService:
         return float(match.group(1)), float(match.group(2))
 
     def _extract_weather_location_from_question(self, question: str) -> str | None:
-        q = (question or "").strip()
+        q = (question or "").strip().rstrip(" ?!.")
         if not q:
             return None
         q_clean = self._WEATHER_TIME_QUALIFIER_RE.sub('', q).strip()
@@ -1456,7 +1497,7 @@ class ChatService:
                     location = self._WEATHER_TIME_QUALIFIER_RE.sub('', match.group(1)).strip(" .,!?:;")
                     if len(location) >= 2:
                         return location
-        return None
+        return self._weather_place(question or "")
 
     def _geocode_location(self, location_text: str) -> tuple[float, float] | None:
         if not location_text:
@@ -1566,44 +1607,51 @@ class ChatService:
         "arm": "ARM",
         "palantir": "PLTR",
         "coinbase": "COIN",
-        "berkshire": "BRK",
+        "berkshire": "BRK-B",
         "jpmorgan": "JPM",
         "jp morgan": "JPM",
         "goldman sachs": "GS",
         "bank of america": "BAC",
         "s&p 500": "SPY",
         "s&p500": "SPY",
+        "s&p": "SPY",
         "dow jones": "DIA",
+        "dow": "DIA",
         "nasdaq": "QQQ",
     }
 
+    _KNOWN_SYMBOLS = frozenset({
+        "SPY", "QQQ", "DIA", "IWM", "AAPL", "MSFT", "NVDA", "TSLA", "AMZN", "META", "GOOGL", "GSPC", "DJI", "IXIC", "AMD", "INTC",
+        "ARM", "PLTR", "NFLX", "COIN", "IBM", "ORCL", "JPM", "AVGO", "QCOM", "GOOG",
+    })
+    _WORD_SYMBOLS = frozenset({"ARM", "COIN", "META", "DIA", "SPY"})  # in small letters these are ordinary words
+    _NO_SYMBOLS = frozenset({
+        "I", "A", "AN", "THE", "AND", "OR", "IT", "WE", "YOU", "IS", "ARE", "AM", "PM", "US", "USA", "UK", "EU", "USD", "NYSE", "CEO", "CFO", "IPO",
+        "ETF", "ETFS", "AI", "GDP", "CPI", "FED", "SEC", "EST", "ET", "EDT", "PST", "UTC", "GMT", "OK", "TV", "PC", "NBA", "NFL", "MLB", "NHL",
+        "WHAT", "HOW", "WHY", "WHEN", "WHO", "FOR", "OF", "ON", "IN", "AT", "TO", "DO", "DOES", "PRICE", "STOCK", "QUOTE", "TODAY", "NOW", "MY", "ME",
+        "HELLO", "HI", "HEY", "YES", "NO", "HELP", "TEST", "STOP", "NYC", "PDF", "HTML", "CSS", "JSON", "SQL", "API", "HTTP", "URL", "USB",
+    })
+
     def _extract_symbols_from_question(self, question: str) -> list[str]:
-        """Pick uppercase ticker-style tokens, $-prefixed symbols, common tickers, and company names."""
-        dollar_tokens = [m.upper() for m in re.findall(r"\$([A-Za-z]{1,5})\b", question)]
-        candidates = re.findall(r"\b[A-Z]{1,5}\b", question)
-        lowered = question.lower()
-        common = [
-            "spy", "qqq", "dia", "iwm", "aapl", "msft", "nvda", "tsla",
-            "amzn", "meta", "googl", "gspc", "dji", "ixic", "amd", "intc",
-            "arm", "pltr", "nflx", "coin",
-        ]
-        common_hits = [sym.upper() for sym in common if re.search(rf"\b{re.escape(sym)}\b", lowered)]
-        # Company name → ticker: iterate longest names first to prevent shorter keys
-        # (e.g. "jp") from shadowing longer matches (e.g. "jp morgan").
-        company_hits = []
+        """Tickers: with a $, in capital letters, well-known ones in any case, and names of companies."""
+        found = [m.upper() for m in re.findall(r"\$([A-Za-z]{1,5})\b", question)]
+        # Other words in capitals only where it is about stocks: NYC and PDF are no tickers.
+        if len(question.split()) <= 2 or (question != question.upper() and self._STOCK_WORD_RE.search(question)):
+            found += [token for token in re.findall(r"\b[A-Z]{2,5}\b", question) if token not in self._NO_SYMBOLS]
+        for token in re.findall(r"\b[A-Za-z]{2,5}\b", question):
+            if token.upper() in self._KNOWN_SYMBOLS and (token.isupper() or token.upper() not in self._WORD_SYMBOLS):
+                found.append(token.upper())
+        # The longest names first, so that "jp morgan" goes before a shorter one in it.
         for name, ticker in sorted(self._COMPANY_TO_TICKER.items(), key=lambda kv: len(kv[0]), reverse=True):
-            if name in lowered:
-                company_hits.append(ticker)
-        deny = {"I", "A", "AN", "THE", "AND", "OR", "IT", "WE", "YOU"}
-        symbols = [c for c in dollar_tokens + candidates + common_hits + company_hits if c not in deny]
-        deduped: list[str] = []
-        seen: set[str] = set()
-        for symbol in symbols:
-            if symbol in seen:
-                continue
-            seen.add(symbol)
-            deduped.append(symbol)
-        return deduped[:8]
+            if _mentions(question, {name}, plural="") and (name.upper() not in self._WORD_SYMBOLS or re.search(rf"\b(?:{name.capitalize()}|{name.upper()})\b", question)):
+                found.append(ticker)
+        return list(dict.fromkeys(found))[:8]
+
+    def _without_symbols(self, question: str) -> str:
+        rest = question
+        for name in sorted([*self._COMPANY_TO_TICKER, *self._extract_symbols_from_question(question)], key=len, reverse=True):
+            rest = re.sub(rf"(?<!\w)\$?{re.escape(name)}(?!\w)", " ", rest, flags=re.IGNORECASE)
+        return rest
 
     def _live_market_context(self, question: str) -> str:
         default_symbols = ["SPY", "QQQ", "DIA", "IWM", "AAPL", "MSFT", "NVDA", "TSLA", "GSPC", "DJI", "IXIC"]
@@ -1737,41 +1785,6 @@ class ChatService:
         if not any_fresh:
             return ""
         return "\n".join(lines) + "\n\n"
-
-    def _extract_market_lines(self, market_context: str, prefer_symbols: list[str] | None = None) -> list[str]:
-        """Return market data lines from context, with requested symbols surfaced first."""
-        all_lines = []
-        for line in (market_context or "").splitlines():
-            clean = line.strip()
-            if clean.startswith("- ") and ("price=" in clean or "close=" in clean):
-                all_lines.append(clean)
-        if not prefer_symbols or not all_lines:
-            return all_lines[:5]
-        # Partition: requested symbols first, then the rest.
-        wanted = [ln for ln in all_lines if any(sym.upper() in ln.upper() for sym in prefer_symbols)]
-        others = [ln for ln in all_lines if ln not in wanted]
-        return (wanted + others)[:5]
-
-    def _answer_contains_market_snapshot(self, answer: str) -> bool:
-        return bool(self._MARKET_SNAPSHOT_RE.search((answer or "").lower()))
-
-    def _market_answer_fallback(self, market_context: str, web_results: list[dict], requested_symbols: list[str] | None = None) -> str:
-        market_lines = self._extract_market_lines(market_context, prefer_symbols=requested_symbols or [])
-        if market_lines:
-            body = "\n".join(market_lines[:4])
-            return f"Here is the latest market snapshot I found:\n{body}\n\nAsk for a specific ticker if you want a deeper breakdown."
-        if web_results:
-            titles = [item.get("title", "").strip() for item in web_results[:3] if item.get("title")]
-            if titles:
-                joined = "; ".join(titles)
-                return (
-                    "I could not pull structured quotes this second, but current market sources are reporting updates now: "
-                    f"{joined}. Ask for SPY, QQQ, or a specific ticker for a focused update."
-                )
-        return (
-            "I cannot confirm exact live quotes at this second, but I can still help with a best-effort market read. "
-            "If you share a ticker (for example SPY, QQQ, AAPL, or TSLA), I will give a focused breakdown and what to watch next."
-        )
 
     def _topic_news_context(self, question: str) -> str:
         # Direct topic RSS fallback for "latest news on X" style questions.
@@ -2024,26 +2037,23 @@ class ChatService:
                 weather_context.strip()
             )
             if not has_live_signal:
-                if self._needs_market_context(question):
-                    answer = self._market_answer_fallback(market_context=market_context, web_results=web_results, requested_symbols=self._extract_symbols_from_question(question))
-                else:
-                    stale_fix_messages = [{"role": "system", "content": system_prompt}]
-                    stale_fix_messages.extend(self._trim_history(effective_history))
-                    stale_fix_messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                f"{runtime_context}"
-                                f"{profile_context}"
-                                f"{workspace_context or ''}"
-                                f"{uploaded_file_context or ''}"
-                                f"{web_context}"
-                                f"Question: {question}\n\n"
-                                f"{self._live_only_instruction(is_fresh)}"
-                            ),
-                        }
-                    )
-                    answer = self.llm.chat(messages=stale_fix_messages, model=model, effort=effort)
+                stale_fix_messages = [{"role": "system", "content": system_prompt}]
+                stale_fix_messages.extend(self._trim_history(effective_history))
+                stale_fix_messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"{runtime_context}"
+                            f"{profile_context}"
+                            f"{workspace_context or ''}"
+                            f"{uploaded_file_context or ''}"
+                            f"{web_context}"
+                            f"Question: {question}\n\n"
+                            f"{self._live_only_instruction(is_fresh)}"
+                        ),
+                    }
+                )
+                answer = self.llm.chat(messages=stale_fix_messages, model=model, effort=effort)
             else:
                 stale_fix_messages = [{"role": "system", "content": system_prompt}]
                 stale_fix_messages.extend(self._trim_history(effective_history))
@@ -2066,11 +2076,6 @@ class ChatService:
                     }
                 )
                 answer = self.llm.chat(messages=stale_fix_messages, model=model, effort=effort)
-
-        if self._needs_market_context(question):
-            forced = self._market_answer_fallback(market_context=market_context, web_results=web_results, requested_symbols=self._extract_symbols_from_question(question))
-            if forced and (self._looks_like_market_deflection(answer) or not self._answer_contains_market_snapshot(answer)):
-                answer = forced
 
         answer = self._normalize_response_punctuation(answer)
 
@@ -2188,24 +2193,16 @@ class ChatService:
         if s_fresh and self._looks_stale_current_answer(answer):
             logger.info("stale_answer_detected_stream question_len=%d — rerunning with web context", len(question))
             if not live:
-                if self._needs_market_context(question):
-                    answer = self._market_answer_fallback(market_context=market_ctx, web_results=web_results, requested_symbols=self._extract_symbols_from_question(question))
-                else:
-                    sf = [{"role": "system", "content": system_prompt}]
-                    sf.extend(self._trim_history(eff_h))
-                    sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+web_ctx+"Question: "+question+"\n\n"+self._live_only_instruction(s_fresh)})
-                    answer = self.llm.chat(messages=sf, model=model, effort=effort)
+                sf = [{"role": "system", "content": system_prompt}]
+                sf.extend(self._trim_history(eff_h))
+                sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+web_ctx+"Question: "+question+"\n\n"+self._live_only_instruction(s_fresh)})
+                answer = self.llm.chat(messages=sf, model=model, effort=effort)
                 yield ("replace", answer)
             else:
                 sf = [{"role": "system", "content": system_prompt}]
                 sf.extend(self._trim_history(eff_h))
                 sf.append({"role": "user", "content": runtime_ctx+profile_ctx+(workspace_context or "")+(uploaded_file_context or "")+weather_ctx+market_ctx+news_ctx+web_ctx+"Question: "+question+"\n\nRewrite your answer using the LIVE WEB RESULTS above as the primary source. Do not use training memory for current facts. Do not mention training cutoff dates."})
                 answer = self.llm.chat(messages=sf, model=model, effort=effort)
-                yield ("replace", answer)
-        if self._needs_market_context(question):
-            forced = self._market_answer_fallback(market_context=market_ctx, web_results=web_results, requested_symbols=self._extract_symbols_from_question(question))
-            if forced and (self._looks_like_market_deflection(answer) or not self._answer_contains_market_snapshot(answer)):
-                answer = forced
                 yield ("replace", answer)
         answer = self._normalize_response_punctuation(answer)
         if history is None:

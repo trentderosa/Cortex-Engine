@@ -91,6 +91,8 @@ from .core.mac_control import OFF as MAC_OFF
 from .core.mac_control import MAC_STEPS, Busy, MacControl, MacTurn, do_approved, mac_messages
 from .core.speech import FORMATS, MAX_BYTES, MAX_SECONDS, BadAudio, Dictation, SpeechError, TooLong
 from .core.voice import Speaker, VoiceError
+from .core.listening import Listener
+from .core.listening import Session as ListenSession
 from .core.sources_only import (
     MAX_INSTRUCTIONS_CHARS,
     SOURCES_ONLY_PROMPT,
@@ -166,6 +168,7 @@ chat_service = ChatService(llm=llm, chunks=chunks, web_search_tool=search_tool)
 dictation = Dictation()
 speaker = Speaker()
 mac_control = MacControl()  # off until the user switches it on
+listener = Listener(lambda sound, kind: dictation.transcribe(sound, kind), lambda: speaker.stop(), lambda: mac_control.in_corner())  # so is Live Voice
 embedded_scheduler: BackgroundScheduler | None = None
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
@@ -1577,7 +1580,7 @@ def _extract_uploaded_content(file: UploadFile, payload: bytes) -> str:
 
 def _stops_the_mac(path: str) -> bool:
     """What the page may still send while the agent uses the mouse. Anything else could be the agent's own click on this page, for example on one of its cards."""
-    return path in (MAC_CONTROL_URL, SPEAK_URL) or path.endswith("/stop") or path.startswith("/auth/logout")
+    return path in (MAC_CONTROL_URL, SPEAK_URL, LISTEN_URL, LISTEN_URL + "/mode") or path.endswith("/stop") or path.startswith("/auth/logout")
 
 
 @app.middleware("http")
@@ -1928,6 +1931,7 @@ def logout(request: Request, response: Response) -> dict:
         storage.delete_session(token)
     _clear_session_cookie(response)
     mac_control.switch_off()
+    listener.end()
     return {"status": "ok"}
 
 
@@ -1939,6 +1943,7 @@ def logout_all(request: Request, response: Response) -> dict:
     count = storage.delete_sessions_for_user(int(user["id"]))
     _clear_session_cookie(response)
     mac_control.switch_off()
+    listener.end()
     return {"status": "ok", "revoked_sessions": count}
 
 
@@ -2259,7 +2264,6 @@ async def transcribe(request: Request) -> dict:
 
 
 SPEAK_URL = "/api/local/speak"
-CORNER_WAIT = 10.0  # seconds per request
 
 
 class Speak(BaseModel):
@@ -2292,22 +2296,62 @@ def stop_speaking(body: StopSpeaking) -> dict:
     return {"stopped": True}
 
 
-@app.get(SPEAK_URL + "/corner", dependencies=[Depends(_check_voice)])
-def wait_for_corner() -> dict:
-    """The mouse in the top left corner ends Live Voice too, also while Mac Control is off. The page asks again and again.
+LISTEN_URL = "/api/local/listen"
 
-    It waits here, because browsers slow down the clocks of pages in the background. corner is None if the mouse can't be watched.
-    """
-    end = time.monotonic() + CORNER_WAIT
-    while time.monotonic() < end:
-        try:
-            if mac_control.in_corner():
-                speaker.stop()
-                return {"corner": True}
-        except Exception:
-            return {"corner": None}
-        time.sleep(0.1)
-    return {"corner": False}
+
+SIGNED_IN_SECONDS = 2.0  # how often an open microphone checks that its user is still signed in
+
+
+class ListenMode(BaseModel):
+    key: str = Field(min_length=1, max_length=40)
+    mode: Literal["listening", "speaking", "idle"]
+    number: int = Field(ge=1)
+
+
+class StopListening(BaseModel):
+    key: str = Field(min_length=1, max_length=40)
+
+
+@app.get(LISTEN_URL, dependencies=[Depends(_check_voice)])
+def listening_ready() -> dict:
+    """Asked before the microphone goes on. The speech model is loaded meanwhile."""
+    problem = dictation.problem() or listener.problem()
+    if problem is None:
+        threading.Thread(target=dictation.warm_up, daemon=True).start()
+    return {"ready": problem is None, "problem": problem}
+
+
+@app.post(LISTEN_URL, dependencies=[Depends(_check_voice)])
+def listen(request: Request) -> StreamingResponse:
+    """The microphone of this Mac is on for as long as this answer is read, and off as soon as the page is closed. Gives what was said as text, never as sound."""
+    session = ListenSession()
+
+    def events() -> Generator[str, None, None]:
+        checked = time.monotonic()
+        for event in listener.listen(session):
+            if time.monotonic() - checked >= SIGNED_IN_SECONDS:  # signed out in another window, or a new password
+                checked = time.monotonic()
+                try:
+                    signed_in = _current_user(request) is not None
+                except HTTPException:
+                    signed_in = False
+                if not signed_in:
+                    session.end("You are signed out, so Live Voice was switched off.")
+                    continue
+            yield f"data: {json.dumps(event)}\n\n"
+
+    return _MacStream(events(), session.end)
+
+
+@app.post(LISTEN_URL + "/mode", dependencies=[Depends(_check_voice)])
+def listen_mode(body: ListenMode) -> dict:
+    return {"on": listener.set_mode(body.key, body.mode, body.number)}
+
+
+@app.delete(LISTEN_URL, dependencies=[Depends(_check_voice)])
+def stop_listening(body: StopListening) -> dict:
+    listener.stop(body.key)
+    return {"stopped": True}
 
 
 class SwitchMacControl(BaseModel):

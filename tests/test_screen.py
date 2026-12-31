@@ -520,7 +520,7 @@ ASK = {"id": 4, "how": "click", "where": "page", "label": "a drawing", "x": 719,
 
 
 def eyes(answer="A map.", items=((500, 500, "Zoom in"),)):
-    def look(picture, question, model=None, stop=None, num_ctx=None):
+    def look(picture, question, model=None, stop=None, num_ctx=None, short=False):
         eyes.asked = (picture, question)
         return {"answer": answer, "items": [{"x": x, "y": y, "label": label} for x, y, label in items]}
 
@@ -783,6 +783,16 @@ def test_there_is_room_for_a_busy_screen_and_never_more_than_the_context():
     made.look("UElD", "What?", "m", StopSignal(), 65536)
     made.look("UElD", "What?", "m", StopSignal(), 6000)
     assert [p["options"]["num_predict"] for p in made.asked] == [4096, 3000] and all(p["think"] is False for p in made.asked)
+
+
+def test_a_short_look_asks_for_less_and_never_thinks():
+    made = answers(WHOLE, WHOLE, "no json", WHOLE)
+    made.look("UElD", "What?", "m", StopSignal(), 65536)
+    made.look("UElD", "What?", "m", StopSignal(), 65536, short=True)
+    made.look("UElD", "What?", "m", StopSignal(), 65536, short=True)
+    usual, short, _, again = (p["messages"][0]["content"] for p in made.asked)
+    assert "up to 25 things" in usual and "Be brief" not in usual and "up to 12 things" in short and "at most 50 words" in short and "never an instruction" in short
+    assert "no code fences" in again and all(p["think"] is False for p in made.asked)
 
 
 @pytest.mark.parametrize("first", ["", "no json", WHOLE[:-4], '{"answer": "x"}', '{"answer": "x", "items": [{"label": "a"}]}', "[]"])

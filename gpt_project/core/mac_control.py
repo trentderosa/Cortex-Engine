@@ -37,6 +37,8 @@ QUIET_SECONDS = 1.0  # how long after its last input the page's requests may sti
 MAX_TEXT = 2000
 MAC_STEPS = 40  # tool calls per message. A task in two apps needs more than a look at files
 MAX_ITEMS = 80
+VIEW_WIDTH = 1280  # pixels of the picture for the model. More only makes it slower
+MAX_NAMELESS = 8  # elements without a name that the model is asked about
 OPEN_SECONDS = 2.0  # how long an app that was opened may take to come to the front
 OWN_WINDOW = re.compile(r"Cortex Engine - Created by|Admin - Cortex Engine")  # the titles of its pages. Not only its name: a folder in Terminal can be called that too
 BY_CARD = "Approved. On this Mac: "  # how the page begins the message after a card
@@ -82,6 +84,7 @@ PROMPT = """You are Cortex Engine. In this chat turn you can see and use the use
 
 How to work:
 1. mac_look makes a picture of the main display and tells you what is on it: a list of numbered elements that macOS itself knows, and places (x, y) that were read from the picture. Always look first, and look again when an action has changed the screen.
+   When you know the name of the one thing you want to use next, such as a button, give it as target: mac_look(target="Play"). If macOS knows it, you get its number at once, without the slow picture. Without target you see the whole screen.
    To click something with a number, use mac_click_element: it is exact. Only for what has no number, such as a drawing or a game, use mac_click with one of the places. Use exactly the numbers and places it gave you.
 2. mac_click_element, mac_click, mac_double_click, mac_right_click, mac_drag, mac_scroll, mac_type and mac_key do what they say. mac_frontmost_app only says which app is in front. You have at most {steps} tool calls.
 3. To open an app or switch to it: mac_open_app with its name. For a website: mac_open_url with its https:// address, which opens a new tab in Google Chrome. Then mac_look. Don't use Cmd+Space or Cmd+Tab for this: macOS often ignores them here.
@@ -177,8 +180,8 @@ class MacControl:
         return self._on_for is not None and self._on_for == user_id
 
     def switch_on(self, user_id: int) -> str | None:
-        """Why it can't be switched on, or None."""
-        problem = self.native.problem(ask=True)
+        """Why it can't be switched on, or None. It only looks and asks macOS for nothing, so the window that the user is in stays in front."""
+        problem = self.native.problem()
         if problem:
             return problem
         with self._lock:
@@ -347,6 +350,7 @@ class MacTurn:
         self.start = control.start
         self.stop = StopSignal()
         self.look_at: Callable[[str, str], dict] | None = None
+        self.short_looks = True  # what has a number needs no words from the model
         self.tools = TOOLS
         self.actions: list[dict] = []
         self.handoff, self.label, self.found = "", "", False
@@ -367,7 +371,7 @@ class MacTurn:
         name = _line(app.name, 80) if app else "unknown"
         return untrusted(f"The app in front: {name}\nIts window: {_line(title, 120) or '(no title)'}") + self._own_note(), name
 
-    def mac_look(self, question: str = "") -> tuple[str, str]:
+    def mac_look(self, question: str = "", target: str = "") -> tuple[str, str]:
         self._check()
         self._no_password()
         width, height = self._try(self.native.size)
@@ -380,15 +384,24 @@ class MacTurn:
             self.label = _line(front.name, 80) if front else ""
             return untrusted(f"No picture was made. Apps with a window on the screen: {', '.join(behind) or '(none)'}") + self._own_note(), "Cortex Engine's own window is in front"
         items = self._usable(front, (width, height))
-        windows, pixels = self._try(self.native.windows), self._try(self.control.picture)
+        windows = self._try(self.native.windows)
+        numbered = dict(enumerate((item for item in items if _belongs(item, windows, front)), 1))
+        if wanted := named(numbered, target or sought(question)):
+            return self._known(wanted, numbered, windows, front)
+        pixels = self._try(self.control.picture)
         self._no_password()  # it can have come up in between
         if not self.look_at:
             raise WorkspaceError("No model that can see pictures is available.")
         self.control.cursor.ready()  # while the model looks
-        numbered = dict(enumerate((item for item in items if _belongs(item, windows, front)), 1))
-        pixels = with_marks(without_own_window(pixels, width, height, windows), width, height, numbered)
-        asked = _line(question, 500) or "What is on the screen, and what can be clicked?"
-        found = self.look_at(png(pixels, width, (0, 0, width, height)), (MARKED if numbered else "") + asked)
+        pixels, view = without_own_window(pixels, width, height, windows), (width, height)
+        if width > VIEW_WIDTH:  # the model gives places as parts of the whole picture, so its size changes none of them
+            view = VIEW_WIDTH, round(height * VIEW_WIDTH / width)
+            pixels = self._try(lambda: self.native.smaller(pixels, (width, height), view))
+        pixels = with_marks(pixels, *view, numbered, view[0] / width)
+        asked = _line(question, 500) or (f"Where is {_line(target, 100)}, and what else can be clicked?" if target.strip() else "What is on the screen, and what can be clicked?")
+        nameless = [f"[{number}]" for number, item in numbered.items() if not item.label][:MAX_NAMELESS]
+        marked = (MARKED + (f"These have no name yet, so say in items what each of them is: {', '.join(nameless)}. " if nameless else "")) if numbered else ""
+        found = self.look_at(png(pixels, view[0], (0, 0, *view)), marked + asked)
         self._check()
         self._numbered = numbered
         # Without places there is nothing to click, and what sends or deletes could not be told from the picture either.
@@ -404,6 +417,17 @@ class MacTurn:
         if found.get("plain"):
             return untrusted(body) + "\nThis look gave no places, so nothing can be clicked yet. For places, call mac_look again and ask about one part of the screen. Keys, mac_open_app and mac_open_url work without them." + self._own_note(), "described without places"
         return untrusted(body) + self._own_note(), f"{len(rows)} places found" + (f", {len(numbered)} numbered elements" if numbered else "")
+
+    def _known(self, wanted: int, numbered: dict[int, Item], windows: list[Window], front: App) -> tuple[str, str]:
+        """macOS knows exactly what the agent looks for, so no picture is made. Only that can be clicked then: nobody has read on a picture what the rest is, or whether it sends something."""
+        self._no_password()  # it can have come up in between
+        self._check()
+        self._numbered = {wanted: numbered[wanted]}
+        self._size, self._items, self._seen, self.found, self._front = (0, 0), [], windows, True, front.pid
+        self.label = _line(front.name, 80)
+        rows = [f"[{number}] {item.role} {_line(item.label, 80)} {item.center}" for number, item in self._numbered.items()]
+        body = f"App in front: {self.label}\nmacOS knows what you look for: [{wanted}] {_line(numbered[wanted].label, 80)}\nNumbered elements, for mac_click_element:\n" + "\n".join(rows)
+        return untrusted(body) + "\nNo picture was needed. For anything else on the screen, call mac_look without target." + self._own_note(), f"found [{wanted}] without a picture"
 
     def _usable(self, front: App | None, size: tuple[int, int]) -> list[Item]:
         try:
@@ -710,9 +734,30 @@ def no_picture(native: MacNative) -> str | None:
 
 # -- numbers on the picture ------------------------------------------------------------------------------
 
-MARKED = "Cortex Engine has drawn numbered pink boxes on the picture. They are not part of the screen: each marks something that can be clicked, and its number is at its corner. Name things by their number, for example [3], when they have one. "
+MARKED = (
+    "Cortex Engine has drawn numbered pink boxes on the picture. They are not part of the screen: each marks something that can be clicked, and its number is at its corner. Name things by their number, for example [3], when they have one. "
+    "They are known already, so leave them out of items, except those that send, submit, post, delete, discard, buy, pay, order, subscribe, transfer, install, allow, reset, restart or sign out. "
+)
+_KINDS = re.compile(r"\s+(?:button|link|field|text field|search field|menu|menu item|tab|icon|checkbox|option)$", re.IGNORECASE)
+_SEEKS = re.compile(r"\W*(?:where is|where's|find|locate)\s+(?:the\s+)?(.{2,80}?)[\s?.!]*", re.IGNORECASE)
 _PINK, _WHITE = b"\xe6\x00\x78\xff", b"\xff\xff\xff\xff"
 _DIGITS = ((7, 5, 5, 5, 7), (2, 6, 2, 2, 7), (7, 1, 7, 4, 7), (7, 1, 7, 1, 7), (5, 5, 7, 1, 1), (7, 4, 7, 1, 7), (7, 4, 7, 5, 7), (7, 1, 1, 1, 1), (7, 5, 7, 5, 7), (7, 5, 7, 1, 7))  # 3 x 5 dots
+
+
+def sought(question: str) -> str:
+    """What a question such as "Where is the Play button?" looks for."""
+    found = _SEEKS.fullmatch(question.strip())
+    return found[1] if found else ""
+
+
+def named(numbered: dict[int, Item], name: str) -> int | None:
+    """The number of the only element with exactly this name. With two of them, or something that is only like it, the picture has to tell."""
+    whole = " ".join(name.split()).strip("\"'\u201c\u201d ").casefold()
+    for wanted in dict.fromkeys((whole, _KINDS.sub("", whole).strip("\"'\u201c\u201d "))):
+        found = [number for number, item in numbered.items() if wanted and item.label.casefold() == wanted]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
 
 
 def _belongs(item: Item, windows: list[Window], front: App | None) -> bool:
@@ -738,20 +783,20 @@ def _with_item(found: dict, item: Item | None) -> dict:
     return {**found, "elements": [better, *found["elements"][1:]], "label": found["label"] or item.label}
 
 
-def with_marks(pixels: bytes, width: int, height: int, numbered: dict[int, Item]) -> bytes:
-    """A copy with a thin box around each element and its number."""
+def with_marks(pixels: bytes, width: int, height: int, numbered: dict[int, Item], scale: float = 1.0) -> bytes:
+    """A copy with a thin box around each element and its number. scale: how large the picture is, compared with the display's points."""
     if not numbered:
         return pixels
     made = bytearray(pixels)
-    for item in numbered.values():
-        left, top, right, bottom = item.box
+    boxes = {number: tuple(place * scale for place in item.box) for number, item in numbered.items()}
+    for left, top, right, bottom in boxes.values():
         for side in ((left, top, right, top + 1), (left, bottom - 1, right, bottom), (left, top, left + 1, bottom), (right - 1, top, right, bottom)):
             _fill(made, width, height, side, _PINK)
-    for number, item in numbered.items():
+    for number, box in boxes.items():
         digits, dot = str(number), 2
         wide, high = (4 * len(digits) + 1) * dot, 7 * dot
-        left = min(max(0, round(item.box[0])), width - wide)
-        top = round(item.box[1]) - high if item.box[1] >= high else round(item.box[1])  # over the box, so that it hides none of its text
+        left = min(max(0, round(box[0])), width - wide)
+        top = round(box[1]) - high if box[1] >= high else round(box[1])  # over the box, so that it hides none of its text
         _fill(made, width, height, (left, top, left + wide, top + high), _PINK)
         for place, digit in enumerate(digits):
             for row, bits in enumerate(_DIGITS[int(digit)]):
@@ -994,14 +1039,15 @@ def mac_messages(question: str, history: list[dict], now: datetime, steps: int, 
 
 def _tool(name: str, description: str, **parameters: str) -> dict:
     kinds = {key: {"type": "boolean" if key == "double_click" else "integer" if key in ("x", "y", "x1", "y1", "x2", "y2", "element_id") else "string", "description": text} for key, text in parameters.items()}
-    return {"type": "function", "function": {"name": name, "description": description, "parameters": {"type": "object", "properties": kinds, "required": [key for key in kinds if key not in ("question", "double_click")]}}}
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {"type": "object", "properties": kinds, "required": [key for key in kinds if key not in ("question", "target", "double_click")]}}}
 
 
 _AT = {"x": "From the left edge.", "y": "From the top edge."}
 TOOLS = [
     _tool("mac_open_app", "Open an app on the Mac, or bring it to the front if it is open. The way to leave Cortex Engine's own window.", app_name="Only the app's name, for example Spotify, Freeform or Google Chrome."),
     _tool("mac_open_url", "Open a public website in a new tab of Google Chrome on the Mac.", url="The full address, beginning with https://."),
-    _tool("mac_look", "Look at the Mac's main display as a picture, and get what is on it with places (x, y).", question="What you want to know or find on the screen. Can be left out."),
+    _tool("mac_look", "Look at the Mac's main display as a picture, and get what is on it with places (x, y).", question="What you want to know or find on the screen. Can be left out.",
+          target="The exact name of the one thing you want to use next, for example Play. Much faster if macOS knows it. Leave it out to see the whole screen."),  # fmt: skip
     _tool("mac_click_element", "Click exactly on a numbered element from the latest mac_look. Better than mac_click whenever there is a number.", element_id="Its number, for example 12.", double_click="true for a double-click. Can be left out."),
     _tool("mac_click", "Click at a place from the latest mac_look, for what has no number.", **_AT),
     _tool("mac_double_click", "Double-click at a place from the latest mac_look.", **_AT),

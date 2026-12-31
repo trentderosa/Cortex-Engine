@@ -17,4 +17,6 @@ if __name__ == "__main__":
     reload_enabled = os.getenv("UVICORN_RELOAD", "false").strip().lower() == "true"
     host = bind_host(LLM_SETTINGS.local_only, os.environ)
     port = int(os.getenv("PORT", "8000"))
-    uvicorn.run("gpt_project.api:app", host=host, port=port, reload=reload_enabled)
+    # Live Voice keeps an answer open for as long as it listens. Without a limit, Ctrl+C would wait for it.
+    wait = 3 if LLM_SETTINGS.local_only else None
+    uvicorn.run("gpt_project.api:app", host=host, port=port, reload=reload_enabled, timeout_graceful_shutdown=wait)

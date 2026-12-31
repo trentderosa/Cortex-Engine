@@ -181,7 +181,8 @@ def test_it_is_off_until_the_user_switches_it_on(mac):
 def test_a_missing_permission_is_said_in_plain_words(mac):
     mac.trouble = "macOS has not allowed this yet"
     control = mc.MacControl(mac)
-    assert control.switch_on(1) == mac.trouble and mac.asked == [True] and not control.is_on(1)
+    assert control.switch_on(1) == mac.trouble and not control.is_on(1)
+    assert mac.asked == [False] and mac.done == [], "the dialogs of macOS would come to the front, over what the user is doing"
 
 
 def test_it_is_only_on_for_who_switched_it_on(control):
@@ -1088,6 +1089,75 @@ def test_its_own_window_behind_another_one_is_black():
     assert mc.without_own_window(white, *SIZE, windows[::2]) is white
 
 
+PLAY, OTHER, NAMELESS = Item("button", "Play", (100, 100, 140, 120)), Item("button", "Play next", (150, 100, 190, 120)), Item("button", "", (200, 100, 240, 120))
+
+
+@pytest.mark.parametrize("asked", [{"target": "Play"}, {"target": "the Play button"[4:]}, {"target": '"play"'}, {"question": "Where is the Play button?"}, {"question": "find Play"}])
+def test_what_macos_knows_needs_no_picture(control, mac, asked):
+    mac.listed = [PLAY, OTHER, NAMELESS]
+    hand = mc.MacTurn(control)
+    hand.look_at = lambda *a: pytest.fail("the model was asked")
+    text, summary = hand.mac_look(**asked)
+    assert mac.pictures == 0 and summary == "found [1] without a picture" and "[1] button Play (120, 110)" in text and "UNTRUSTED" in text
+    assert "[2]" not in text and "[3]" not in text, "nobody has read on a picture what the others are"
+    for other in (2, 3):
+        with pytest.raises(WorkspaceError, match="no element"):
+            hand.mac_click_element(other)
+    with pytest.raises(WorkspaceError, match="mac_look first"):
+        hand.mac_click(120, 110)
+    hand.mac_click_element(1)
+    assert ("down", 120, 110, 1, "left") in mac.done and hand.actions == []
+
+
+@pytest.mark.parametrize("asked", [{}, {"target": "Pause"}, {"target": "Pla"}, {"question": "What is playing?"}, {"question": "Is Play greyed out?"}, {"target": "Twice"}])
+def test_otherwise_the_picture_tells(control, mac, asked):
+    mac.listed = [PLAY, OTHER, Item("button", "Twice", (10, 100, 40, 120)), Item("link", "Twice", (50, 100, 90, 120))]
+    hand = mc.MacTurn(control)
+    hand.look_at = look()
+    hand.mac_look(**asked)
+    assert mac.pictures == 1
+
+
+def test_a_known_target_that_sends_still_needs_a_card(control, mac):
+    mac.listed = [Item("button", "Send", (100, 100, 140, 120))]
+    hand = mc.MacTurn(control)
+    hand.mac_look(target="Send")
+    hand.mac_click_element(1)
+    assert len(hand.actions) == 1 and mac.done == []
+
+
+def test_a_password_ends_the_turn_also_without_a_picture(control, mac):
+    mac.listed = [PLAY]
+    items = mac.items
+    mac.items = lambda *a, **k: (setattr(mac, "secure", True), items(*a, **k))[1]  # it comes up while macOS is asked
+    hand = mc.MacTurn(control)
+    with pytest.raises(WorkspaceError):
+        hand.mac_look(target="Play")
+    assert waits(hand, "password")
+
+
+def test_a_large_screen_is_made_smaller_and_places_stay_in_points(control, mac, monkeypatch):
+    monkeypatch.setattr(mc, "VIEW_WIDTH", 150)
+    made = []
+    mac.smaller = lambda pixels, size, to: (made.append((size, to)), b"\xff" * (4 * to[0] * to[1]))[1]
+    mac.listed = [PLAY, NAMELESS]
+    asked = []
+    hand = mc.MacTurn(control)
+    hand.look_at = lambda picture, question: (asked.append((base64.b64decode(picture), question)), {"answer": "x", "items": [{"label": "Dot", "x": 1000, "y": 500}]})[1]
+    text, _ = hand.mac_look()
+    ((picture, question),) = asked
+    assert made == [(SIZE, (150, 100))] and int.from_bytes(picture[16:20], "big") == 150 and int.from_bytes(picture[20:24], "big") == 100
+    assert "(299, 100) Dot" in text and "[1] button Play (120, 110)" in text, "the mouse needs the display's points"
+    assert "say in items what each of them is: [2]." in question
+
+
+def test_the_marks_fit_a_smaller_picture():
+    size = (SIZE[0] // 2, SIZE[1] // 2)
+    made = mc.with_marks(b"\xff" * (4 * size[0] * size[1]), *size, {1: SAVE}, 0.5)
+    at = lambda x, y: made[4 * (y * size[0] + x) :][:3]  # noqa: E731
+    assert at(20, 30) == at(39, 30) == mc._PINK[:3] and at(30, 30) == at(60, 60) == b"\xff\xff\xff"
+
+
 # -- the Cortex pointer -------------------------------------------------------------------------------------
 
 
@@ -1374,6 +1444,13 @@ def quartz(monkeypatch):
     return q
 
 
+def test_a_smaller_picture_is_drawn_smoothly(quartz):
+    quartz.CGBitmapContextCreateImage = lambda canvas: "image"
+    data = MacNative().smaller(bytes(4 * 1512 * 982), (1512, 982), (1280, 831))
+    contexts = [args[1:3] for name, args in quartz.calls if name == "CGBitmapContextCreate"]
+    assert len(data) == 4 * 1280 * 831 and contexts == [(1512, 982), (1280, 831)] and ("CGContextSetInterpolationQuality", ("CGBitmapContextCreate", "kCGInterpolationHigh")) in quartz.calls
+
+
 def test_a_retina_picture_is_drawn_in_points(quartz):
     """3024 x 1964 pixels become 1512 x 982, so that a place on the picture is a place for the mouse."""
     data = MacNative()._in_points(b"png")
@@ -1624,7 +1701,8 @@ def test_the_turn_has_only_the_macs_tools(control, monkeypatch):
         def agent_context(self, model=None):
             return 32768
 
-        def look(self, *a):
+        def look(self, *a, short):
+            assert short
             return {"answer": "A note.", "items": []}
 
         def chat_tools(self, messages, tools, *a, **k):
@@ -1661,7 +1739,7 @@ def test_the_model_hears_what_became_of_its_cards():
 def app_mac(monkeypatch, mac):
     control = mc.MacControl(mac)
     monkeypatch.setattr(api, "mac_control", control)
-    monkeypatch.setattr(api.llm, "look", lambda *a: {"answer": "A note.", "items": []}, raising=False)
+    monkeypatch.setattr(api.llm, "look", lambda *a, **k: {"answer": "A note.", "items": []}, raising=False)
     yield control
     control.switch_off()
 
@@ -1713,7 +1791,7 @@ def test_from_the_message_to_the_approved_click(local, owner, app_mac, mac, monk
     key = on(local, owner)
     shows(mac, TERMINAL, "secret title")
     script(monkeypatch, [call("mac_look")], [call("mac_click", x=150, y=100)], "Please approve it.")
-    monkeypatch.setattr(api.llm, "look", lambda *a: {"answer": "A secret prompt.", "items": []}, raising=False)
+    monkeypatch.setattr(api.llm, "look", lambda *a, **k: {"answer": "A secret prompt.", "items": []}, raising=False)
     with caplog.at_level("DEBUG"):
         done = chat(local, owner, message="Click in Terminal", mac=True, code=False)[-1][1]
         (card,) = done["agent"]["browser_actions"]
@@ -1751,7 +1829,7 @@ def test_a_rejected_card_loses_its_picture(local, owner, app_mac, mac, monkeypat
     on(local, owner)
     shows(mac, TERMINAL)
     script(monkeypatch, [call("mac_look")], [call("mac_key", key="Enter")], "Please approve it.")
-    monkeypatch.setattr(api.llm, "look", lambda *a: {"answer": "", "items": []}, raising=False)
+    monkeypatch.setattr(api.llm, "look", lambda *a, **k: {"answer": "", "items": []}, raising=False)
     (card,) = chat(local, owner, message="Press Enter", mac=True)[-1][1]["agent"]["browser_actions"]
     assert app_mac.asked and local.post(f"/browser-actions/{card['id']}/reject", headers=owner.headers).json()["details"]["picture"] == ""
     assert not app_mac.asked and mac.done == []
@@ -1767,7 +1845,7 @@ def test_full_autonomy_changes_nothing(control, mac):
         model = "m"
         replies = [[("calls", [{"function": {"name": "mac_look", "arguments": {}}}])], [("calls", [{"function": {"name": "mac_click", "arguments": {"x": 150, "y": 100}}}])], [("content", "Please approve.")]]
         agent_context = staticmethod(lambda model=None: 32768)
-        look = staticmethod(lambda *a: {"answer": "", "items": []})
+        look = staticmethod(lambda *a, **k: {"answer": "", "items": []})
 
         def chat_tools(self, *a, **k):
             yield from [*self.replies.pop(0), ("end", "stop")]
@@ -1794,7 +1872,7 @@ def test_while_it_works_the_page_can_only_stop_it(local, owner, app_mac, mac):  
 def test_stop_ends_the_turn(local, owner, app_mac, mac, monkeypatch):  # noqa: F811
     on(local, owner)
     script(monkeypatch, [call("mac_look")], [call("mac_type", text="x" * 2000)], "never")
-    monkeypatch.setattr(api.llm, "look", lambda *a: {"answer": "", "items": []}, raising=False)
+    monkeypatch.setattr(api.llm, "look", lambda *a, **k: {"answer": "", "items": []}, raising=False)
     found = []
     thread = threading.Thread(target=lambda: found.append(chat(local, owner, message="Type it", mac=True)))
     thread.start()
@@ -1849,7 +1927,7 @@ def test_closing_the_page_in_the_middle_ends_the_turn(web, server, app_mac, mac,
     headers = {"Authorization": f"Bearer {api.storage.create_session(int(user['id']))}"}
     assert app_mac.switch_on(int(user["id"])) is None
     script(monkeypatch, [call("mac_look")], [call("mac_type", text="x" * 2000)], "never")
-    monkeypatch.setattr(api.llm, "look", lambda *a: {"answer": "", "items": []}, raising=False)
+    monkeypatch.setattr(api.llm, "look", lambda *a, **k: {"answer": "", "items": []}, raising=False)
     with httpx.Client(base_url=server, headers=headers, timeout=10) as http:
         with http.stream("POST", "/chat/stream", json={"message": "Type it", "mac": True}) as answer:
             assert answer.status_code == 200, answer.read()

@@ -3,6 +3,7 @@
 anyio==4.16.0 ; sys_platform != 'emscripten'
 av==18.1.1 ; python_full_version < '3.12'
 av==19.1.0 ; python_full_version >= '3.12'
+cffi==2.1.1 ; sys_platform == 'darwin'
 click==8.5.1
 colorama==0.4.6 ; sys_platform == 'win32'
 ctranslate2==4.9.5
@@ -22,12 +23,14 @@ numpy==2.6.0 ; python_full_version >= '3.12'
 onnxruntime==1.32.0
 packaging==26.4
 protobuf==7.37.1
+pycparser==3.12 ; implementation_name != 'PyPy' and sys_platform == 'darwin'
 pyobjc-core==13.1 ; sys_platform == 'darwin'
 pyobjc-framework-applicationservices==13.1 ; sys_platform == 'darwin'
 pyobjc-framework-cocoa==13.1 ; sys_platform == 'darwin'
 pyobjc-framework-coretext==13.1 ; sys_platform == 'darwin'
 pyobjc-framework-quartz==13.1 ; sys_platform == 'darwin'
 pyyaml==6.0.5
+sounddevice==0.5.6 ; sys_platform == 'darwin'
 tokenizers==0.23.3
 tqdm==4.70.2
 truststore==0.10.5 ; sys_platform != 'emscripten'
