@@ -50,10 +50,10 @@ flowchart TB
 | **Workers** | Large tasks go through a Planner, Coder, Tester and Reviewer, one after the other. Each has its own context and tools. Tests count as passed by their exit code, not by what the model says. |
 | **Sandboxes** | C, Java, Python and Node commands run in throwaway Linux VMs through Apple's `container` tool: no network, read-only system, all capabilities dropped, limits on CPU, memory, processes and time. |
 | **Linux Desktop** | A VM with Chromium that you watch and control on the page. The agent reads the page's text there. For what the text can't show, it looks at a picture of the VM's screen and uses the VM's mouse and keyboard. |
-| **Mac Control** | The agent uses real Mac apps. It finds buttons through macOS Accessibility first and looks at a picture only if it has to. A pink pointer shows each click before it happens. |
+| **Mac Control** | The agent uses real Mac apps. It finds buttons through macOS Accessibility first and looks at a picture only if it has to. A pink pointer shows each click before it happens. Simple commands such as "pause the music" or "open Google Chrome" are done at once, without the model. |
 | **Connectors** | The agent looks things up in Gmail, Google Calendar, Google Drive and GitHub, or in any other [MCP](https://modelcontextprotocol.io) server that you add. Reading happens at once. Sending, creating and deleting wait on a card that shows every detail. |
 | **Routines** | Questions that Cortex answers by itself daily, weekly, every few minutes or on a cron schedule, each in its own chat, for example "Which unread emails need an answer?". A routine only reads. What would send or change something waits on a card. It runs while the app is running and steps aside when you use the model. |
-| **Dictate and Live Voice** | Speech to text with Whisper on the CPU, spoken answers with macOS's own `say`. Live Voice listens in the app, so it works while another app is in front. |
+| **Dictate and Live Voice** | Speech to text with Whisper on the CPU. Live Voice listens in the app, so it works while another app is in front. It does what you say silently. With **Speak replies** on, macOS's own `say` reads a short answer aloud. |
 
 ## Trust boundaries and limitations
 
@@ -75,7 +75,7 @@ These run with different levels of isolation, and the difference matters.
 - A connector's server decides itself which of its tools it calls read-only, and those run without a card. A server on your Mac runs with your rights. Add only servers you trust. What the agent looks up is sent to that service, and a mail or document it reads can try to influence what it looks up next.
 - *Full Autonomy* lets the agent edit, run commands, push, open pull requests and merge in one project without a card. Merges still need passed checks and a clean review. Folder limits, protected branches, the search for secrets and the sandbox stay. Mac Control, connectors and browser actions keep their cards.
 - Answers are as good as the local model. The default needs a Mac with plenty of memory.
-- Live Voice has no echo cancellation, so headphones work better than loudspeakers.
+- Live Voice hears everything in the room, also music and videos, and sends what it understands. It is deaf while Cortex works or speaks, so use Stop to interrupt it.
 - The agent features need macOS on Apple silicon. The workspace runs elsewhere too.
 
 ## Quickstart

@@ -23,10 +23,9 @@ from .speech import SpeechError
 RATE = 16_000
 BLOCK = 512  # samples, 32 ms
 QUIET, LONGEST, BEFORE = 1.5, 60.0, 0.6  # seconds: of silence that end a message, of the longest one, and kept from before it began
-STARTS, INTERRUPTS, LEAST = 0.12, 0.3, 0.25  # seconds of sound that begin a message, that interrupt an answer, and that a message needs
+STARTS, LEAST = 0.12, 0.25  # seconds of sound that begin a message, and that a message needs
 SOFTEST = 0.006  # what is quieter is never speech. 1 is the loudest there is
-AFTER_ANSWER = 0.7  # seconds in which the answer can still come out of the loudspeaker
-MODES = ("listening", "speaking", "idle")  # speaking: an answer is read aloud, and only a clearly louder voice counts
+AFTER_ANSWER = 0.7  # seconds of sound after an answer that are thrown away too: its end can still be in the room
 SILENT_HINT, SILENT_END, GONE = 2.0, 20.0, 3.0  # seconds without any sound at all, and without the microphone
 CORNER_SECONDS = 0.1
 MICROPHONE_PANE = "System Settings > Privacy & Security > Microphone"
@@ -46,9 +45,8 @@ class Microphone(Protocol):
 
 @dataclass
 class Heard:
-    """What the user has said, not yet as text. itself: it can also be the answer from the loudspeaker."""
+    """What the user has said, not yet as text."""
 
-    itself: bool
     parts: list[bytes]
     seconds: float
     voiced: float
@@ -76,9 +74,6 @@ class Ear:
         self.mode = "listening"
         self.level = 0.0
         self._floor = 0.004  # how loud the room is
-        self._echo, self._knows_echo = 0.0, False  # how loud an answer comes back from the loudspeaker
-        self._spoke = 0.0
-        self._since_answer = math.inf
         self._begin()
 
     def _begin(self) -> None:
@@ -87,22 +82,20 @@ class Ear:
         self._loud = 0.0
 
     def set(self, mode: str) -> None:
-        if mode == self.mode == "listening":  # after an interruption it listens already, and has the first words
-            return
-        if self.mode == "speaking" and mode != "speaking":
-            self._since_answer, self._knows_echo = 0.0, True
-        if mode == "speaking":
-            self._spoke = 0.0
         self.mode = mode
         self._begin()
 
-    def hear(self, block: bytes) -> Heard | str | None:
-        """What the user has said, if that is over now. "interrupted": the user speaks over the answer, and what they say comes later."""
-        seconds = len(block) / 2 / RATE
-        self._since_answer += seconds
+    def deaf(self) -> None:
+        """Nothing of what it has heard so far counts: this Mac itself speaks."""
+        self.level = 0.0
+        self._begin()
+
+    def hear(self, block: bytes) -> Heard | None:
+        """What the user has said, if that is over now."""
         if self.mode == "idle":
             self.level = 0.0
             return None
+        seconds = len(block) / 2 / RATE
         self.level = level = loudness(block)
         return self._go_on(block, level, seconds) if self._heard else self._wait(block, level, seconds)
 
@@ -126,29 +119,17 @@ class Ear:
         self.mode = "idle"  # until it is text and the page has decided what comes next
         return heard
 
-    def _wait(self, block: bytes, level: float, seconds: float) -> str | None:
-        speaking = self.mode == "speaking"
+    def _wait(self, block: bytes, level: float, seconds: float) -> None:
         self._before = [*self._before, block][-(int(BEFORE / seconds) + 1) :]
-        # The microphone hears the answer too, so the user has to be clearly louder.
-        needed = max(0.03, self._echo * 1.8) if speaking else max(SOFTEST, self._floor * 3)
-        if speaking:
-            self._spoke += seconds
-        if level > needed and not (speaking and self._spoke < (0.5 if self._knows_echo else 1.5)):
+        if level > max(SOFTEST, self._floor * 3):
             self._loud += seconds
-        elif speaking:
-            self._loud = max(0.0, self._loud - seconds)
-            self._echo = max(self._echo * 0.5 ** (seconds / 1.5), level)  # forgotten slowly: one cough must not make it deaf for the user
         else:
             self._loud = 0.0
             self._floor += (level - self._floor) * (0.3 if level < self._floor else 0.02)
-        if self._loud < (INTERRUPTS if speaking else STARTS):
-            return None
-        heard = Heard(speaking or self._since_answer < AFTER_ANSWER, self._before, len(self._before) * seconds, self._loud)
-        if speaking:
-            self.set("listening")
-        self._begin()
-        self._heard = heard
-        return "interrupted" if speaking else None
+        if self._loud >= STARTS:
+            heard = Heard(self._before, len(self._before) * seconds, self._loud)
+            self._begin()
+            self._heard = heard
 
 
 def open_microphone(take: Callable[[bytes], None]) -> Microphone:
@@ -199,10 +180,11 @@ class Session:
 
 
 class Listener:
-    """transcribe: a WAV into text. hush: ends what is read aloud. in_corner: whether the mouse is where it stops everything."""
+    """transcribe: a WAV into text. hush: ends what is read aloud. in_corner: whether the mouse is where it stops everything.
+    speaking: whether this Mac reads an answer aloud now. What the microphone gives then is thrown away, whatever the page says, so an answer never becomes a message."""
 
-    def __init__(self, transcribe: Callable[[bytes, str], str], hush: Callable[[], None], in_corner: Callable[[], bool], microphone: Callable[[Callable[[bytes], None]], Microphone] = open_microphone) -> None:
-        self._transcribe, self._hush, self._in_corner, self._open = transcribe, hush, in_corner, microphone
+    def __init__(self, transcribe: Callable[[bytes, str], str], hush: Callable[[], None], in_corner: Callable[[], bool], speaking: Callable[[], bool] = lambda: False, microphone: Callable[[Callable[[bytes], None]], Microphone] = open_microphone) -> None:
+        self._transcribe, self._hush, self._in_corner, self._speaking, self._open = transcribe, hush, in_corner, speaking, microphone
         self._lock = threading.Lock()
         self._session: Session | None = None
 
@@ -273,6 +255,7 @@ class Listener:
         ear, done = Ear(), 0
         told = last = time.monotonic()
         silent: float | None = 0.0  # None as soon as there was any sound
+        deaf = 0.0  # seconds of sound that are still thrown away
         while not session.over.is_set():
             try:
                 block = session.blocks.get(timeout=0.25)
@@ -291,11 +274,13 @@ class Listener:
                     yield {"hint": NO_SOUND}
                 if silent is not None and silent >= SILENT_END:
                     return session.end(NO_SOUND)
-            found = ear.hear(block) if block else None
-            if found == "interrupted":
-                self._hush()
-                yield {"interrupted": True}
-            elif isinstance(found, Heard):
+            if self._speaking():
+                deaf = AFTER_ANSWER
+            if deaf > 0:
+                deaf -= len(block) / 2 / RATE
+                block = b""
+                ear.deaf()
+            if found := ear.hear(block) if block else None:
                 yield {"transcribing": True}
                 try:
                     text = self._transcribe(found.wav(), "audio/wav")
@@ -305,7 +290,7 @@ class Listener:
                     session.blocks.get_nowait()
                 last = time.monotonic()
                 if not session.over.is_set() and session.number == done:  # else the user did something else
-                    yield {"text": text.strip(), "itself": found.itself}
+                    yield {"text": text.strip()}
             elif time.monotonic() - told >= 0.15:  # also tells soon when the page is gone
                 told = time.monotonic()
                 yield {"level": round(ear.level, 4)}

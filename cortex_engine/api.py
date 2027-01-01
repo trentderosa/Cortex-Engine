@@ -91,6 +91,7 @@ from .core.search_tool import (
     build_search_tool,
 )
 from .core import google_account
+from .core import mac_fast
 from .core.mac_control import BY_CARD as MAC_BY_CARD
 from .core.mac_control import OFF as MAC_OFF
 from .core.mac_control import MAC_STEPS, Busy, MacControl, MacTurn, do_approved, mac_messages
@@ -179,7 +180,7 @@ dictation = Dictation()
 speaker = Speaker()
 connector_hub = Hub()  # opens a connection only when a connector that the user switched on is needed
 mac_control = MacControl()  # off until the user switches it on
-listener = Listener(lambda sound, kind: dictation.transcribe(sound, kind), lambda: speaker.stop(), lambda: mac_control.in_corner())  # so is Live Voice
+listener = Listener(lambda sound, kind: dictation.transcribe(sound, kind), lambda: speaker.stop(), lambda: mac_control.in_corner(), lambda: speaker.speaking())  # so is Live Voice
 embedded_scheduler: BackgroundScheduler | None = None
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024
@@ -1219,10 +1220,13 @@ def _mac_without_chat() -> None:
 def _ask_mac_agent(
     mac: MacTurn, conversation_id: str, history: list[dict], question: str, model: str, signal: StopSignal, effort: str | None, chat_request: ChatRequest
 ) -> Generator[tuple[str, object], None, None]:
-    messages = mac_messages(question, chat_service._trim_history(history), _users_now(chat_request), MAC_STEPS, _local_store().list_browser_actions(conversation_id), _last_steps(conversation_id))
+    command = mac_fast.read(question)
+    if command and not mac_fast.fits(mac, command):
+        command = None
+    messages = [] if command else mac_messages(question, chat_service._trim_history(history), _users_now(chat_request), MAC_STEPS, _local_store().list_browser_actions(conversation_id), _last_steps(conversation_id))
     try:
-        with mac_control.work(signal):
-            yield from run_agent(llm, None, messages, model, signal=signal, effort=effort, browser=mac, limits=(MAC_STEPS, 0))
+        with mac_control.work(signal, hands=not command):
+            yield from mac_fast.fast_turn(mac, command, signal) if command else run_agent(llm, None, messages, model, signal=signal, effort=effort, browser=mac, limits=(MAC_STEPS, 0))
     except Busy as exc:
         raise LLMError(str(exc)) from exc
     finally:
@@ -2411,7 +2415,7 @@ SIGNED_IN_SECONDS = 2.0  # how often an open microphone checks that its user is 
 
 class ListenMode(BaseModel):
     key: str = Field(min_length=1, max_length=40)
-    mode: Literal["listening", "speaking", "idle"]
+    mode: Literal["listening", "idle"]
     number: int = Field(ge=1)
 
 
@@ -3031,7 +3035,7 @@ def chat_stream(chat_request: ChatRequest, request: Request):
             logger.exception("chat_stream_save_failure")  # the log formatter drops the exception's text
             yield _sse_error(SAVE_FAILED, 503, sent_content)
             return
-        _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, final_answer, active_model, with_title=not (agent and agent["stopped"]), from_web=bool(browser))
+        _learn_from_turn(conversation_id, user, workspace, turn, sanitized_message, final_answer, active_model, with_title=not (agent and (agent["stopped"] or agent.get("fast"))), from_web=bool(browser))
         source_rows = [
             {"source": source, "score": round(score, 3), "preview": text[:180]}
             for score, source, text in final_hits

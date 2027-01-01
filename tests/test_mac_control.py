@@ -48,6 +48,7 @@ class Stand_in:
         self.pixels = bytes(4 * SIZE[0] * SIZE[1])
         self.on = lambda what: None  # called after each thing that is done
         self.listed, self.moved = [], False  # what accessibility tells about the window in front
+        self.music, self.reacts = {}, True  # the players that are open, as {name: playing or paused}
         self.apps, self.comes = {}, True  # what is installed, as {name: (App, path)}, and whether it comes to the front
 
     def problem(self, ask=False):
@@ -96,6 +97,17 @@ class Stand_in:
         self._did("url", url)
         if self.comes:
             shows(self, CHROME, "New Tab")
+
+    def players(self):
+        return list(self.music)
+
+    def player_state(self, name):
+        return self.music.get(name, "")
+
+    def press_player(self, name, action):
+        self._did("player", name, action)
+        if action in ("play", "pause") and self.reacts:
+            self.music[name] = {"play": "playing", "pause": "paused"}[action]
 
     def mouse_place(self):
         return self.pointer
