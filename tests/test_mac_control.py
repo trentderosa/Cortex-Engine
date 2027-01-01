@@ -521,6 +521,18 @@ def test_keys_that_press_a_button_or_send(control, mac, focus, act, asks):
     assert bool(hand.actions) is asks and bool(mac.done) is not asks
 
 
+@pytest.mark.parametrize("label, asks", [
+    *((label, True) for label in ("Confirm", "Confirm and pay", "Place bid", "Book now", "Reserve", "Sell 2 tickets", "Withdraw", "Merge pull request", "Confirm squash and merge", "Start your 7-day free trial", "Upgrade now", "Close account", "Cancel subscription", "Clear history", "Overwrite", "Replace", "Invite",
+        "Withdraw $1,250.00 to bank account", "Confirm payment of $1,299.99", "Sell 1,000 shares of AAPL now", "Book now for $120", "Book flight", "Reserve table", "Complete booking", "Bid $25", "Squash and merge", "Rebase and merge")),
+    *((label, False) for label in ("Save", "Next", "Play", "Cancel", "Close", "Books", "Book of Love", "Booking.com", "Trade winds", "Replacement parts", "Confirmation", "Accept all cookies", "Reserve Bank raises interest rates again today")),
+])  # fmt: skip
+def test_a_button_that_pays_sends_or_deletes_by_another_name_needs_a_card(control, mac, label, asks):
+    shows(mac, CHROME, labels=[label])
+    hand = fresh(control)
+    hand.mac_click(50, 60)
+    assert bool(hand.actions) is asks and (mac.done == []) is asks
+
+
 @pytest.mark.parametrize("focus, act", [
     (Element(App(18, "Mitteilungen", "com.apple.notificationcenterui")), lambda h: h.mac_type("ok\n")), (Element(SPOTLIGHT), lambda h: h.mac_type("send message")), (Element(SPOTLIGHT), lambda h: h.mac_type("message Anna")), (Element(SPOTLIGHT), lambda h: h.mac_key("Tab")),
     (Element(SPOTLIGHT), lambda h: h.mac_type("setup.command")), (Element(FINDER, ("In den Papierkorb legen",), role="AXMenuItem"), lambda h: h.mac_click(50, 60)), (Element(NOTES, ("Delete",), role="AXMenuItem"), lambda h: h.mac_click(50, 60)), (Element(FINDER, ("Open",), role="AXMenuItem"), lambda h: h.mac_click(50, 60)),

@@ -110,3 +110,8 @@ def test_the_check_notices_a_missing_package():
     modules = _imported_modules("import os, httpx\ndef f():\n    from docx import Document\n")
     assert modules == {"httpx", "docx"}
     assert _undeclared(modules, _declared("# httpx\nPython_Docx>=1.1  # Word files\n-r other.txt\n")) == {"httpx"}
+
+
+def test_the_client_that_sends_mail_is_tested_in_the_version_that_is_used():
+    pin = re.compile(r"^httplib2==(\S+)", re.MULTILINE)
+    assert pin.search(_read("requirements-dev.txt"))[1] == pin.search(_read("requirements-local.txt"))[1]

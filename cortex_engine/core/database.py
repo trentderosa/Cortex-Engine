@@ -142,6 +142,18 @@ class PostgresDatabase:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
 
 
+def keep_private(path: Path) -> None:
+    """For Local Cortex: other accounts of this computer can't read the chats. SQLite gives its extra files the same rights as the database."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.touch(mode=0o600)
+        for file in (path, *(path.with_name(path.name + end) for end in ("-journal", "-wal", "-shm"))):
+            if file.exists():
+                file.chmod(0o600)
+    except OSError:  # a drive without such rights, or the file of somebody else
+        pass
+
+
 class SQLiteDatabase:
     is_postgres = False
 

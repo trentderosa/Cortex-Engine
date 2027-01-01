@@ -774,6 +774,7 @@ class ChatStorage:
                     # Emails are not verified at sign-up, so someone else may have registered this one
                     # first. Taking it over must also end their sessions.
                     conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (int(existing["id"]),))
+                    conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ?", (int(existing["id"]),))
                 conn.execute(
                     "UPDATE users SET password_hash = ?, plan = 'creator' WHERE email = ?",
                     (password_hash, normalized),
@@ -858,6 +859,9 @@ class ChatStorage:
                 "UPDATE users SET password_hash = ? WHERE id = ?",
                 (new_hash, user_id),
             )
+            # Whoever else is signed in may be the reason for the new password.
+            conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
             return cur.rowcount > 0
 
     def create_password_reset_token(self, email: str, ttl_minutes: int = 30) -> str | None:

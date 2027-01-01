@@ -1296,6 +1296,21 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 - **Checked on this Mac:** `scripts/live_fast_check.py --open "Google Chrome" Spotify "Google Chrome"` (new): 0.21 s, 0.05 s, 0.05 s, and "pause the music" with a paused Spotify did nothing (0.02 s). **Not checked:** a real Play, Pause while music plays, Next and Previous, because Spotify can play on a phone and nobody was there: run it with `--music`. That a press in the menu of an app behind others works, and that its state follows within about a second, was checked with Calculator. Apple Music was not open.
 - **Limits:** Live Voice still hears nothing while a longer turn of the model goes on. It still hears music from loudspeakers and can take a lyric for a message.
 
+## 0.51 Audit of Local Cortex (2026-12-31, branch `fix/local-cortex-deep-audit`)
+
+Found and fixed, each with a regression test:
+
+- **A mail could be sent twice.** Google's client uses `httplib2`, which sends a request again by itself if the server hangs up without an answer, whatever its `RETRIES` says. One approved card could so send a mail, make an event or a draft twice. Shown with a real connection: 2 POSTs before, 1 now (`only_once` in `scripts/google_mcp_server.py`). Reading is still tried again. If there is no answer to something that writes, it no longer says "Google did not do this", because nobody knows.
+- **A new password left every other session signed in**, and open reset links valid. Now it ends all of them, and Mac Control and Live Voice too. This also holds on the hosted service; it needs no new setting.
+- **Mac Control could take a risky app for an ordinary one.** It kept the app of each process number for as long as the server ran, but macOS gives those numbers out again. Terminal with the old number of Notes would have been used without a card. Now macOS is asked each time (0.6 ms more per look).
+- **Buttons that pay or delete by another name** were pressed without a card: Confirm, Place bid, Book now, Sell, Withdraw, Merge pull request, Start free trial, Close account, Cancel subscription, Overwrite and others. Only short labels that begin like that count. A song called "Replace This Heart" makes a card too; that is the safe side.
+- **Other accounts of the Mac could read all chats:** `cortex.db` had the rights 644. At each start it gets 600.
+- **A forgotten tab stayed signed in for ever:** what the page asks by itself (routines, desktop, Mac Control) renewed the session.
+
+Attacked without a finding: every route of the app in hosted mode (all local ones answer 403), servers of connectors that crash, hang, flood, refuse to end or answer with 60 MB, the folder limits (links, `..`, upper case, other spellings of `.env`), addresses of this Mac in other notations, redirects with a connector's secrets, Ollama switched off.
+Looked at once more afterwards, with the real app, a throwaway database and the real model, and no further pull request was needed: after `kill -9` in the middle of a routine the next start marks that run as failed; a second copy of the app leaves the routines to the first; a message of the user ends a running routine, was answered after 1.3 s, and the routine waits to start again; quitting took 0.2 s; no text of a message was in the log.
+Known and left: if Google's sign-in itself gets no answer in time, a mail counts as unclear although nothing was sent. A connector's server that ends properly but leaves a program of its own running, that program stays (the SDK ends the whole group only if the server doesn't end by itself). A hard link to `.env` under another name can be read, and only the user can make one.
+
 ## Next priorities (current; supersedes section 7 items 1–2)
 
 0. ~~Confirm the Render deploy~~ done: cortex-engine.com runs `main` in hosted mode since PR #4, and `/admin` works.
@@ -1309,13 +1324,14 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 6. **Local Cortex, next phase** (focus since 2026-12-27; Phase 1 is section 0.14). Phase 2 (undo, sandbox, commands) is done: section 0.15. Longer turns and Stop: section 0.16. Git and GitHub: section 0.17. Logs of failed checks: done, end of section 0.17. Evaluation suite: section 0.18, baseline 6 of 8, three rounds 21 of 24. The three things to tune there are done (sections 0.19 and 0.20): 24 of 24 at high with version 2 of the tasks. The bugs from section 0.20 and Full Autonomy: done, section 0.21. Review, CI, merge and cleanup as one loop: done, section 0.22. Live steps, Reviewer Model, fake tests and more pull request tools: done, section 0.23. The new coding prompt is measured and the evaluation repaired: section 0.24. The rule against unasked work: done, section 0.25. A second-family reviewer on planted bugs: a tie, section 0.26. Pre-Audit and workers: done, section 0.36; next there: an evaluation of the workers against the single loop. Next: harder pairs for the reviewers and harder tasks for the agent. Ideas: Stop on
    a command's approval card, other languages, Poetry and npm
    workspaces, automatic test runs after each approval.
-   **Mac Control:** Trent renews the Accessibility permission if the switch asks for it (section 0.42), runs `scripts/live_mac_pointer_check.py`, repeats his test (switch to Spotify, open GitHub in Chrome) and tries a drawing in Freeform or Excalidraw (sections 0.40 to 0.42).
-   **Live Voice:** Trent tries it with the real microphone, with another app in front, with and without headphones, after running `scripts/setup_dictation.py` again (sections 0.43 and 0.44).
+   **Mac Control:** Trent renews the Accessibility permission if the switch asks for it (section 0.42), runs `scripts/live_mac_pointer_check.py`, repeats his test with Live Voice ("open Spotify", "play", "pause the music", "open Google Chrome", section 0.50; `scripts/live_fast_check.py --music` does the music part alone) and tries a drawing in Freeform or Excalidraw (sections 0.40 to 0.42).
+   **Live Voice:** Trent tries it with the real microphone, with another app in front, once with Speak replies on (sections 0.43, 0.44 and 0.50).
 7. On hold by Trent's choice: Settings modal with account memory (see and forget). (The Send button cut off on narrow phones is fixed, section 0.21.)
 8. Replace FastAPI `on_event` with lifespan (clears the 6 deprecation warnings).
 
 ## Changelog (newest first)
 
+- **2026-12-31 (bj)**: Audit of Local Cortex: no mail twice, a new password ends all sessions, Mac Control never mixes up apps and asks for more buttons that pay or delete, a private database file. Suite **4,742 passed**, on SQLite and on Postgres 16. See section 0.51.
 - **2026-12-31 (bi)**: Live Voice is silent unless Speak replies is on and never hears itself, simple music and app commands run without the model, and finished routines show up in the sidebar. Suite **4,692 passed**, on SQLite and on Postgres 16. See section 0.50.
 - **2026-12-31 (bh)**: Routines in Local Cortex: scheduled questions for the local model that only read, wait for the user and leave everything else on a card. Suite **4,599 passed**, on SQLite and on Postgres 16. See section 0.49.
 - **2026-12-31 (bg)**: Connectors in Local Cortex: an MCP client, built-in Google Workspace and GitHub servers, a panel, and cards for everything that is not marked as read-only. Suite **4,500 passed**, on SQLite and on Postgres 16. See section 0.48.

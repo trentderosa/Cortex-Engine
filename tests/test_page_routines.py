@@ -129,11 +129,17 @@ class TestHosted:
         assert page.run("byId('openRoutinesBtn').style.display") == "none" and page.run("routinePoll") is None
 
 
-def test_looking_for_finished_routines_does_not_renew_the_session(panel, monkeypatch):
-    """The page does that by itself, so a tab that was forgotten would stay signed in."""
+def test_what_the_page_asks_by_itself_does_not_renew_the_session(panel, monkeypatch):
+    """Otherwise a tab that was forgotten would stay signed in, also if only its routines run."""
+    create(panel, "interval", Name="Morning mail", Minutes="60")
     renewed = []
     monkeypatch.setattr(api.storage, "touch_session", lambda *a, **k: renewed.append(1))
+    script(monkeypatch, "All quiet.")
+    api._local_store().change_routine(api._local_store().list_routines(api.storage.get_user_by_email(panel.run("currentUser.email"))["id"])[0]["id"], run_now=True)
+    assert api.routine_scheduler.tick() is True
     panel.run("followRoutines()")
+    assert "Morning mail" in panel.run(SIDEBAR), "it has loaded the list"
+    panel.run("(macOn = true, checkMacControl())")
     assert renewed == []
     panel.run("refreshConversationList()")
     assert renewed

@@ -68,6 +68,13 @@ _DIALOG_NAMES = {"securityagent", "coreservicesuiagent", "usernotificationcenter
 _ACTS = re.compile(
     r"\b(?:send|submit|post|publish|tweet|delete|remove|erase|discard|empty (?:the )?(?:trash|bin)|move to (?:the )?(?:trash|bin)|pay|buy|purchase|order|check ?out|donate|transfer|subscribe|unsubscribe|deactivate|sign ?out|log ?out"
     r"|shut ?down|restart|force quit|install|uninstall|allow|authorize|grant|reset|format|don.?t save)\b", re.IGNORECASE)  # fmt: skip
+# Words that mean this on a button. Only a short label that begins with one counts ("Confirm", "Place bid", "Sell 2 tickets"), so most songs and headlines don't make a card.
+_BUTTON_ACTS = re.compile(
+    r"\W*(?:confirm|approve|(?:place|raise|increase) (?:a |my |your )?bid|bid(?: now)?(?= ?\W*$| \$)|(?:book|reserve)(?= ?\W*$)|(?:book|reserve) (?:now|it|this|and|a|an|my|your|the|flights?|hotels?|rooms?|tables?|tickets?|seats?|stay|trip|appointments?)"
+    r"|(?:complete|finish|finali[sz]e|make) (?:my |your |the |a )?(?:booking|reservation|payment|transaction)|sell|trade(?= ?\W*$| now)|withdraw|deposit|redeem|upgrade|invite|merge|(?:squash|rebase) and merge|force.?push|deploy|overwrite|replace"
+    r"|clear (?:all|history|data|chat|everything)|(?:close|cancel|end) (?:my |your |this |the )?(?:account|subscription|membership|plan|order|booking|reservation|meeting)"
+    r"|(?:start|begin|try) (?:my |your |a |the )?(?:free |paid )?(?:\d+.day )?(?:free )?(?:trial|subscription|membership))\b(?:\W+\w+){0,7}\W*", re.IGNORECASE)  # fmt: skip
+_AMOUNT = re.compile(r"\d[\d.,]*")  # "1,250.00" is one word
 _SENDS = re.compile(r"\b(?:message|reply|comment|chat|mail)\b", re.IGNORECASE)  # a field where Enter may send
 _RUNS = re.compile(r"\.(?:command|terminal|tool|sh|zsh|app|pkg|mpkg|dmg|workflow|scpt|applescript|action|shortcut|jar|py|mobileconfig|prefpane|inetloc|fileloc|webloc)\b", re.IGNORECASE)
 _TOOLS_WINDOW = re.compile(r"^(?:DevTools|Developer Tools|Web Inspector)\b.*(?:127\.0\.0\.1|localhost|\[::1\]|Cortex Engine)", re.IGNORECASE)
@@ -650,7 +657,7 @@ class MacTurn:
         self.label = f"{self.label} in {_line(found['name'], 60)}"
         found["before"], self._typed = self._typed, self._typed + request["text"] if request["how"] == "type" else ""  # a text can come in parts
         # Pages in a browser often don't tell macOS what their buttons are, so what the model read there counts too. It can only add a card.
-        seen = item.label if item and _ACTS.search(item.label) else next((label for x, y, label in self._items for at in _places(request) if abs(x - at[0]) <= 30 and abs(y - at[1]) <= 20 and _ACTS.search(label)), "")
+        seen = item.label if item and _button_acts(item.label) else next((label for x, y, label in self._items for at in _places(request) if abs(x - at[0]) <= 30 and abs(y - at[1]) <= 20 and _button_acts(label)), "")
         known = _with_item(found, item)
         # First without the element's name, exactly as for mac_click: the name can only add a card, and never take one away.
         why = risks(request, found) or risks(request, known) or (request["how"] in ("click", "double", "drag") and seen and f"This can send, change or delete something: {_line(seen, 60)}")
@@ -947,6 +954,10 @@ def _always_asks(app: App | None) -> bool:
     return app is not None and (_is(app, _ASKS | _PRIVATE, _ASKS_NAMES | _PRIVATE_NAMES) or app.bundle.lower().startswith("com.jetbrains."))
 
 
+def _button_acts(label: str) -> bool:
+    return bool(_ACTS.search(label) or _BUTTON_ACTS.fullmatch(_AMOUNT.sub("1", label)))
+
+
 def risks(request: dict, found: dict) -> str:
     """Why the user has to approve this first, or "" if it is done at once."""
     how, apps = request["how"], found["apps"]
@@ -959,7 +970,7 @@ def risks(request: dict, found: dict) -> str:
         return "A password field is active."
     if any(app is None or not (app.name.strip() or app.bundle) for app in (apps[0], *(element.app for element in found["elements"]))):
         return "macOS does not tell which app or button this is. If that happens often, allow Accessibility again and restart the apps."
-    if how in ("click", "double", "drag") and (word := next((label for element in found["elements"] for label in element.labels if _ACTS.search(label)), None)):
+    if how in ("click", "double", "drag") and (word := next((label for element in found["elements"] for label in element.labels if _button_acts(label)), None)):
         return f"This can send, change or delete something: {_line(word, 60)}"
     if how == "key" and (request["key"] in _KEYS_ASK or re.fullmatch(r"Cmd\+.*Enter", request["key"])):
         return "This combination can close, send or log out."
@@ -967,7 +978,7 @@ def risks(request: dict, found: dict) -> str:
     spotlight = any(app is not None and app.bundle.lower() == "com.apple.spotlight" for app in apps)
     presses = how == "type" and "\n" in request["text"] or how == "key" and re.fullmatch(r"(?:(?:Ctrl|Option|Shift)\+)*(?:Enter|Space)", request["key"])
     if presses:
-        if word := next((label for label in (*focus.labels, focus.default) if _ACTS.search(label) or _SENDS.search(label) and not request.get("key", "").endswith("Space")), None):
+        if word := next((label for label in (*focus.labels, focus.default) if _button_acts(label) or _SENDS.search(label) and not request.get("key", "").endswith("Space")), None):
             return f"Enter or Space can send, change or delete something here: {_line(word, 60)}"
         if focus.unread and not spotlight:  # there Enter only opens what was typed, and what sends is refused before it is typed
             return "macOS does not tell what Enter or Space would press here."

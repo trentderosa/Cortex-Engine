@@ -31,18 +31,44 @@ class GoogleError(Exception):
     """The message is for the user."""
 
 
+def only_once():
+    """A connection that never sends a request that writes a second time. httplib2 does that by itself if the server hangs up without an answer, and a mail would be sent twice."""
+    import http.client
+
+    import httplib2
+
+    class Once(httplib2.Http):
+        def _conn_request(self, conn, request_uri, method, body, headers):
+            if method in ("GET", "HEAD"):
+                return super()._conn_request(conn, request_uri, method, body, headers)
+            wait = conn.getresponse
+
+            def answer():
+                try:
+                    return wait()
+                except http.client.HTTPException as exc:
+                    raise ConnectionAbortedError("no answer") from exc  # which is not tried again
+
+            conn.getresponse = answer
+            try:
+                return super()._conn_request(conn, request_uri, method, body, headers)
+            finally:
+                del conn.getresponse
+
+    return Once(timeout=SECONDS)
+
+
 def service(name: str, version: str):
     """A client for one of Google's services. A stand-in in the tests."""
     found = google_account.load()
     if not found:
         raise GoogleError(google_account.NOT_CONNECTED.format(python=sys.executable))
     import google_auth_httplib2
-    import httplib2
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build as build_service
 
     credentials = Credentials(None, refresh_token=found["refresh_token"], token_uri="https://oauth2.googleapis.com/token", client_id=found["client_id"], client_secret=found["client_secret"], scopes=google_account.SCOPES)
-    return build_service(name, version, http=google_auth_httplib2.AuthorizedHttp(credentials, http=httplib2.Http(timeout=SECONDS)), cache_discovery=False)
+    return build_service(name, version, http=google_auth_httplib2.AuthorizedHttp(credentials, http=only_once()), cache_discovery=False)
 
 
 def ask(request):
@@ -54,7 +80,11 @@ def ask(request):
     except Exception as exc:
         if type(exc).__name__ == "RefreshError":
             raise GoogleError(f"Google does not accept the saved sign-in any more. In Terminal, in the Cortex Engine folder, run again: {sys.executable} scripts/setup_google_mcp.py") from None
+        if type(exc).__name__ in ("ServerNotFoundError", "TransportError", "ConnectionRefusedError"):  # not even the sign-in was possible
+            raise GoogleError("Google could not be reached, so nothing was done. Check the internet connection.") from None
         status = getattr(getattr(exc, "resp", None), "status", None)
+        if getattr(request, "method", "GET") not in ("GET", "HEAD") and (status is None or str(status).startswith("5")):
+            raise GoogleError("Google did not answer, so nobody can tell whether this was done. Look there before it is tried again.") from None
         reasons = {"400": "it did not understand the request", "401": "the sign-in is not valid any more", "403": "this is not allowed, or its API is not switched on in the Google Cloud project", "404": "there is no such item", "429": "too many requests, try again later"}
         raise GoogleError(f"Google did not do this: {reasons.get(str(status), f'{type(exc).__name__} {status or str()}'.strip())}.") from None
 
