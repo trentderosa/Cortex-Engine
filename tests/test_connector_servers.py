@@ -332,3 +332,45 @@ def test_which_tools_only_read(module, reads, writes, deletes):
 
     found = {t.own_name: t for t in read_tools(asyncio.run(look()), {"name": "X"})}
     assert {name for name, t in found.items() if t.read_only} == reads and {name for name, t in found.items() if not t.read_only} == writes | deletes and {name for name, t in found.items() if t.destructive} == deletes
+
+
+@pytest.mark.parametrize("method, asked", [("POST", 1), ("DELETE", 1), ("GET", 2)])
+def test_what_writes_is_sent_to_google_only_once(method, asked):
+    """Against a real connection: if the server hangs up without an answer, httplib2 would send it again, and a mail would go out twice."""
+    pytest.importorskip("httplib2")
+    import socket
+    import threading
+
+    got, server = [], socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        for _ in range(3):
+            try:
+                one, _ = server.accept()
+            except OSError:
+                return
+            got.append(one.recv(65536))
+            one.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    with pytest.raises(OSError):
+        google.only_once().request(f"http://127.0.0.1:{server.getsockname()[1]}/send", method, body="mail" if method == "POST" else None)
+    server.close()
+    assert len([one for one in got if one]) == asked
+
+
+def test_it_does_not_say_that_a_mail_was_not_sent_if_nobody_knows():
+    class Request:
+        def __init__(self, method, error):
+            self.method, self.error = method, error
+
+        def execute(self):
+            raise self.error
+
+    class Failed(Exception):
+        def __init__(self, status):
+            self.resp = type("R", (), {"status": status})()
+
+    for method, error, words in (("POST", ConnectionAbortedError(), "nobody can tell"), ("POST", TimeoutError(), "nobody can tell"), ("DELETE", Failed(503), "nobody can tell"), ("POST", Failed(403), "not allowed"), ("GET", TimeoutError(), "did not do this")):
+        with pytest.raises(google.GoogleError, match=words):
+            google.ask(Request(method, error))

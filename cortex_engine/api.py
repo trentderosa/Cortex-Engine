@@ -110,6 +110,7 @@ from .core.sources_only import (
     memory_block,
     states_something,
 )
+from .core.database import keep_private
 from .core.storage import ChatStorage
 from .core.workspace_memory import (
     build_file_memory_item,
@@ -143,6 +144,8 @@ if allowed_origins:
 _database_warning = database_warning(os.environ, LLM_SETTINGS.local_only)
 if _database_warning:
     logger.warning("CORTEX_ENGINE_WARNING: %s", _database_warning)
+if LLM_SETTINGS.local_only:
+    keep_private(DB_PATH)
 storage = ChatStorage()
 live_store = LiveDataStore()
 chunks = load_knowledge_chunks(KNOWLEDGE_DIR)
@@ -769,7 +772,7 @@ def _current_user(request: HTTPConnection) -> dict | None:
             headers={"Set-Cookie": expired.headers["set-cookie"]},
         )
     user = _sync_creator_user_record(user, context="session")
-    asked_by_itself = request.scope.get("method") == "GET" and request.url.path == ROUTINES_URL  # the open page, every few seconds. That is no use of the app, so the session still ends
+    asked_by_itself = request.headers.get("X-By-Itself") == "1"  # the open page, every few seconds. That is no use of the app, so the session of a forgotten tab still ends
     if user and SESSION_SLIDING_RENEWAL and not asked_by_itself:
         storage.touch_session(token, ttl_days=SESSION_TTL_DAYS)
     return user
@@ -1970,10 +1973,9 @@ def change_password(body: ChangePasswordRequest, request: Request, response: Res
     if not changed:
         raise HTTPException(status_code=400, detail="Current password is incorrect or password update failed.")
 
-    token = _token_from_request(request)
-    if token:
-        storage.delete_session(token)
-    _clear_session_cookie(response)
+    _clear_session_cookie(response)  # its session has ended, like all others of this account
+    mac_control.switch_off()
+    listener.end()
     return {"status": "ok", "detail": "Password changed. Please log in again."}
 
 

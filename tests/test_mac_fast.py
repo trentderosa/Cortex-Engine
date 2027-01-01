@@ -266,3 +266,17 @@ def test_the_menu_of_a_player(monkeypatch):
 def test_a_player_in_another_language_is_left_to_the_model(monkeypatch):
     native = Ax({"Wiedergabe": ["Abspielen"]}).install(monkeypatch)
     assert native.players() == [] and native.player_state("Spotify") == ""
+
+
+def test_a_process_number_that_was_used_before_is_another_app(monkeypatch):
+    """macOS gives them out again. Terminal must never count as the app that had its number before."""
+    import types
+
+    running = {5: types.SimpleNamespace(localizedName=lambda: "Notes", bundleIdentifier=lambda: "com.apple.Notes")}
+    monkeypatch.setitem(mac_native.sys.modules, "AppKit", types.SimpleNamespace(NSRunningApplication=types.SimpleNamespace(runningApplicationWithProcessIdentifier_=running.get)))
+    native = MacNative()
+    assert native._app(5, "Notes") == App(5, "Notes", "com.apple.Notes")
+    running[5] = types.SimpleNamespace(localizedName=lambda: "Terminal", bundleIdentifier=lambda: "com.apple.Terminal")
+    assert native._app(5, "Terminal") == App(5, "Terminal", "com.apple.Terminal") == native._app(5)
+    del running[5]
+    assert native._app(5, "gone") == App(5, "gone", "")

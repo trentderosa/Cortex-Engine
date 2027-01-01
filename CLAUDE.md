@@ -90,7 +90,8 @@ turns on an external API or web search.
 - **Tests enforce this.** Any code path that can reach the network needs a test proving it is
   unreachable in local-only mode (e.g. mock the HTTP client and assert zero calls).
 - Logs never contain message bodies, document contents, memory text, or secrets.
-- The database keeps only SHA-256 hashes of session and password-reset tokens (`_hash_token` in `core/storage.py`), never the tokens. Sessions last 30 days.
+- The database keeps only SHA-256 hashes of session and password-reset tokens (`_hash_token` in `core/storage.py`), never the tokens. Sessions last 30 days and are renewed by what the user does, not by what the page asks by itself (`X-By-Itself`). A new password ends all sessions and reset links of the account.
+- In Local Cortex only this macOS user can read the database file (`keep_private`).
 
 ## 3. Hybrid coding team
 

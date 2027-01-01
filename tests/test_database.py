@@ -441,3 +441,23 @@ def test_existing_sqlite_files_are_upgraded(tmp_path):
         conn.execute("CREATE TABLE conversations (id TEXT PRIMARY KEY, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)")
         conn.execute("INSERT INTO conversations (id) VALUES ('old')")
     assert ChatStorage(path).get_conversation_record("old")["title"] is None
+
+
+def test_other_accounts_of_the_computer_can_not_read_the_local_database(tmp_path):
+    import os
+    import sqlite3
+
+    from cortex_engine.core.database import keep_private
+
+    if os.name == "nt":
+        return
+    new, old = tmp_path / "a" / "new.db", tmp_path / "old.db"
+    with sqlite3.connect(old) as conn:
+        conn.execute("CREATE TABLE t (x)")
+    old.chmod(0o644), (tmp_path / "old.db-wal").touch(0o644)
+    keep_private(new), keep_private(old)
+    assert [path.stat().st_mode & 0o777 for path in (new, old, tmp_path / "old.db-wal")] == [0o600] * 3
+    with sqlite3.connect(old) as conn:
+        conn.execute("INSERT INTO t VALUES (1)")
+    with sqlite3.connect(new) as conn:
+        conn.execute("CREATE TABLE t (x)")

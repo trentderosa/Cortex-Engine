@@ -858,6 +858,9 @@ class ChatStorage:
                 "UPDATE users SET password_hash = ? WHERE id = ?",
                 (new_hash, user_id),
             )
+            # Whoever else is signed in may be the reason for the new password.
+            conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
             return cur.rowcount > 0
 
     def create_password_reset_token(self, email: str, ttl_minutes: int = 30) -> str | None:

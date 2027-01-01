@@ -98,9 +98,6 @@ MAX_NODES = 4000
 
 
 class MacNative:
-    def __init__(self) -> None:
-        self._apps: dict[int, App] = {}
-
     # -- may it work here ----------------------------------------------------------------------
     def problem(self, ask: bool = False) -> str | None:
         """Why Mac Control can't work now, in plain words, or None.
@@ -221,16 +218,11 @@ class MacNative:
         return made
 
     def _app(self, pid: int, name: str = "") -> App:
+        """Asked each time: macOS gives the number of an app that has ended to another one, and then the rules for that one count."""
         from AppKit import NSRunningApplication
 
-        known = self._apps.get(pid)
-        if known is None or (name and known.name != name and not known.bundle):
-            running = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-            known = App(pid, str((running and running.localizedName()) or name), str((running and running.bundleIdentifier()) or ""))
-            if len(self._apps) > 500:
-                self._apps.clear()
-            self._apps[pid] = known
-        return known
+        running = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        return App(pid, str((running and running.localizedName()) or name), str((running and running.bundleIdentifier()) or ""))
 
     def _ask(self, element: object, name: str) -> object:
         import ApplicationServices as ax

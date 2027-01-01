@@ -1474,7 +1474,7 @@
     async function checkMacControl() {
       const chat = conversationId, sending = sendEl.disabled;
       try {
-        const res = await apiFetch(MAC_URL);
+        const res = await apiFetch(MAC_URL, { byItself: true });
         const data = await res.json();
         if (!macOn) return;
         if (res.ok && data.on) { // while a message is on its way, a new chat may have its number only on one side
@@ -2831,8 +2831,8 @@
     }
 
     async function apiFetch(url, options = {}) {
-      const opts = { ...options };
-      opts.headers = { ...(opts.headers || {}) };
+      const { byItself, ...opts } = options; // byItself: a timer asks, so it does not count as using the app
+      opts.headers = { ...(opts.headers || {}), ...(byItself ? { "X-By-Itself": "1" } : {}) };
       opts.credentials = "include";
       const signedIn = !!currentUser;
       if (signedIn) opts.headers["X-Signed-In"] = "1"; // without a valid session the server then answers 401
@@ -3236,7 +3236,7 @@
       const before = routineSeen;
       routineSeen = mark;
       if (mark === before || (before === null && !routines.some(routine => routine.chat_id))) return false;
-      await refreshConversationList();
+      await refreshConversationList({ byItself: true });
       return before !== null;
     }
 
@@ -3246,21 +3246,21 @@
       clearTimeout(routinePoll);
       if (!routinesAvailable()) return;
       const soon = routines.some(routine => routine.running || routine.run_now);
-      routinePoll = setTimeout(() => (soon && routinesPaneEl.open ? showRoutines(status) : followRoutines()), soon ? ROUTINE_SOON : ROUTINE_LATER);
+      routinePoll = setTimeout(() => (soon && routinesPaneEl.open ? showRoutines(status, true) : followRoutines()), soon ? ROUTINE_SOON : ROUTINE_LATER);
     }
 
     async function followRoutines() {
       if (!routinesAvailable()) return;
       let routines = [];
       try {
-        ({ routines } = await routineRequest("", "GET"));
-        if (await noticeRoutines(routines) && routinesPaneEl.open) return showRoutines(routineEl("Status").textContent);
+        ({ routines } = await routineRequest("", "GET", null, true));
+        if (await noticeRoutines(routines) && routinesPaneEl.open) return showRoutines(routineEl("Status").textContent, true);
       } catch (_) { /* the next look may work */ }
       lookAgain(routines);
     }
 
-    async function routineRequest(path, method, body) {
-      const res = await apiFetch(`/api/local/routines${path}`, { method, ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
+    async function routineRequest(path, method, body, byItself = false) {
+      const res = await apiFetch(`/api/local/routines${path}`, { method, byItself, ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
       const data = await res.json();
       if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please check what you entered and try again.");
       return data;
@@ -3343,10 +3343,10 @@
       return row;
     }
 
-    async function showRoutines(status = "") {
+    async function showRoutines(status = "", byItself = false) {
       clearTimeout(routinePoll);
       try {
-        const { routines } = await routineRequest("", "GET");
+        const { routines } = await routineRequest("", "GET", null, byItself);
         const open = [...routineEl("List").children].map(row => !!row.querySelector("details")?.open);
         routineEl("List").replaceChildren(...routines.map(renderRoutine));
         [...routineEl("List").children].forEach((row, i) => { const box = row.querySelector("details"); if (box && open[i]) box.open = true; });
@@ -3485,7 +3485,7 @@
       const turn = ++desktopTurn;
       let found = null;
       try {
-        const res = await apiFetch("/desktop");
+        const res = await apiFetch("/desktop", { byItself: true });
         found = res.ok ? await res.json() : null;
       } catch (_) {}
       if (turn !== desktopTurn || !desktopOpen) return;
@@ -4403,11 +4403,11 @@
     }
 
     // "Chats" always lists the chats without a project. Those of the open projects are in the tree above it.
-    async function refreshConversationList() {
-      await Promise.all([refreshGeneralChats(), ...projects.filter(p => openProjects.has(p.id)).map(p => loadProjectChats(p.id))]);
+    async function refreshConversationList({ byItself = false } = {}) {
+      await Promise.all([refreshGeneralChats(byItself), ...projects.filter(p => openProjects.has(p.id)).map(p => loadProjectChats(p.id, byItself))]);
     }
 
-    async function refreshGeneralChats() {
+    async function refreshGeneralChats(byItself = false) {
       const request = ++historyRequest; // a slow, older answer must not replace a newer one
       const failed = (reason) => {
         if (request !== historyRequest) return;
@@ -4417,7 +4417,7 @@
       };
       try {
         const includeIds = loadRecentConversationIds().join(",");
-        const res = await apiFetch(`/conversations?limit=50&general=true${includeIds ? `&include_ids=${encodeURIComponent(includeIds)}` : ""}`);
+        const res = await apiFetch(`/conversations?limit=50&general=true${includeIds ? `&include_ids=${encodeURIComponent(includeIds)}` : ""}`, { byItself });
         if (!res.ok) return failed(res.status);
         const data = await res.json();
         if (request !== historyRequest) return;
@@ -5183,13 +5183,13 @@
       renderProjectsList();
     }
 
-    async function loadProjectChats(projectId) {
+    async function loadProjectChats(projectId, byItself = false) {
       const list = projectChats.get(projectId) || { chats: null, all: false, failed: false, request: 0 };
       projectChats.set(projectId, list);
       const request = ++list.request; // a slow, older answer must not replace a newer one
       let chats = null;
       try {
-        const res = await apiFetch(`/conversations?limit=${list.all ? 200 : SHOWN_CHATS + 1}&workspace_id=${encodeURIComponent(projectId)}`);
+        const res = await apiFetch(`/conversations?limit=${list.all ? 200 : SHOWN_CHATS + 1}&workspace_id=${encodeURIComponent(projectId)}`, { byItself });
         if (res.ok) chats = (await res.json()).conversations || [];
       } catch (_) {}
       if (request !== list.request || projectChats.get(projectId) !== list) return;
