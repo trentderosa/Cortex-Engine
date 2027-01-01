@@ -1284,6 +1284,18 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 - **Results**: `ok`, `needs_approval` (a card waits in its chat), `failed`, `stopped`. Only `ok` and `needs_approval` write into the chat. The chat keeps the prompt and the answer of each run, but the model is not told earlier runs.
 - **Routes** `/api/local/routines` (list, add, `/{id}/switch`, `/{id}/run`, delete), 403 on hosted. **Page**: the Routines button next to Connectors.
 
+## 0.50 Silent Live Voice, commands without the model, and the routines' chats (2026-12-31, branch `fix/live-voice-silent-and-fast-control`)
+
+- **Silent by default:** the button "Mute answers" is now the checkbox **Speak replies**, off unless the user switches it on (`cortex_voice_speak` in the browser, the same for the page and the Companion). What the user has to do (a card, "continue", a problem) then stands next to "Listening".
+- **No echo:** while `say` speaks and for 0.7 s of sound after it, the app itself throws away what the microphone gives (`Listener`, `Speaker.speaking`), whatever the page says. So interrupting an answer by speaking louder is gone, with all that guessed whether it heard itself. Stop, Esc, the checkbox and the corner end an answer.
+- **`core/mac_fast.py`:** a message that is, as a whole, play, pause, play/pause, next or previous track, or open / switch to an installed app is done without the model and without a picture, and its chat gets no title from the model. Everything else, also "play the rearview playlist", "go to GitHub" or two things at once, goes to the model as before. It uses `MacTurn`'s tools, so Terminal still makes a card, and a macOS dialog still ends the turn. Only with Mac Control on in that chat.
+- **`mac_media`** (also a tool of the model): presses Play, Pause, Next or Previous in the menu of Spotify or Music through Accessibility. The menu tells whether music plays, so pause never starts it and can be repeated, and it is only called done when the menu shows it. AppleScript was tried first: macOS asks for each player whether it may be controlled, and the command hangs until somebody answers. Only with English menus; otherwise the model does it.
+- **"Open Google Chrome" went back to Spotify (from Trent's test):** the saved steps show what happened. "Pause music" was a turn of the model that clicked the button in Spotify's window, which is Play and Pause in one, looked, clicked again, and opened Spotify again each time another app came to the front: 14 steps, until Stop. Live Voice is deaf while a turn goes on, so "Open Google Chrome" said meanwhile was never heard. No turn for that sentence was saved.
+  The name was not misread: with the same chat and a pretend Mac, `qwen4:35b-a3b` opened Chrome in 12 of 12 tries, also before this change. That what was said was lost is concluded from the steps and the code, not seen live. Both causes are gone for these commands. In addition the model is told that the steps before were for an earlier message and only the newest one counts.
+- **Routines:** the page looks for finished runs also while the panel is closed (every 2 s while one runs or waits, otherwise every 15 s, only in Local Cortex), and loads the sidebar's list when something changed.
+- **Checked on this Mac:** `scripts/live_fast_check.py --open "Google Chrome" Spotify "Google Chrome"` (new): 0.21 s, 0.05 s, 0.05 s, and "pause the music" with a paused Spotify did nothing (0.02 s). **Not checked:** a real Play, Pause while music plays, Next and Previous, because Spotify can play on a phone and nobody was there: run it with `--music`. That a press in the menu of an app behind others works, and that its state follows within about a second, was checked with Calculator. Apple Music was not open.
+- **Limits:** Live Voice still hears nothing while a longer turn of the model goes on. It still hears music from loudspeakers and can take a lyric for a message.
+
 ## Next priorities (current; supersedes section 7 items 1–2)
 
 0. ~~Confirm the Render deploy~~ done: cortex-engine.com runs `main` in hosted mode since PR #4, and `/admin` works.
@@ -1304,6 +1316,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
+- **2026-12-31 (bi)**: Live Voice is silent unless Speak replies is on and never hears itself, simple music and app commands run without the model, and finished routines show up in the sidebar. Suite **4,692 passed**, on SQLite and on Postgres 16. See section 0.50.
 - **2026-12-31 (bh)**: Routines in Local Cortex: scheduled questions for the local model that only read, wait for the user and leave everything else on a card. Suite **4,599 passed**, on SQLite and on Postgres 16. See section 0.49.
 - **2026-12-31 (bg)**: Connectors in Local Cortex: an MCP client, built-in Google Workspace and GitHub servers, a panel, and cards for everything that is not marked as read-only. Suite **4,500 passed**, on SQLite and on Postgres 16. See section 0.48.
 - **2026-12-31 (bf)**: After the live test of (be): CNBC behind Yahoo, which refuses Render, and source links also where OpenAI's live feeds give none. Suite **4,324 passed**, on SQLite and on Postgres 16. See section 0.47.

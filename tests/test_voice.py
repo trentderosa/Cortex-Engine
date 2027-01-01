@@ -87,6 +87,19 @@ def test_it_ends_at_once(monkeypatch, by):
     speaker.stop(9)
 
 
+@pytest.mark.parametrize("body", ["import sys; sys.stdin.read()", "raise SystemExit(1)", LONG])
+def test_it_tells_whether_it_speaks(monkeypatch, body):
+    say, speaker = Say(monkeypatch, body), Speaker()
+    assert speaker.speaking() is False
+    thread = threading.Thread(target=lambda: speaker.speak("hi", 1))
+    thread.start()
+    if body == LONG:
+        until(speaker.speaking)
+        speaker.stop(1)
+    thread.join(5)
+    assert say.calls and speaker.speaking() is False
+
+
 def test_a_stop_that_arrives_first_counts(monkeypatch):
     say, speaker = Say(monkeypatch), Speaker()
     speaker.stop(7)
@@ -109,14 +122,21 @@ def test_what_can_not_be_spoken(monkeypatch):
 
 class Voice:
     def __init__(self):
-        self.said, self.stopped, self.wait = [], [], None
+        self.said, self.stopped, self.wait, self.busy = [], [], None, False
+
+    def speaking(self):
+        return self.busy
 
     def problem(self):
         return None
 
     def speak(self, text, number):
+        self.busy = True
         self.said.append(text)
-        return self.wait.wait(5) if self.wait else True
+        try:
+            return self.wait.wait(5) if self.wait else True
+        finally:
+            self.busy = False
 
     def stop(self, number=0):
         self.stopped.append(number)
@@ -165,7 +185,7 @@ def mic(monkeypatch):
     """No test ever opens a real microphone."""
     made = Mic()
     monkeypatch.setattr(listening, "GONE", 60.0)  # the stand-in is only heard when a test makes a sound
-    monkeypatch.setattr(api, "listener", Listener(lambda *a: api.dictation.transcribe(*a), lambda: api.speaker.stop(), lambda: api.mac_control.in_corner(), made.open))
+    monkeypatch.setattr(api, "listener", Listener(lambda *a: api.dictation.transcribe(*a), lambda: api.speaker.stop(), lambda: api.mac_control.in_corner(), lambda: api.speaker.speaking(), made.open))
     return made
 
 
@@ -226,6 +246,10 @@ def on(talk):
     assert talk.run("voice?.state") == "listening", talk.run("byId('voiceText').textContent")
 
 
+def aloud(talk):
+    talk.run("(byId('voiceSpeakInput').checked = true, byId('voiceSpeakInput').fire('change'))")
+
+
 def settle(mode):
     """Until the app has heard what the page wants, and has taken it over."""
     session = api.listener._session
@@ -257,14 +281,14 @@ def ear():
 
 
 def hears(ear, *levels):
-    """What came of it: "interrupted" and what was said."""
+    """What was said."""
     return [found for level, seconds in levels for block in sound(level, seconds) if (found := ear.hear(block))]
 
 
 def test_a_message_ends_with_a_pause(ear):
     assert hears(ear, (0.002, 1), (0.2, 1), (0.002, 1.3)) == [], "a short pause is not the end"
     (said,) = hears(ear, (0.002, 0.4))
-    assert 2.5 < said.seconds < 3.5 and not said.itself and ear.mode == "idle"
+    assert 2.5 < said.seconds < 3.5 and ear.mode == "idle"
     assert said.wav()[:4] == b"RIFF" and len(said.wav()) == 44 + 2 * round(said.seconds * RATE)
     assert hears(ear, (0.2, 1), (0.002, 2)) == [], "until the page says what comes next"
     ear.set("listening")
@@ -288,37 +312,6 @@ def test_the_longest_message(ear):
     assert 59 < said[0].seconds < 61
 
 
-def test_only_a_louder_voice_interrupts_an_answer(ear):
-    ear.set("speaking")
-    assert hears(ear, (0.05, 3)) == [], "its own voice from the loudspeaker"
-    assert hears(ear, (0.2, 0.5)) == ["interrupted"] and ear.mode == "listening"
-    (said,) = hears(ear, (0.002, 1.7))
-    assert isinstance(said, Heard) and said.itself
-
-
-def test_a_cough_does_not_make_it_deaf(ear):
-    ear.set("speaking")
-    assert hears(ear, (0.3, 0.2), (0.05, 6), (0.2, 0.2), (0.05, 0.07)) == [] and hears(ear, (0.2, 0.3)) == ["interrupted"]
-
-
-def test_the_first_words_of_an_interruption_stay(ear):
-    """The page can say "listening" before it has heard of the interruption."""
-    ear.set("speaking")
-    assert hears(ear, (0.05, 2), (0.2, 0.8)) == ["interrupted"]
-    ear.set("listening")
-    (said,) = hears(ear, (0.05, 0.3), (0.2, 0.8), (0.002, 1.7))
-    assert said.seconds > 3.4 and said.itself
-
-
-@pytest.mark.parametrize("pause, itself", [(0.1, True), (1.5, False)])
-def test_what_comes_just_after_an_answer_can_be_the_answer(ear, pause, itself):
-    ear.set("speaking")
-    hears(ear, (0.05, 2))
-    ear.set("listening")
-    (said,) = hears(ear, (0.002, pause), (0.2, 1), (0.002, 1.7))
-    assert said.itself is itself
-
-
 # -- the microphone -----------------------------------------------------------------------------------------
 
 
@@ -326,8 +319,8 @@ class Room:
     """A listener with stand-ins, and what it gives."""
 
     def __init__(self):
-        self.mic, self.corner, self.hushed, self.text = Mic(), False, 0, "Hello."
-        self.listener = Listener(self.transcribe, self.hush, lambda: self.corner() if callable(self.corner) else self.corner, self.mic.open)
+        self.mic, self.corner, self.hushed, self.text, self.speaks = Mic(), False, 0, "Hello.", False
+        self.listener = Listener(self.transcribe, self.hush, lambda: self.corner() if callable(self.corner) else self.corner, lambda: self.speaks, self.mic.open)
 
     def transcribe(self, wav, kind):
         assert kind == "audio/wav"
@@ -367,10 +360,39 @@ def test_the_microphone_is_on_only_while_somebody_listens(room):
 def test_from_sound_to_text(room):
     session, events = room.begin()
     room.mic.hear(0.2, 1), room.mic.hear(0.002, 1.7)
-    assert news(events, "transcribing") == {"transcribing": True} and news(events, "text") == {"text": "Hello.", "itself": False}
+    assert news(events, "transcribing") == {"transcribing": True} and news(events, "text") == {"text": "Hello."}
     room.mic.hear(0.2, 1), room.mic.hear(0.002, 1.7)
     assert room.listener.set_mode(session.key, "listening", 1)
     assert news(events, "text", "transcribing") == {"transcribing": True}
+    events.close()
+
+
+def test_it_hears_nothing_while_this_mac_speaks(room):
+    """Whatever the page says: an answer that is read aloud, and its end in the room, never become a message."""
+    session, events = room.begin()
+    room.speaks = True
+    room.mic.hear(0.3, 2)
+    for _ in range(3):  # until all of it was thrown away
+        next(events)
+    until(lambda: next(events) and session.blocks.empty())
+    room.speaks = False
+    room.mic.hear(0.3, listening.AFTER_ANSWER - 0.1), room.mic.hear(0.002, 3)
+    until(lambda: (event := next(events)) and set(event) == {"level"} and session.blocks.empty())
+    room.mic.hear(0.2, 1), room.mic.hear(0.002, 1.7)
+    assert news(events, "transcribing") == {"transcribing": True} and news(events, "text") == {"text": "Hello."}
+    events.close()
+
+
+def test_what_was_half_said_before_an_answer_is_gone(room):
+    session, events = room.begin()
+    room.mic.hear(0.2, 1)
+    until(lambda: next(events) and session.blocks.empty())
+    room.speaks = True
+    room.mic.hear(0.002, 0.1)
+    until(lambda: next(events) and session.blocks.empty())
+    room.speaks = False
+    room.mic.hear(0.002, 5)
+    until(lambda: (event := next(events)) and set(event) == {"level"} and session.blocks.empty())
     events.close()
 
 
@@ -485,6 +507,7 @@ def test_nothing_it_hears_is_logged(room, caplog):
 
 @needs_node
 def test_listen_send_speak_and_listen_again(talk, model, speaker, mic):
+    aloud(talk)
     assert talk.run("[byId('voiceBtn').style.display, byId('voiceBtn').textContent, voice]") == ["", "Live Voice: off", None] and mic.on == 0
     on(talk)
     assert mic.on == 1
@@ -521,43 +544,6 @@ def test_closing_the_page_switches_the_microphone_off(talk, open_page, mic):  # 
     until(lambda: mic.on == 0)
 
 
-@needs_node
-def test_the_user_interrupts_it_by_speaking(talk, model, speaker):
-    on(talk)
-    speaker.wait = threading.Event()
-    ask(talk)
-    assert talk.run("reach('speaking')") == "speaking"
-    settle("speaking")
-    model.text = "Stop that please"
-    talk.hear(0.05, 3), talk.hear(0.2, 0.5)
-    assert talk.run("reach('listening')") == "listening"
-    until(lambda: speaker.stopped)
-    talk.hear(0.002, 1.7)
-    assert talk.run("count(2)") == 2 and "Stop that please" in sent(talk)[1]
-
-
-@needs_node
-@pytest.mark.parametrize("words", ["it is sunny", "Sunny."])
-def test_its_own_words_are_not_sent(talk, model, speaker, words):
-    on(talk)
-    speaker.wait = threading.Event()
-    ask(talk)
-    assert talk.run("reach('speaking')") == "speaking"
-    settle("speaking")
-    talk.hear(0.05, 0.2)
-    time.sleep(0.1)
-    speaker.wait.set()
-    assert talk.run("reach('listening')") == "listening"
-    settle("listening")
-    model.text = words
-    talk.hear(0.2, 1), talk.hear(0.002, 1.7)
-    talk.run("(async () => { for (let k = 0; k < 600 && !byId('voiceText').textContent.includes('not sent'); k++) await new Promise(r => setTimeout(r, 5)); })()")
-    assert talk.run("reach('listening')") == "listening" and len(sent(talk)) == 1 and "not sent" in talk.run("byId('voiceText').textContent") and len(model.heard) == 2
-    time.sleep(0.05)
-    ask(talk)
-    assert talk.run("count(2)") == 2, "later the user can say the same words, such as continue"
-
-
 BUSY = """(globalThis.paths = [], globalThis.real = apiFetch, apiFetch = (path, o) => { paths.push(path); if (path.endsWith('/stop')) return Promise.resolve({ ok: true, json: async () => ({}) });
   if (path !== '/chat/stream') return real(path, o);
   const say = (name, data) => new TextEncoder().encode(`event: ${name}\\ndata: ${JSON.stringify(data)}\\n\\n`); let k = 0;
@@ -585,6 +571,7 @@ def test_only_the_user_ends_the_agents_work(talk, how, ends, early):
 
 @needs_node
 def test_an_answer_of_another_chat_is_not_read_aloud(talk, speaker):
+    aloud(talk)
     talk.run(BUSY)
     talk.run("(promptEl.value = 'work', formEl.fire('submit'), 1)")
     talk.run("(async () => { while (!globalThis.begin) await new Promise(r => setTimeout(r, 5)); begin(); while (!agentRun) await new Promise(r => setTimeout(r, 5)); })()")
@@ -609,6 +596,7 @@ def test_it_goes_off_when_the_app_is_gone(talk, mic):
 @pytest.mark.parametrize("how", ["voiceOffBtn", "voiceBtn", "escape", "corner", "new chat", "other chat"])
 @pytest.mark.parametrize("state", ["listening", "speaking"])
 def test_it_can_be_switched_off_at_any_time(talk, speaker, mac, mic, how, state):
+    aloud(talk)
     on(talk)
     if state == "speaking":
         speaker.wait = threading.Event()
@@ -628,17 +616,54 @@ def test_it_can_be_switched_off_at_any_time(talk, speaker, mac, mic, how, state)
 
 
 @needs_node
-def test_muted_answers_are_not_spoken(talk, speaker):
+def test_it_is_silent_until_speak_replies_is_on(talk, model, speaker):
+    assert talk.run("byId('voiceSpeakInput').checked") is False and talk.run("localStorage.getItem('cortex_voice_speak')") is None
     on(talk)
-    talk.run("byId('voiceMuteBtn').click()")
     ask(talk)
-    talk.run("count(1)")
-    assert talk.run("reach('listening')") == "listening" and speaker.said == []
-    assert talk.run("[byId('voiceMuteBtn').textContent, localStorage.getItem('cortex_voice_muted')]") == ["Unmute answers", "1"]
+    assert talk.run("count(1)") == 1 and talk.run("reach('listening')") == "listening" and speaker.said == []
+    aloud(talk)
+    assert talk.run("localStorage.getItem('cortex_voice_speak')") == "1"
+    settle("listening")
+    ask(talk)
+    assert talk.run("count(2)") == 2 and talk.run("reach('listening')") == "listening" and speaker.said == ["It is sunny."]
+
+
+@needs_node
+def test_the_microphone_is_muted_while_it_speaks(talk, model, speaker, mic):
+    aloud(talk)
+    on(talk)
+    speaker.wait = threading.Event()
+    ask(talk)
+    assert talk.run("reach('speaking')") == "speaking" and api.listener._session.mode == "idle"
+    ask(talk, (0.3, 2), (0.002, 1.7))
+    speaker.wait.set()
+    assert talk.run("reach('listening')") == "listening" and speaker.stopped == []
+    settle("listening")
+    assert len(sent(talk)) == 1 and len(model.heard) == 1
+
+
+@needs_node
+def test_switching_speak_replies_off_ends_the_answer(talk, speaker):
+    aloud(talk)
+    on(talk)
+    speaker.wait = threading.Event()
+    ask(talk)
+    talk.run("reach('speaking')")
+    talk.run("(byId('voiceSpeakInput').checked = false, byId('voiceSpeakInput').fire('change'))")
+    assert talk.run("voice.state") == "listening"
+    until(lambda: speaker.stopped)
+
+
+@needs_node
+def test_without_a_voice_a_waiting_card_is_still_told(talk):
+    on(talk)
+    talk.run("(voice.turn = 'x', showVoice('working'), voiceAnswers('x', 'All of it.', voiceWaits({ browser_actions: [{ status: 'pending' }] })))")
+    assert talk.run("byId('voiceText').textContent") == "A card is waiting for your click."
 
 
 @needs_node
 def test_stop_while_it_speaks_goes_back_to_listening(talk, speaker):
+    aloud(talk)
     on(talk)
     speaker.wait = threading.Event()
     ask(talk)

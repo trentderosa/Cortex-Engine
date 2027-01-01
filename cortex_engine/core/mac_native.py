@@ -25,6 +25,9 @@ OPEN = "/usr/bin/open"
 BROWSER = "Google Chrome"
 APP_FOLDERS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", str(Path.home() / "Applications"))
 
+PLAYERS = {"Spotify": "com.spotify.client", "Music": "com.apple.Music"}  # the players that can be told what to do through their menus
+PLAYER_ITEMS = {"next": ("Next", "Next Track", "Next Song"), "previous": ("Previous", "Previous Track", "Previous Song")}
+
 _LETTERS = "a0 s1 d2 f3 h4 g5 z6 x7 c8 v9 b11 q12 w13 e14 r15 y16 t17 o31 u32 i34 p35 l37 j38 k40 n45 m46"
 _SIGNS = {"1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "[": 33, "'": 39, ";": 41, "\\": 42, ",": 43, "/": 44, ".": 47, "`": 50}
 CODES = {  # name: its key on the keyboard
@@ -458,14 +461,53 @@ class MacNative:
         self._open(BROWSER, url)
 
     def _open(self, app: str, *what: str) -> None:
-        # What is opened gets the environment of this command, so it only gets what every app has, and none of the app's own settings.
-        env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "SHELL") if key in os.environ}
         try:
-            done = subprocess.run([OPEN, "-a", app, *what], capture_output=True, timeout=15, env=env, stdin=subprocess.DEVNULL)
+            done = subprocess.run([OPEN, "-a", app, *what], capture_output=True, timeout=15, env=self._env(), stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise MacError("macOS did not open it.") from exc
         if done.returncode:
             raise MacError(f"macOS could not open it. Is {BROWSER} installed?" if what else "macOS could not open this app.")
+
+    @staticmethod
+    def _env() -> dict[str, str]:
+        """What is opened gets the environment of the command, so it only gets what every app has, and none of the app's own settings."""
+        return {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "SHELL") if key in os.environ}
+
+    # -- music ---------------------------------------------------------------------------------
+    # Through the player's own menu, which works while it is behind other windows, and needs no permission beside Accessibility. AppleScript would make
+    # macOS ask for each player whether it may be controlled, and wait for the answer.
+    def _player_menu(self, name: str) -> dict[str, object]:
+        """The items of the menu with Play or Pause, by their names. Empty if the player is not open, or has other names for them."""
+        import ApplicationServices as ax
+        from AppKit import NSRunningApplication
+
+        for running in NSRunningApplication.runningApplicationsWithBundleIdentifier_(PLAYERS[name]):
+            app = ax.AXUIElementCreateApplication(running.processIdentifier())
+            ax.AXUIElementSetMessagingTimeout(app, 0.5)
+            for top in self._list(self._ask(self._ask(app, "AXMenuBar"), "AXChildren")):
+                for menu in self._list(self._ask(top, "AXChildren")):
+                    items = {str(self._ask(item, "AXTitle") or ""): item for item in self._list(self._ask(menu, "AXChildren"))}
+                    if "Play" in items or "Pause" in items:
+                        return items
+        return {}
+
+    def players(self) -> list[str]:
+        """Those of PLAYERS that are open and can be told what to do."""
+        return [name for name in PLAYERS if self._player_menu(name)]
+
+    def player_state(self, name: str) -> str:
+        """playing, paused, or "" if it can't be told."""
+        items = self._player_menu(name)
+        return "playing" if "Pause" in items else "paused" if "Play" in items else ""
+
+    def press_player(self, name: str, action: str) -> None:
+        """action: play, pause, next or previous. An item that the menu does not have now, such as Pause while nothing plays, is never replaced by another one."""
+        import ApplicationServices as ax
+
+        items = self._player_menu(name)
+        item = next((items[title] for title in PLAYER_ITEMS.get(action, (action.capitalize(),)) if title in items), None)
+        if item is None or self._ask(item, "AXEnabled") is False or ax.AXUIElementPerformAction(item, "AXPress"):
+            raise MacError(f"{name} can't do that now.")
 
     # -- doing ---------------------------------------------------------------------------------
     def mouse_place(self) -> tuple[float, float]:

@@ -30,9 +30,14 @@ class Speaker:
         self._lock = threading.Lock()
         self._process: subprocess.Popen | None = None
         self._stopped = 0  # everything up to this number
+        self._reading = 0  # texts that speak() is busy with
 
     def problem(self) -> str | None:
         return None if sys.platform == "darwin" and os.access(SAY, os.X_OK) else "Spoken answers need macOS."
+
+    def speaking(self) -> bool:
+        """Whether this Mac reads something aloud now, so that Live Voice hears nothing of it."""
+        return self._reading > 0
 
     def speak(self, text: str, number: int) -> bool:
         """Returns when it is over: True if all of it was spoken."""
@@ -53,11 +58,15 @@ class Speaker:
                 )  # fmt: skip
             except OSError:
                 raise VoiceError("macOS could not speak the answer.") from None
+            self._reading += 1
         try:
             process.communicate(words.encode(), timeout=MAX_SECONDS)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+        finally:
+            with self._lock:
+                self._reading -= 1
         return process.returncode == 0
 
     def stop(self, number: int = 0) -> None:

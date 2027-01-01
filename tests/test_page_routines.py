@@ -69,6 +69,43 @@ def test_run_pause_open_and_delete(panel, monkeypatch):
     assert text(panel, "Status") == "Deleted." and panel.run("byId('routineList').children.length") == 0
 
 
+SIDEBAR = "historyListEl.textContent"
+
+
+def test_the_new_chat_is_in_the_sidebar_when_run_now_is_done(panel, monkeypatch):
+    """Without anything that the user does, also if the panel was closed meanwhile."""
+    create(panel, "interval", Name="Morning mail", Minutes="60")
+    press(panel, "Run now")
+    panel.run("byId('routineCloseBtn').click()")
+    assert "Morning mail" not in panel.run(SIDEBAR) and panel.run("routinePoll !== null") is True
+    script(monkeypatch, "All quiet.")
+    assert api.routine_scheduler.tick() is True
+    panel.run(f"(async () => {{ for (let k = 0; k < 800 && !{SIDEBAR}.includes('Morning mail'); k++) await new Promise(r => setTimeout(r, 5)); }})()")
+    assert "Morning mail" in panel.run(SIDEBAR)
+
+
+def test_a_run_at_its_set_time_shows_up_too_and_only_news_loads_the_list(panel, monkeypatch):
+    create(panel, "interval", Name="Weekly report", Minutes="60")
+    panel.run("byId('routineCloseBtn').click()")
+    panel.run("(globalThis.lists = 0, globalThis.realList = refreshConversationList, refreshConversationList = () => { lists++; return realList(); }, 1)")
+    panel.run("followRoutines()")
+    assert panel.run("lists") == 0
+    with api.storage.db.connect() as conn:
+        conn.execute("UPDATE local_routines SET next_run_at = '2020-01-01T00:00:00Z'")
+    script(monkeypatch, "All quiet.")
+    assert api.routine_scheduler.tick() is True
+    for _ in range(2):
+        panel.run("followRoutines()")
+    assert panel.run("lists") == 1 and "Weekly report" in panel.run(SIDEBAR)
+
+
+def test_signed_out_it_looks_for_nothing(panel):
+    panel.run("(currentUser = null, renderDesktop(), 1)")
+    assert panel.run("[routinePoll, routineSeen]") == [None, None]
+    panel.run("(globalThis.asked = 0, routineRequest = async () => { asked++; return { routines: [] }; }, followRoutines())")
+    assert panel.run("[asked, routinePoll]") == [0, None]
+
+
 def test_folders_are_offered_only_in_cortex_code(panel):
     projects = [{"id": "a", "name": "Calc", "role": "owner", "local_folder": {"path": "/x"}}, {"id": "b", "name": "Closed", "role": "owner", "local_folder": {"path": "/y"}, "sources_only": True}, {"id": "c", "name": "Plain", "role": "owner"}]
     panel.run(f"(projects = {json.dumps(projects)}, 1)")
@@ -89,4 +126,14 @@ class TestHosted:
         return False
 
     def test_the_hosted_page_shows_nothing_of_it(self, page):  # noqa: F811
-        assert page.run("byId('openRoutinesBtn').style.display") == "none"
+        assert page.run("byId('openRoutinesBtn').style.display") == "none" and page.run("routinePoll") is None
+
+
+def test_looking_for_finished_routines_does_not_renew_the_session(panel, monkeypatch):
+    """The page does that by itself, so a tab that was forgotten would stay signed in."""
+    renewed = []
+    monkeypatch.setattr(api.storage, "touch_session", lambda *a, **k: renewed.append(1))
+    panel.run("followRoutines()")
+    assert renewed == []
+    panel.run("refreshConversationList()")
+    assert renewed
