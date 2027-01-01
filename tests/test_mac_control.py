@@ -522,8 +522,9 @@ def test_keys_that_press_a_button_or_send(control, mac, focus, act, asks):
 
 
 @pytest.mark.parametrize("label, asks", [
-    *((label, True) for label in ("Confirm", "Confirm and pay", "Place bid", "Book now", "Reserve", "Sell 2 tickets", "Withdraw", "Merge pull request", "Confirm squash and merge", "Start your 7-day free trial", "Upgrade now", "Close account", "Cancel subscription", "Clear history", "Overwrite", "Replace", "Invite")),
-    *((label, False) for label in ("Save", "Next", "Play", "Cancel", "Close", "Books", "Trade winds", "Replacement parts", "Confirmation", "Accept all cookies", "Reserve Bank raises interest rates again today")),
+    *((label, True) for label in ("Confirm", "Confirm and pay", "Place bid", "Book now", "Reserve", "Sell 2 tickets", "Withdraw", "Merge pull request", "Confirm squash and merge", "Start your 7-day free trial", "Upgrade now", "Close account", "Cancel subscription", "Clear history", "Overwrite", "Replace", "Invite",
+        "Withdraw $1,250.00 to bank account", "Confirm payment of $1,299.99", "Sell 1,000 shares of AAPL now", "Book now for $120", "Book flight", "Reserve table", "Complete booking", "Bid $25", "Squash and merge", "Rebase and merge")),
+    *((label, False) for label in ("Save", "Next", "Play", "Cancel", "Close", "Books", "Book of Love", "Booking.com", "Trade winds", "Replacement parts", "Confirmation", "Accept all cookies", "Reserve Bank raises interest rates again today")),
 ])  # fmt: skip
 def test_a_button_that_pays_sends_or_deletes_by_another_name_needs_a_card(control, mac, label, asks):
     shows(mac, CHROME, labels=[label])

@@ -68,11 +68,13 @@ _DIALOG_NAMES = {"securityagent", "coreservicesuiagent", "usernotificationcenter
 _ACTS = re.compile(
     r"\b(?:send|submit|post|publish|tweet|delete|remove|erase|discard|empty (?:the )?(?:trash|bin)|move to (?:the )?(?:trash|bin)|pay|buy|purchase|order|check ?out|donate|transfer|subscribe|unsubscribe|deactivate|sign ?out|log ?out"
     r"|shut ?down|restart|force quit|install|uninstall|allow|authorize|grant|reset|format|don.?t save)\b", re.IGNORECASE)  # fmt: skip
-# Words that only mean this on a button, so only a short label that begins with one counts: "Confirm", "Place bid", "Sell 2 tickets", but not a song or a headline.
+# Words that mean this on a button. Only a short label that begins with one counts ("Confirm", "Place bid", "Sell 2 tickets"), so most songs and headlines don't make a card.
 _BUTTON_ACTS = re.compile(
-    r"\W*(?:confirm|approve|(?:place|raise|increase) (?:a |my |your )?bid|bid(?: now)?$|(?:book|reserve)(?: now| it| this| and pay)?$|book and pay|sell|trade$|withdraw|deposit|redeem|upgrade|invite|merge|force.?push|deploy|overwrite|replace"
+    r"\W*(?:confirm|approve|(?:place|raise|increase) (?:a |my |your )?bid|bid(?: now)?(?= ?\W*$| \$)|(?:book|reserve)(?= ?\W*$)|(?:book|reserve) (?:now|it|this|and|a|an|my|your|the|flights?|hotels?|rooms?|tables?|tickets?|seats?|stay|trip|appointments?)"
+    r"|(?:complete|finish|finali[sz]e|make) (?:my |your |the |a )?(?:booking|reservation|payment|transaction)|sell|trade(?= ?\W*$| now)|withdraw|deposit|redeem|upgrade|invite|merge|(?:squash|rebase) and merge|force.?push|deploy|overwrite|replace"
     r"|clear (?:all|history|data|chat|everything)|(?:close|cancel|end) (?:my |your |this |the )?(?:account|subscription|membership|plan|order|booking|reservation|meeting)"
-    r"|(?:start|begin|try) (?:my |your |a |the )?(?:free |paid )?(?:\d+.day )?(?:free )?(?:trial|subscription|membership))\b(?:\W+\w+){0,4}\W*", re.IGNORECASE)  # fmt: skip
+    r"|(?:start|begin|try) (?:my |your |a |the )?(?:free |paid )?(?:\d+.day )?(?:free )?(?:trial|subscription|membership))\b(?:\W+\w+){0,7}\W*", re.IGNORECASE)  # fmt: skip
+_AMOUNT = re.compile(r"\d[\d.,]*")  # "1,250.00" is one word
 _SENDS = re.compile(r"\b(?:message|reply|comment|chat|mail)\b", re.IGNORECASE)  # a field where Enter may send
 _RUNS = re.compile(r"\.(?:command|terminal|tool|sh|zsh|app|pkg|mpkg|dmg|workflow|scpt|applescript|action|shortcut|jar|py|mobileconfig|prefpane|inetloc|fileloc|webloc)\b", re.IGNORECASE)
 _TOOLS_WINDOW = re.compile(r"^(?:DevTools|Developer Tools|Web Inspector)\b.*(?:127\.0\.0\.1|localhost|\[::1\]|Cortex Engine)", re.IGNORECASE)
@@ -953,7 +955,7 @@ def _always_asks(app: App | None) -> bool:
 
 
 def _button_acts(label: str) -> bool:
-    return bool(_ACTS.search(label) or _BUTTON_ACTS.fullmatch(label))
+    return bool(_ACTS.search(label) or _BUTTON_ACTS.fullmatch(_AMOUNT.sub("1", label)))
 
 
 def risks(request: dict, found: dict) -> str:

@@ -85,3 +85,12 @@ def test_only_what_the_user_does_renews_a_session(client, make_user, monkeypatch
     monkeypatch.setattr(storage, "touch_session", lambda *a, **k: renewed.append(1))
     assert client.get("/auth/me", headers={**user["headers"], "X-By-Itself": "1"}).status_code == 200 and renewed == []
     assert client.get("/auth/me", headers=user["headers"]).status_code == 200 and renewed == [1]
+
+
+def test_a_new_creator_password_ends_old_reset_links_too(client, make_user):
+    from cortex_engine.api import storage
+
+    user = make_user("boss")
+    link = storage.create_password_reset_token(user["email"])
+    storage.upsert_creator_user(user["email"], "a-new-creator-password-1")
+    assert not storage.reset_password_with_token(link, "a-third-password-3") and not storage.get_user_by_token(user["headers"]["Authorization"].removeprefix("Bearer "))

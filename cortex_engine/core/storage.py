@@ -774,6 +774,7 @@ class ChatStorage:
                     # Emails are not verified at sign-up, so someone else may have registered this one
                     # first. Taking it over must also end their sessions.
                     conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (int(existing["id"]),))
+                    conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ?", (int(existing["id"]),))
                 conn.execute(
                     "UPDATE users SET password_hash = ?, plan = 'creator' WHERE email = ?",
                     (password_hash, normalized),

@@ -1303,7 +1303,7 @@ Found and fixed, each with a regression test:
 - **A mail could be sent twice.** Google's client uses `httplib2`, which sends a request again by itself if the server hangs up without an answer, whatever its `RETRIES` says. One approved card could so send a mail, make an event or a draft twice. Shown with a real connection: 2 POSTs before, 1 now (`only_once` in `scripts/google_mcp_server.py`). Reading is still tried again. If there is no answer to something that writes, it no longer says "Google did not do this", because nobody knows.
 - **A new password left every other session signed in**, and open reset links valid. Now it ends all of them, and Mac Control and Live Voice too. This also holds on the hosted service; it needs no new setting.
 - **Mac Control could take a risky app for an ordinary one.** It kept the app of each process number for as long as the server ran, but macOS gives those numbers out again. Terminal with the old number of Notes would have been used without a card. Now macOS is asked each time (0.6 ms more per look).
-- **Buttons that pay or delete by another name** were pressed without a card: Confirm, Place bid, Book now, Sell, Withdraw, Merge pull request, Start free trial, Close account, Cancel subscription, Overwrite and others. Only short labels that begin like that count, so songs and headlines don't make cards.
+- **Buttons that pay or delete by another name** were pressed without a card: Confirm, Place bid, Book now, Sell, Withdraw, Merge pull request, Start free trial, Close account, Cancel subscription, Overwrite and others. Only short labels that begin like that count. A song called "Replace This Heart" makes a card too; that is the safe side.
 - **Other accounts of the Mac could read all chats:** `cortex.db` had the rights 644. At each start it gets 600.
 - **A forgotten tab stayed signed in for ever:** what the page asks by itself (routines, desktop, Mac Control) renewed the session.
 
@@ -1330,7 +1330,7 @@ Known and left: a connector's server that ends properly but leaves a program of 
 
 ## Changelog (newest first)
 
-- **2026-12-31 (bj)**: Audit of Local Cortex: no mail twice, a new password ends all sessions, Mac Control never mixes up apps and asks for more buttons that pay or delete, a private database file. Suite **4,728 passed**, on SQLite and on Postgres 16. See section 0.51.
+- **2026-12-31 (bj)**: Audit of Local Cortex: no mail twice, a new password ends all sessions, Mac Control never mixes up apps and asks for more buttons that pay or delete, a private database file. Suite **4,742 passed**, on SQLite and on Postgres 16. See section 0.51.
 - **2026-12-31 (bi)**: Live Voice is silent unless Speak replies is on and never hears itself, simple music and app commands run without the model, and finished routines show up in the sidebar. Suite **4,692 passed**, on SQLite and on Postgres 16. See section 0.50.
 - **2026-12-31 (bh)**: Routines in Local Cortex: scheduled questions for the local model that only read, wait for the user and leave everything else on a card. Suite **4,599 passed**, on SQLite and on Postgres 16. See section 0.49.
 - **2026-12-31 (bg)**: Connectors in Local Cortex: an MCP client, built-in Google Workspace and GitHub servers, a panel, and cards for everything that is not marked as read-only. Suite **4,500 passed**, on SQLite and on Postgres 16. See section 0.48.

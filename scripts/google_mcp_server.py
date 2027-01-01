@@ -80,6 +80,8 @@ def ask(request):
     except Exception as exc:
         if type(exc).__name__ == "RefreshError":
             raise GoogleError(f"Google does not accept the saved sign-in any more. In Terminal, in the Cortex Engine folder, run again: {sys.executable} scripts/setup_google_mcp.py") from None
+        if type(exc).__name__ in ("ServerNotFoundError", "TransportError", "ConnectionRefusedError"):  # not even the sign-in was possible
+            raise GoogleError("Google could not be reached, so nothing was done. Check the internet connection.") from None
         status = getattr(getattr(exc, "resp", None), "status", None)
         if getattr(request, "method", "GET") not in ("GET", "HEAD") and (status is None or str(status).startswith("5")):
             raise GoogleError("Google did not answer, so nobody can tell whether this was done. Look there before it is tried again.") from None

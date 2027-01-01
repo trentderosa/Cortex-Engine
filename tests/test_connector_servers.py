@@ -371,6 +371,6 @@ def test_it_does_not_say_that_a_mail_was_not_sent_if_nobody_knows():
         def __init__(self, status):
             self.resp = type("R", (), {"status": status})()
 
-    for method, error, words in (("POST", ConnectionAbortedError(), "nobody can tell"), ("POST", TimeoutError(), "nobody can tell"), ("DELETE", Failed(503), "nobody can tell"), ("POST", Failed(403), "not allowed"), ("GET", TimeoutError(), "did not do this")):
+    for method, error, words in (("POST", ConnectionAbortedError(), "nobody can tell"), ("POST", TimeoutError(), "nobody can tell"), ("DELETE", Failed(503), "nobody can tell"), ("POST", Failed(403), "not allowed"), ("GET", TimeoutError(), "did not do this"), ("POST", type("TransportError", (Exception,), {})(), "nothing was done")):
         with pytest.raises(google.GoogleError, match=words):
             google.ask(Request(method, error))
