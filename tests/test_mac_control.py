@@ -1708,7 +1708,7 @@ def test_the_command_that_opens(monkeypatch, code, error):
 
 def test_the_turn_has_only_the_macs_tools(control, monkeypatch):
     names = {tool["function"]["name"] for tool in mc.TOOLS}
-    assert names == {"mac_look", "mac_click_element", "mac_click", "mac_double_click", "mac_right_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_frontmost_app", "mac_open_app", "mac_open_url"} and all(callable(getattr(mc.MacTurn, name)) for name in names)
+    assert names == {"mac_look", "mac_click_element", "mac_click", "mac_double_click", "mac_right_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_frontmost_app", "mac_open_app", "mac_open_url", "mac_media"} and all(callable(getattr(mc.MacTurn, name)) for name in names)
     offered = []
 
     class Llm:

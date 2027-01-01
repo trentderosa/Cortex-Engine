@@ -46,7 +46,7 @@ def test_what_is_understood(text, command):
 @pytest.mark.parametrize("text", [
     "", "stop", "next", "skip", "continue", "yes", "Okay.", "Play the rearview romance playlist", "play Californication", "play the playlist", "pause the video", "Don't pause the music", "Should I pause the music?",
     "pause the music and open Chrome", "Pause the music. Then open Google Chrome.", "pause the music, and don't play it again", "Play. Pause.", "why does play not work", "what is the next song", "delete the song", "open /etc/passwd", "open https://github.com", "open -a Terminal",
-    "China pause, play music, pause music", "pause music, pause music, and after that write a mail to Sam", "open " + "x" * 300,
+    "Don't play, play, play", "Don't. Pause. Pause.", "Never open Terminal, open Notes, open Notes", "No, open Notes, open Notes", "China pause, play music, pause music", "pause music, pause music, and after that write a mail to Sam", "open " + "x" * 300,
 ])  # fmt: skip
 def test_what_is_left_to_the_model(text):
     assert mac_fast.read(text) is None
@@ -141,8 +141,10 @@ def test_the_rules_for_apps_stay(control, mac):  # noqa: F811
     made = run(control, mac, "open Terminal")
     assert made["answer"] == mc.WAITS and made["browser_actions"][0]["details"]["app"] == "Terminal" and mac.done == []
     shows(mac, AGENT)
-    made = run(control, mac, "open Notes")
-    assert made["answer"].startswith("I stopped here.") and made["steps"][-1]["waits"] and mac.done == []
+    mac.music = {"Spotify": "playing"}
+    for text in ("open Notes", "pause the music"):
+        made = run(control, mac, text)
+        assert made["answer"].startswith("I stopped here.") and made["steps"][-1]["waits"] and mac.done == []
 
 
 def test_it_can_be_stopped(control, mac):  # noqa: F811

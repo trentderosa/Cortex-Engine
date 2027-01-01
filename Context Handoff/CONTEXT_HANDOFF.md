@@ -1316,7 +1316,7 @@ Asked for by Trent: visual computer use inside the isolated Linux desktop, next 
 
 ## Changelog (newest first)
 
-- **2026-12-31 (bi)**: Live Voice is silent unless Speak replies is on and never hears itself, simple music and app commands run without the model, and finished routines show up in the sidebar. Suite **@@N passed**, on SQLite and on Postgres 16. See section 0.50.
+- **2026-12-31 (bi)**: Live Voice is silent unless Speak replies is on and never hears itself, simple music and app commands run without the model, and finished routines show up in the sidebar. Suite **4,692 passed**, on SQLite and on Postgres 16. See section 0.50.
 - **2026-12-31 (bh)**: Routines in Local Cortex: scheduled questions for the local model that only read, wait for the user and leave everything else on a card. Suite **4,599 passed**, on SQLite and on Postgres 16. See section 0.49.
 - **2026-12-31 (bg)**: Connectors in Local Cortex: an MCP client, built-in Google Workspace and GitHub servers, a panel, and cards for everything that is not marked as read-only. Suite **4,500 passed**, on SQLite and on Postgres 16. See section 0.48.
 - **2026-12-31 (bf)**: After the live test of (be): CNBC behind Yahoo, which refuses Render, and source links also where OpenAI's live feeds give none. Suite **4,324 passed**, on SQLite and on Postgres 16. See section 0.47.

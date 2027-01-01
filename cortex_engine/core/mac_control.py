@@ -542,6 +542,7 @@ class MacTurn:
             raise WorkspaceError("mac_media: action must be play, pause, play_pause, next or previous.")
         if app.strip() and not wanted:
             raise WorkspaceError(f"mac_media: app must be {' or '.join(PLAYERS)}, or left out.")
+        self._no_dialog()
         running = self._try(self.native.players)
         self.label = wanted or " or ".join(PLAYERS)
         if not running or wanted and wanted not in running:

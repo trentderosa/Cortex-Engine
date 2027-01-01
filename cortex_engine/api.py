@@ -769,7 +769,8 @@ def _current_user(request: HTTPConnection) -> dict | None:
             headers={"Set-Cookie": expired.headers["set-cookie"]},
         )
     user = _sync_creator_user_record(user, context="session")
-    if user and SESSION_SLIDING_RENEWAL:
+    asked_by_itself = request.scope.get("method") == "GET" and request.url.path == ROUTINES_URL  # the open page, every few seconds. That is no use of the app, so the session still ends
+    if user and SESSION_SLIDING_RENEWAL and not asked_by_itself:
         storage.touch_session(token, ttl_days=SESSION_TTL_DAYS)
     return user
 

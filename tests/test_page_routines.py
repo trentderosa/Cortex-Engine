@@ -127,3 +127,13 @@ class TestHosted:
 
     def test_the_hosted_page_shows_nothing_of_it(self, page):  # noqa: F811
         assert page.run("byId('openRoutinesBtn').style.display") == "none" and page.run("routinePoll") is None
+
+
+def test_looking_for_finished_routines_does_not_renew_the_session(panel, monkeypatch):
+    """The page does that by itself, so a tab that was forgotten would stay signed in."""
+    renewed = []
+    monkeypatch.setattr(api.storage, "touch_session", lambda *a, **k: renewed.append(1))
+    panel.run("followRoutines()")
+    assert renewed == []
+    panel.run("refreshConversationList()")
+    assert renewed

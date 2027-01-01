@@ -36,6 +36,9 @@ _BEFORE = re.compile(r"^(?:(?:hey|hi|okay|ok|alright|all right|so|now|well|um|uh
 _AFTER = re.compile(r"(?:[ ,]+(?:please|now|right now|for me|thanks|thank you|cortex|again))+$", re.IGNORECASE)
 
 
+_NOT = re.compile(r"\b(?:don'?t|not|never|no|nothing|without|stop|wait|instead|cancel)\b", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class Command:
     tool: str
@@ -70,6 +73,8 @@ def read(text: str) -> Command | None:
         return None
     if all(one == found[-1] for one in found):
         return found[-1]
+    if _NOT.search(text):
+        return None
     # Speech to text can get the first words wrong: "China pause, pause music, pause music". Said twice, clearly, and nothing else that it understands.
     return found[-1] if found[-2:] == [found[-1]] * 2 and all(one in (None, found[-1]) for one in found) and len(found) == 3 else None
 
